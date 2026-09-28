@@ -72,6 +72,55 @@ BRIDGE_DOMAIN_COLUMNS = (
 )
 _MAC_AGE_SET_FAILURE_RE = re.compile(r"(?i)expecting|error|invalid|unknown")
 
+# ── 串口/控制台登录横幅竞态治理 ──────────────────────────────
+# 远端控制台（telnet 串口）登录后可能先回显登录横幅（"Last login: ... on
+# ttyAMA0"）；该横幅若被当作命令 stdout，基于 stdout 正则的成功判定就会误判：
+#   - 命中宽模式（如 \S+）→ 假成功（负向断言永不满足）；
+#   - 挤占/截断真实输出致 stdout 为空或只剩横幅 → 假失败（正向断言恒不匹配）。
+# 治理三板斧（均在 _run_telnet_command / _execute_shell_op 落地）：
+#   ① 登录后先发无副作用哨兵命令并读到"哨兵 + 提示符"，排出横幅与首提示符；
+#   ② 匹配前剥离横幅/裸提示符/哨兵等噪声行（防御性兜底）；
+#   ③ 只读查询若 stdout 为空则重连重试（横幅挤占真实输出的最终兜底）。
+_CONSOLE_NOISE_RE = re.compile(
+    r"^\s*(Last login:|Using username|Welcome to "
+    r"|DAS-[A-Za-z0-9_.-]* ?login:|Password:|Login incorrect)",
+    re.IGNORECASE,
+)
+_PROMPT_ONLY_RE = re.compile(r"^\s*\S{0,40}[#>$]\s*$")
+_SHELL_SYNC_TOKEN = "__PTM_SHELL_READY__"
+_SHELL_READ_ATTEMPTS = 3
+
+
+def _strip_console_noise(text: str) -> str:
+    """剥离登录横幅/裸提示符/哨兵等控制台噪声行，仅保留真实命令输出。"""
+    if not text:
+        return ""
+    kept = [
+        line
+        for line in text.splitlines()
+        if line.strip()
+        and not _CONSOLE_NOISE_RE.match(line)
+        and not _PROMPT_ONLY_RE.match(line)
+        and _SHELL_SYNC_TOKEN not in line
+    ]
+    return "\n".join(kept).strip()
+
+
+def _sync_console_shell(tn: Any, timeout: float) -> None:
+    """登录后同步：发哨兵命令，读到哨兵（回显/输出）与其后的提示符。
+
+    把登录横幅、以及"已登录 shell 下乱登录"产生的 command-not-found 回显等
+    全部排出，使后续 ``read_until(prompt)`` 从干净起点读取命令输出。
+    """
+    token = _SHELL_SYNC_TOKEN.encode("utf-8")
+    tn.write(b"echo " + token + b"\n")
+    tn.read_until(token, timeout=timeout)  # 命令回显（终端有本地回显时）
+    tn.read_until(token, timeout=2)  # 实际输出（无回显时容忍超时）
+    for prompt in (b"#", b"$", b">"):
+        if tn.read_until(prompt, timeout=2):
+            break
+
+
 SSH_DEFAULT_PORT = 22
 TELNET_DEFAULT_PORT = 23
 
@@ -331,8 +380,9 @@ def _run_telnet_command(
         tn.read_until(b"assword:", timeout=timeout)
         tn.write(credential.encode("utf-8") + b"\n")
 
-        time.sleep(0.5)
-        tn.read_very_eager()
+        # 登录后先同步（排出登录横幅与首提示符），再下发真正的命令 ——
+        # 否则横幅会被 read_until(prompt) 当作本命令的 stdout（横幅竞态）。
+        _sync_console_shell(tn, timeout)
 
         tn.write(command.encode("utf-8") + b"\n")
 
@@ -371,7 +421,7 @@ def _run_telnet_command(
         stdout_lines.append(line)
     if stdout_lines and re.search(r"[#>$]\s*$", stdout_lines[-1].strip()):
         stdout_lines.pop()
-    stdout = "\n".join(stdout_lines).strip()
+    stdout = _strip_console_noise("\n".join(stdout_lines))
 
     return ShellCommandResult(stdout=stdout, stderr="", exit_code=0)
 
@@ -452,6 +502,22 @@ def _execute_shell_op(
         command=command,
         timeout=timeout,
     )
+
+    # 串口横幅竞态兜底（只读查询安全重试）：首读 stdout 为空说明横幅/空读挤占了
+    # 真实输出（提示符已终止读取），重连重试；有内容则不重试（含合法的空期望场景）。
+    attempts = 1
+    while attempts < _SHELL_READ_ATTEMPTS and not result.stdout.strip():
+        time.sleep(0.5)
+        result = _run_shell_command(
+            transport=transport,
+            host=target_host,
+            port=target_port,
+            username=effective_username,
+            credential=credential,
+            command=command,
+            timeout=timeout,
+        )
+        attempts += 1
 
     if not evaluate_success(result, success_pattern):
         raise RunnerError(
@@ -1392,6 +1458,21 @@ def execute_verify_bridge_domain_mac_age(
         command=command,
         timeout=timeout,
     )
+
+    # 串口横幅竞态兜底（只读 show 安全重试）：输出为空/无表头时重连重试。
+    attempts = 1
+    while attempts < _SHELL_READ_ATTEMPTS and not _show_output_valid(result):
+        time.sleep(0.5)
+        result = _run_shell_command(
+            transport=transport,
+            host=target_host,
+            port=target_port,
+            username=effective_username,
+            credential=credential,
+            command=command,
+            timeout=timeout,
+        )
+        attempts += 1
 
     if not _show_output_valid(result):
         raise RunnerError(
