@@ -60,12 +60,17 @@ def build_acl_policy_payload(
     dst_addr_is_group: bool = False,
     service: str = "any",
     service_is_group: bool = False,
+    src_dns: str | None = None,
+    dst_dns: str | None = None,
     entry_id: int | str = 0,
 ) -> dict[str, Any]:
     """构造控制策略 config/update 的请求 body。
 
     entry_id 为 0 时返回 config 的 {val: {...}}（POST 不带顶层 id）；
     entry_id>0 时返回 update 的 {id, val}（PUT 顶层带 id，val 不含 id）。
+
+    src_dns/dst_dns 为域名对象名（domainpool 对象的 name），引用后策略按
+    解析流量匹配；缺省 any 表示不按域名匹配。
     """
     _validate_non_empty("name", name)
     _validate_policy_type(policy_type)
@@ -80,9 +85,9 @@ def build_acl_policy_payload(
         "szone": szone,
         "dzone": dzone,
         "src_mac": [{"addr_name": "any"}],
-        "src_dns": [{"dns_name": "any"}],
+        "src_dns": [{"dns_name": src_dns or "any"}],
         "dst_mac": [{"addr_name": "any"}],
-        "dst_dns": [{"dns_name": "any"}],
+        "dst_dns": [{"dns_name": dst_dns or "any"}],
         "src_geo": [],
         "dst_geo": [],
         "name": name,

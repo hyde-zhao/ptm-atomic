@@ -1,0 +1,76 @@
+schema_version: "1.1"
+op_id: fw_delete_domain_object
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_domain_object
+description: Delete a domain object by name through DELETE /api/v1/domainpool?id=<name>.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be domain-object for this operation.
+  params:
+    type: json
+    required: true
+    description: Domain object name carrier; the name travels as the ?id= query parameter.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: domain-object
+  params:
+    id: blocked.example.com对象
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: domain-object
+      applied_ref: "<domain-object-delete-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+side_effect: destructive
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_source: full_config
+  snapshot_required: true
+  notes: Deleting a domain object referenced by control policies changes filtering behaviour; restore from a full-config snapshot when the deletion was not an intended inverse action.
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - dns
+    - destructive
+gate:
+  required: true
+  reason: Deleting a domain object can silently disable control-policy domain matching and requires review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The name identifies an existing domain object; built-in any and TIBLIST must not be deleted.
+postconditions:
+  - Domain object deletion result and diagnostic references are available to the caller.
+  - A follow-up fw_verify_domain_object filtered by name returns no entry.
+tags:
+  - firewall
+  - dns
+  - domain-object
+  - destructive
+aliases:
+  - domain-object-delete
+  - domainpool-delete
+  - dns-domain-object-remove
+since_version: "1.10.0"

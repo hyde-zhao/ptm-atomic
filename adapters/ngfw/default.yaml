@@ -2712,11 +2712,11 @@ operations:
           src_mac:
             - addr_name: any
           src_dns:
-            - dns_name: any
+            - dns_name: "{{ params.src_dns }}"
           dst_mac:
             - addr_name: any
           dst_dns:
-            - dns_name: any
+            - dns_name: "{{ params.dst_dns }}"
           src_geo: []
           dst_geo: []
           log: "{{ params.log }}"
@@ -2744,6 +2744,7 @@ operations:
       runner_required: true
       notes:
         - "policy_type selects the request path: ipv4 uses /api/v1/ip4policy/fwaclconf and ipv6 uses /api/v1/ip6policy/fwaclconf; the val body is identical for both families."
+        - "src_dns/dst_dns carry a domain-object (domainpool) name; the CLI defaults both to any when --src-dns/--dst-dns are omitted."
         - The device does not return the new policy id on create; resolve it with a fw_verify_acl_policy query filtered by policy_name.
         - Live endpoint, session material, and credentials must come from runner input.
         - ptm-atomic run can execute this request only when --execute is explicit.
@@ -2774,11 +2775,11 @@ operations:
           src_mac:
             - addr_name: any
           src_dns:
-            - dns_name: any
+            - dns_name: "{{ params.src_dns }}"
           dst_mac:
             - addr_name: any
           dst_dns:
-            - dns_name: any
+            - dns_name: "{{ params.dst_dns }}"
           src_geo: []
           dst_geo: []
           log: "{{ params.log }}"
@@ -2806,6 +2807,7 @@ operations:
       runner_required: true
       notes:
         - "policy_type selects the request path: ipv4 uses /api/v1/ip4policy/fwaclconf and ipv6 uses /api/v1/ip6policy/fwaclconf; the val body is identical for both families."
+        - "src_dns/dst_dns carry a domain-object (domainpool) name; the CLI defaults both to any when --src-dns/--dst-dns are omitted."
         - The top-level id must be resolved by a fw_verify_acl_policy query before update; the device does not look up policies by name on PUT.
         - Live endpoint, session material, and credentials must come from runner input.
         - ptm-atomic run can execute this request only when --execute is explicit.
@@ -2991,6 +2993,84 @@ operations:
       notes:
         - "policy_type selects the request path: ipv4 uses /api/v1/ip4policy/group and ipv6 uses /api/v1/ip6policy/group."
         - GET takes no query parameters and returns all groups in vals; each entry carries name and used fields.
+        - GET requests send no JSON body.
+  fw_config_domain_object:
+    atom_ref: atoms/fw/fw_config_domain_object.yaml
+    intent: Build a domain-object creation request.
+    request:
+      method: POST
+      path: /api/v1/domainpool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          domainaddrs: "{{ params.domainaddrs }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <domain-object-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - POST /api/v1/domainpool carries val.domainaddrs with one domain per entry.
+        - "Domain syntax: length <= 253, labels of 1..63 characters, no leading/trailing dot, at most one empty-label wildcard which must lead the first label."
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_domain_object:
+    atom_ref: atoms/fw/fw_delete_domain_object.yaml
+    intent: Build a domain-object delete request by name.
+    request:
+      method: DELETE
+      path: /api/v1/domainpool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <domain-object-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The object name travels as the ?id= query parameter; no JSON body is sent.
+        - The device matches ?id= against the object name, not the numeric domainpool_id.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_domain_object:
+    atom_ref: atoms/fw/fw_verify_domain_object.yaml
+    intent: Build a domain-object query request.
+    request:
+      method: GET
+      path: /api/v1/domainpool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <domain-object-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "GET takes ?page=&size= plus an optional name substring filter; each entry carries domainpool_id, name, refcnt, and domainaddrs."
         - GET requests send no JSON body.
   fw_verify_system_version:
     atom_ref: atoms/fw/fw_verify_system_version.yaml
@@ -5267,6 +5347,66 @@ operations:
         - GET sends ?page=<page>&size=<size>&type=dynamic and no JSON body; entries come back in vals with name, ip4addr, cname, and ttl.
         - The runner builds page/size/type as query parameters; this profile carries no query field.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_dns_cache:
+    atom_ref: atoms/fw/fw_config_dns_cache.yaml
+    intent: Clear the dynamic DNS cache by restarting dnsmasq over SSH and verify the empty cache over the device web API.
+    transport: ssh
+    shell:
+      command_template: "kill {{pid}}"
+      success_pattern: "\\A\\z"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The runner resolves the dnsmasq pid via pgrep on the anchored command line, sends a plain kill (SIGTERM), then polls pgrep until a new pid appears within the wait window.
+        - The device supervisor restarts dnsmasq automatically; the restarted process serves from an empty dynamic cache.
+        - After the restart the runner reads GET /api/v1/dns/cache?page=1&size=100&type=dynamic over the authenticated web session and reports CACHE_CLEARED when the count is zero.
+        - Per-entry delete is rejected (fail-closed); the device API answers 400 for DELETE /api/v1/dns/cache?id=<entry> because runtime cache entries are not stored in the config DB.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_ddns_status:
+    atom_ref: atoms/fw/fw_verify_ddns_status.yaml
+    intent: Verify a domain's DDNS status through GET /api/v1/ddnsstatus and match the reported entry state.
+    request:
+      method: GET
+      path: /api/v1/ddnsstatus
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <ddns-status-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Read-only observation; the unconfigured device answers {"data": false} and yields the DDNS_NOT_CONFIGURED verdict.'
+        - The runner matches the entry by its name/domain/id field and reads ddns_status.status; success and registered are both treated as healthy until the product mapping is confirmed.
+        - A device that does not answer in time yields the DDNS_TIMEOUT verdict in data instead of failing the operation.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_ngfw_health:
+    atom_ref: atoms/fw/fw_verify_ngfw_health.yaml
+    intent: Verify vpp and agent processes by pgrep over SSH and probe GET /api/v1/intf for management-plane health.
+    transport: ssh
+    shell:
+      command_template: "pgrep -f \"^{{process_pattern}}\""
+      success_pattern: "\\d+"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the runner pgrep-checks vpp and agent over SSH and probes GET /api/v1/intf over the authenticated web session.
+        - Component results are reported per component; an unhealthy or unreachable component appears in data.component_results with VPP_UNHEALTHY, AGENT_UNHEALTHY, or HTTPS_UNHEALTHY instead of failing the operation.
+        - install_status_ref is echoed back as data.install_status_ref and doubles as the idempotency key.
+        - The SSH username defaults to root (process checks run in the Linux shell); --username overrides it and an unset value falls back to the session-file username.
+        - ptm-atomic run can execute this command only when --execute is explicit.
   fw_config_dns_server:
     atom_ref: atoms/fw/fw_config_dns_server.yaml
     intent: Build a system DNS server configuration request.
@@ -5520,7 +5660,7 @@ operations:
         - ptm-atomic run can execute this command only when --execute is explicit.
   fw_kill_process:
     atom_ref: atoms/fw/fw_kill_process.yaml
-    intent: Kill the vpp/dnsmasq/agent process by pid with kill -9 over SSH or Telnet.
+    intent: Kill the vpp/dnsmasq/agent process by pid (optional; auto-resolved via pgrep when omitted) with kill -9 over SSH or Telnet.
     transport: ssh
     shell:
       command_template: "kill -9 {{pid}}"
@@ -5534,6 +5674,7 @@ operations:
         - Destructive command; exit code 0 with empty stdout means the kill succeeded.
         - The killed process is restarted automatically by the device supervisor (vpp and agent immediately; dnsmasq after the global DNS proxy is enabled).
         - The runner MUST shell-escape the pid placeholder before executing.
+        - When pid is omitted, the runner resolves it via pgrep -f "^<process_pattern>" (first match, same pattern as fw_verify_process_state) before rendering the command template; STATE_MISMATCH is returned when no pid is found.
         - ptm-atomic run can execute this command only when --execute is explicit.
   fw_config_dns_diag:
     atom_ref: atoms/fw/fw_config_dns_diag.yaml
@@ -6731,3 +6872,23 @@ operations:
         - "The response is {\"BatchResult\":[{\"msg\":\"success\"},...]} in request order."
         - "This op batches operations inside one device; multi-device orchestration is a separate contract."
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_dns_resolution:
+    atom_ref: atoms/fw/fw_verify_dns_resolution.yaml
+    intent: Resolve a domain with dig over SSH or Telnet and verify the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.
+    transport: ssh
+    shell:
+      command_template: "{{dig_command}}"
+      success_pattern: "status: [A-Z]+|no servers could be reached|communications error"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - dig <domain> <qtype> +time=<n> +tries=1 +noall +comments +answer; @<server> is prepended only when the caller passes an explicit DNS server.
+        - Read-only observation; the parsed answer and verdict are returned in data (verdict/matched) and a non-PASS verdict does not fail the query itself.
+        - dig exit code 9 (no servers could be reached / timeout) is a valid outcome and yields the DNS_TIMEOUT verdict unless the caller expected a resolution failure.
+        - Only exit codes 0 and 9 with parsable dig output are accepted; other outcomes raise STATE_MISMATCH.
+        - The runner MUST shell-escape the domain and server placeholders before executing, and validates the domain, IPv4 server, qtype, and timeout range first.
+        - Session output is captured into diag_snapshot_ref and never written to the repo.
+        - ptm-atomic run can execute this command only when --execute is explicit.

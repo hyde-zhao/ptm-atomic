@@ -1,0 +1,72 @@
+schema_version: "1.1"
+op_id: fw_verify_domain_object
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_domain_object
+description: Query domain objects through GET /api/v1/domainpool.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be domain-object for this operation.
+  params:
+    type: json
+    required: false
+    description: Optional pagination (page, size) and name substring filter.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: domain-object
+  params:
+    page: 1
+    size: 40
+    name: blocked.example.com
+returns:
+  status: success
+  data:
+    domain_object_ids:
+      - 3
+    domain_object_names:
+      - blocked.example.com对象
+    domain_objects:
+      - name: blocked.example.com对象
+        domainpool_id: 3
+        refcnt: 0
+        domains:
+          - blocked.example.com
+    count: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: observation
+rollback_strategy:
+  type: none
+  reason: Read-only listing; nothing to roll back.
+timeout_ms: 30000
+error_types:
+  - NONE
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - read-only
+gate:
+  required: false
+  reason: Domain object listing is read-only.
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Listing result with object names, numeric domainpool_id, reference counts, and domains is available to the caller.
+tags:
+  - firewall
+  - dns
+  - domain-object
+  - read-only
+aliases:
+  - domain-object-verify
+  - domainpool-list
+  - dns-domain-object-query
+since_version: "1.10.0"

@@ -1894,7 +1894,9 @@ def execute_verify_process_state(
 
 
 KILL_COMMAND_TEMPLATE = "kill -9 {{pid}}"
-KILL_SUCCESS_PATTERN = r"\A\z"
+# `\A\Z` = 仅匹配空串（kill 成功时 stdout 为空）。不可写 `\A\z`：
+# Python re 不支持 `\z`（PCRE 语法），成功路径编译即抛 bad escape 致 CLI 崩溃。
+KILL_SUCCESS_PATTERN = r"\A\Z"
 
 
 def build_kill_process_dry_run(
@@ -2263,3 +2265,339 @@ def _match_neighbor_expectations(
             continue
         return True
     return False
+
+
+# ── fw_verify_dns_resolution ──────────────────────────────
+
+
+DNS_RESOLUTION_QTYPES = ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "PTR")
+DNS_RESOLUTION_DEFAULT_QTYPE = "A"
+DNS_RESOLUTION_DEFAULT_QUERY_TIMEOUT = 3
+DNS_RESOLUTION_QUERY_TIMEOUT_MAX = 30
+DNS_RESOLUTION_SSH_TIMEOUT_MARGIN = 15
+DNS_RESOLUTION_STATIC_TTL_THRESHOLD = 1000
+DNS_RESOLUTION_FAIL_EXPECTATIONS = ("0.0.0.0", "fail")
+DNS_RESOLUTION_SPECIAL_EXPECTATIONS = ("any", "not-static", "responsive") + DNS_RESOLUTION_FAIL_EXPECTATIONS
+DNS_RESOLUTION_COMMAND_TEMPLATE = (
+    "dig {{domain}} {{qtype}} +time={{query_timeout}} +tries=1 +noall +comments +answer"
+)
+DNS_RESOLUTION_COMMAND_TEMPLATE_WITH_SERVER = (
+    "dig @{{server}} {{domain}} {{qtype}} +time={{query_timeout}} +tries=1 +noall +comments +answer"
+)
+# dig prints the response header on a reply and an unreachable/error line when no
+# server answered; either way the query reached a definitive outcome.
+DNS_RESOLUTION_OUTCOME_PATTERN = r"status: [A-Z]+|no servers could be reached|communications error"
+DNS_RESOLUTION_ACCEPTED_EXIT_CODES = (0, 9)
+
+_DNS_RESOLUTION_DOMAIN_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
+_DNS_RESOLUTION_IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+_DNS_RESOLUTION_ANSWER_LINE_RE = re.compile(r"^(\S+)\s+(\d+)\s+IN\s+(\S+)\s+(.+)$")
+
+
+def _validation_error(message: str, details: dict[str, Any]) -> RunnerError:
+    return RunnerError("RUNNER_VALIDATION_FAILED", message, details)
+
+
+def validate_dns_resolution_inputs(
+    *,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    query_timeout: int,
+    expected_ip: list[str] | None = None,
+    expect_rcode: str | None = None,
+) -> tuple[str, list[str], str | None]:
+    """Validate and normalize the dig query inputs; returns (qtype, expected, expect_rcode)."""
+    if not isinstance(domain, str) or not _DNS_RESOLUTION_DOMAIN_RE.match(domain):
+        raise _validation_error(
+            "Domain must be 1-253 characters of letters, digits, dots, and hyphens.",
+            {"domain": domain},
+        )
+    if server is not None and not _DNS_RESOLUTION_IPV4_RE.match(server):
+        raise _validation_error(
+            "DNS server must be an IPv4 address.",
+            {"server": server},
+        )
+    qtype_normalized = str(qtype).upper()
+    if qtype_normalized not in DNS_RESOLUTION_QTYPES:
+        raise _validation_error(
+            "Unsupported DNS query type.",
+            {"qtype": qtype, "supported": list(DNS_RESOLUTION_QTYPES)},
+        )
+    try:
+        timeout_value = int(query_timeout)
+    except (TypeError, ValueError) as exc:
+        raise _validation_error(
+            "Query timeout must be an integer number of seconds.",
+            {"query_timeout": query_timeout},
+        ) from exc
+    if not 1 <= timeout_value <= DNS_RESOLUTION_QUERY_TIMEOUT_MAX:
+        raise _validation_error(
+            "Query timeout must be between 1 and 30 seconds.",
+            {"query_timeout": query_timeout, "max": DNS_RESOLUTION_QUERY_TIMEOUT_MAX},
+        )
+    expected = [entry.strip().lower() for entry in (expected_ip or []) if entry.strip()]
+    for entry in expected:
+        if entry in DNS_RESOLUTION_SPECIAL_EXPECTATIONS:
+            continue
+        if not _DNS_RESOLUTION_IPV4_RE.match(entry):
+            raise _validation_error(
+                "Each expected value must be an IPv4 address or one of any/fail/0.0.0.0/not-static/responsive.",
+                {"expected_ip": entry, "supported": list(DNS_RESOLUTION_SPECIAL_EXPECTATIONS)},
+            )
+    if len([entry for entry in expected if entry in DNS_RESOLUTION_SPECIAL_EXPECTATIONS]) and len(expected) > 1:
+        raise _validation_error(
+            "Special expectation keywords cannot be combined with other values.",
+            {"expected_ip": expected},
+        )
+    expect_rcode_normalized: str | None = None
+    if expect_rcode:
+        expect_rcode_normalized = str(expect_rcode).upper()
+        if not re.match(r"^[A-Z]+$", expect_rcode_normalized):
+            raise _validation_error(
+                "Expected rcode must be an uppercase DNS rcode name.",
+                {"expect_rcode": expect_rcode},
+            )
+    return qtype_normalized, expected, expect_rcode_normalized
+
+
+def build_dns_resolution_command(
+    *, domain: str, server: str | None, qtype: str, query_timeout: int
+) -> str:
+    template = DNS_RESOLUTION_COMMAND_TEMPLATE_WITH_SERVER if server else DNS_RESOLUTION_COMMAND_TEMPLATE
+    params: dict[str, Any] = {"domain": domain, "qtype": qtype, "query_timeout": query_timeout}
+    if server:
+        params["server"] = server
+    return render_command(template, params)
+
+
+def parse_dig_output(text: str) -> tuple[str | None, list[dict[str, Any]]]:
+    """Parse the rcode from the comments block and the answer section of dig output."""
+    match = re.search(r"status:\s*([A-Z]+)", text)
+    rcode = match.group(1) if match else None
+    answers: list[dict[str, Any]] = []
+    in_answer_section = False
+    for line in text.splitlines():
+        if line.startswith(";; ANSWER SECTION:"):
+            in_answer_section = True
+            continue
+        if not in_answer_section:
+            continue
+        if not line.strip() or line.startswith(";"):
+            break
+        parsed = _DNS_RESOLUTION_ANSWER_LINE_RE.match(line.strip())
+        if parsed:
+            answers.append(
+                {
+                    "name": parsed.group(1),
+                    "ttl": int(parsed.group(2)),
+                    "type": parsed.group(3),
+                    "value": parsed.group(4).strip(),
+                }
+            )
+    return rcode, answers
+
+
+def dns_resolution_verdict(
+    *,
+    rcode: str | None,
+    answers: list[dict[str, Any]],
+    timed_out: bool,
+    expected: list[str],
+    expect_rcode: str | None,
+) -> tuple[str, str]:
+    """Map a dig outcome to a verdict in the fw_verify_dns_resolution vocabulary."""
+    if expected == ["responsive"]:
+        if timed_out:
+            return "DNS_TIMEOUT", "no reply from server"
+        return "PASS", f"service responded (rcode {rcode})"
+    if expected == ["not-static"]:
+        if timed_out:
+            return "DNS_TIMEOUT", "no reply from server"
+        if rcode != "NOERROR":
+            return "PASS", f"non-NOERROR rcode {rcode} - no static answer"
+        if not answers:
+            return "PASS", "NOERROR without answer (NODATA) - no static answer"
+        ttls = [answer["ttl"] for answer in answers]
+        if max(ttls) < DNS_RESOLUTION_STATIC_TTL_THRESHOLD:
+            return "PASS", f"answer ttl {ttls} below static threshold {DNS_RESOLUTION_STATIC_TTL_THRESHOLD}"
+        return "RESOLUTION_MISMATCH", f"static-authored answer still present (ttl {ttls})"
+    if expected and expected[0] in DNS_RESOLUTION_FAIL_EXPECTATIONS:
+        if timed_out or rcode != "NOERROR" or not answers:
+            return "PASS", "expected resolution failure satisfied (no usable answer)"
+        return "RESOLUTION_MISMATCH", f"expected no resolution, got {[answer['value'] for answer in answers]}"
+    if timed_out:
+        return "DNS_TIMEOUT", "no reply from server"
+    if expect_rcode and rcode != expect_rcode:
+        return f"DNS_RCODE_{rcode}", f"expected rcode {expect_rcode}"
+    if expected == ["any"]:
+        if rcode == "NOERROR" and answers:
+            return "PASS", "any-answer satisfied"
+        if rcode != "NOERROR":
+            return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+        return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+    if expected:
+        values = [answer["value"] for answer in answers]
+        hit = [value for value in expected if value in values]
+        if hit:
+            return "PASS", f"expected {hit} present in answer"
+        if rcode != "NOERROR":
+            return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+        if not answers:
+            return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+        return "RESOLUTION_MISMATCH", f"got {values}"
+    if expect_rcode:
+        return "PASS", f"rcode as expected ({rcode})"
+    if rcode == "NOERROR" and answers:
+        return "PASS", "NOERROR with answer"
+    if rcode and rcode != "NOERROR":
+        return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+    return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+
+
+def build_dns_resolution_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    expected_ip: list[str] | None,
+    expect_rcode: str | None,
+    query_timeout: int,
+    timeout: float,
+) -> dict[str, Any]:
+    qtype_normalized, expected, expect_rcode_normalized = validate_dns_resolution_inputs(
+        domain=domain, server=server, qtype=qtype, query_timeout=query_timeout,
+        expected_ip=expected_ip, expect_rcode=expect_rcode,
+    )
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    username = _username_preview(session_file)
+    command = build_dns_resolution_command(
+        domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
+    )
+    return {
+        "op_id": "fw_verify_dns_resolution",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": username,
+            "success_pattern": DNS_RESOLUTION_OUTCOME_PATTERN,
+        },
+        "domain": domain,
+        "server": server or "",
+        "qtype": qtype_normalized,
+        "expected": expected,
+        "expect_rcode": expect_rcode_normalized or "",
+        "query_timeout": int(query_timeout),
+        "session_file": str(session_file),
+        "timeout": max(timeout, int(query_timeout) + DNS_RESOLUTION_SSH_TIMEOUT_MARGIN),
+    }
+
+
+def execute_dns_resolution(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    expected_ip: list[str] | None,
+    expect_rcode: str | None,
+    query_timeout: int,
+    timeout: float,
+) -> dict[str, Any]:
+    qtype_normalized, expected, expect_rcode_normalized = validate_dns_resolution_inputs(
+        domain=domain, server=server, qtype=qtype, query_timeout=query_timeout,
+        expected_ip=expected_ip, expect_rcode=expect_rcode,
+    )
+    session_payload = read_session_file(session_file)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    username = _username_from_session(session_payload)
+    credential = _read_credential_env(credential_env)
+    command = build_dns_resolution_command(
+        domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
+    )
+    ssh_timeout = max(timeout, int(query_timeout) + DNS_RESOLUTION_SSH_TIMEOUT_MARGIN)
+
+    started = time.monotonic()
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=username,
+        credential=credential,
+        command=command,
+        timeout=ssh_timeout,
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+
+    if result.exit_code not in DNS_RESOLUTION_ACCEPTED_EXIT_CODES or not re.search(
+        DNS_RESOLUTION_OUTCOME_PATTERN, result.stdout
+    ):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "dig did not produce a parsable DNS response for fw_verify_dns_resolution.",
+            {
+                "op_id": "fw_verify_dns_resolution",
+                "transport": transport,
+                "exit_code": result.exit_code,
+                "stdout_preview": (result.stdout[:200] if result.stdout else ""),
+                "stderr_preview": (result.stderr[:200] if result.stderr else ""),
+            },
+        )
+
+    timed_out = (
+        result.exit_code == 9
+        or "no servers could be reached" in result.stdout
+        or "timed out" in result.stdout.lower()
+    )
+    rcode, answers = parse_dig_output(result.stdout)
+    verdict, reason = dns_resolution_verdict(
+        rcode=rcode, answers=answers, timed_out=timed_out,
+        expected=expected, expect_rcode=expect_rcode_normalized,
+    )
+    return {
+        "op_id": "fw_verify_dns_resolution",
+        "status": "success",
+        "transport": transport,
+        "data": {
+            "domain": domain,
+            "server": server or "",
+            "qtype": qtype_normalized,
+            "expected": expected,
+            "expect_rcode": expect_rcode_normalized or "",
+            "rcode": rcode,
+            "answers": answers,
+            "timed_out": timed_out,
+            "verdict": verdict,
+            "matched": verdict == "PASS",
+            "reason": reason,
+            "elapsed_ms": elapsed_ms,
+        },
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": username,
+        },
+        "response": {
+            "exit_code": result.exit_code,
+            "stdout_ref": "<dns-query-output-ref>",
+            "stderr_ref": "<diag-snapshot-ref>",
+        },
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }

@@ -152,6 +152,20 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_verify_abf_policy,
             add_args=_add_verify_abf_policy_args,
         ),
+        CommandSpec(
+            name="verify-dns-resolution",
+            help="Resolve a domain with dig and verify the answer over SSH.",
+            description="dig a domain from the firewall and compare the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.",
+            handler=_run_verify_dns_resolution,
+            add_args=_add_dns_resolution_args,
+        ),
+        CommandSpec(
+            name="verify-ngfw-health",
+            help="Verify vpp/agent processes over SSH plus the web plane probe.",
+            description="pgrep vpp and agent over SSH and probe GET /api/v1/intf, reporting per-component results.",
+            handler=_run_verify_ngfw_health,
+            add_args=_add_verify_ngfw_health_args,
+        ),
     )
 
 
@@ -325,6 +339,56 @@ def _add_dns_diag_args(parser: argparse.ArgumentParser) -> None:
         choices=("ping", "traceroute"),
         required=True,
         help="Diagnostic command: ping -c 3 <domain> or traceroute <domain>.",
+    )
+
+
+def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--domain",
+        required=True,
+        help="Domain name resolved by the firewall, e.g. example.com.",
+    )
+    parser.add_argument(
+        "--server",
+        help="DNS server queried with dig @<server>; omit to use the device system DNS.",
+    )
+    parser.add_argument(
+        "--qtype",
+        default="A",
+        help="Query type: A, AAAA, CNAME, MX, TXT, NS, or PTR. Defaults to A.",
+    )
+    parser.add_argument(
+        "--expected-ip",
+        dest="expected_ip",
+        help="Comma-separated IPv4 addresses expected in the answer; or one of any, fail, 0.0.0.0, not-static, responsive.",
+    )
+    parser.add_argument(
+        "--expect-rcode",
+        dest="expect_rcode",
+        help="Require this DNS rcode, e.g. NOERROR, NXDOMAIN, or REFUSED.",
+    )
+    parser.add_argument(
+        "--query-timeout",
+        dest="query_timeout",
+        type=int,
+        default=3,
+        help="dig per-try timeout in seconds (1-30). Defaults to 3.",
+    )
+
+
+def _add_verify_ngfw_health_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (process checks run in the Linux shell, not the FW CLI interactive shell).",
+    )
+    parser.add_argument(
+        "--install-status-ref",
+        dest="install_status_ref",
+        required=True,
+        help="Non-sensitive reference produced by the installation stage; echoed back as the idempotency key.",
     )
 
 
@@ -835,6 +899,132 @@ def _run_verify_neighbor_probe(args: argparse.Namespace) -> int:
                 expected_ip=expected_ip,
                 expected_interface=expected_interface,
                 expected_phase=expected_phase,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_dns_resolution(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_dns_resolution_dry_run,
+        execute_dns_resolution,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        domain = getattr(args, "domain")
+        server = getattr(args, "server", None)
+        qtype = getattr(args, "qtype")
+        expected_ip = _split_csv(getattr(args, "expected_ip", None))
+        expect_rcode = getattr(args, "expect_rcode", None)
+        query_timeout = getattr(args, "query_timeout", None)
+        if not ctx.get("execute"):
+            result = build_dns_resolution_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                domain=domain,
+                server=server,
+                qtype=qtype,
+                expected_ip=expected_ip,
+                expect_rcode=expect_rcode,
+                query_timeout=query_timeout,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_dns_resolution(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                domain=domain,
+                server=server,
+                qtype=qtype,
+                expected_ip=expected_ip,
+                expect_rcode=expect_rcode,
+                query_timeout=query_timeout,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _split_csv(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [entry.strip() for entry in str(raw).split(",") if entry.strip()]
+
+
+def _run_verify_ngfw_health(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ngfw_health import (
+        build_verify_ngfw_health_dry_run,
+        execute_verify_ngfw_health,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        install_status_ref = getattr(args, "install_status_ref")
+        username = getattr(args, "username", "root")
+        if not ctx.get("execute"):
+            result = build_verify_ngfw_health_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                install_status_ref=install_status_ref,
+                username=username,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_verify_ngfw_health(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                install_status_ref=install_status_ref,
+                username=username,
                 timeout=float(ctx.get("timeout", 10.0)),
             )
         _write_output(_to_run_envelope(result), output_format)

@@ -7025,5 +7025,960 @@ class IpsecCliDryRunTests(unittest.TestCase):
         )
 
 
+class DnsResolutionVerifyTests(unittest.TestCase):
+    SAMPLE_OK = (
+        ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 45678\n"
+        ";; flags: qr aa rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 0\n"
+        "\n"
+        ";; ANSWER SECTION:\n"
+        "example.com.\t\t55\tIN\tA\t1.1.1.1\n"
+        "example.com.\t\t55\tIN\tA\t2.2.2.2\n"
+    )
+    SAMPLE_NXDOMAIN = ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1234\n"
+    SAMPLE_TIMEOUT = (
+        ";; communications error to 192.0.2.99#53: timed out\n"
+        ";; no servers could be reached\n"
+    )
+
+    def test_cli_verify_dns_resolution_dry_run_builds_dig_with_server(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "cli", "verify-dns-resolution", "--domain", "example.com",
+                 "--server", "192.168.101.1", "--expected-ip", "1.1.1.1"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_dns_resolution")
+        self.assertEqual(
+            payload["data"]["request"]["command"],
+            "dig @192.168.101.1 example.com A +time=3 +tries=1 +noall +comments +answer",
+        )
+        self.assertEqual(payload["data"]["expected"], ["1.1.1.1"])
+        self.assertEqual(payload["data"]["qtype"], "A")
+
+    def test_cli_verify_dns_resolution_dry_run_without_server_uses_system_dns(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "cli", "verify-dns-resolution", "--domain", "example.com",
+                 "--query-timeout", "5"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(
+            payload["data"]["request"]["command"],
+            "dig example.com A +time=5 +tries=1 +noall +comments +answer",
+        )
+        self.assertEqual(payload["data"]["server"], "")
+
+    def test_domain_and_server_are_shell_escaped(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_resolution_command
+        command = build_dns_resolution_command(
+            domain="example.com; rm -rf /", server="192.168.101.1",
+            qtype="A", query_timeout=3,
+        )
+        self.assertEqual(
+            command,
+            "dig @192.168.101.1 'example.com; rm -rf /' A +time=3 +tries=1 +noall +comments +answer",
+        )
+
+    def test_invalid_domain_raises_validation_error(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_resolution_dry_run
+        from atomic_ops.runner.errors import RunnerError
+        with self.assertRaises(RunnerError):
+            build_dns_resolution_dry_run(
+                base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                host=None, port=None, domain="example.com; rm -rf /", server=None,
+                qtype="A", expected_ip=None, expect_rcode=None,
+                query_timeout=3, timeout=10.0,
+            )
+
+    def test_invalid_server_and_qtype_raise_validation_error(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_resolution_dry_run
+        from atomic_ops.runner.errors import RunnerError
+        with self.assertRaises(RunnerError):
+            build_dns_resolution_dry_run(
+                base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                host=None, port=None, domain="example.com", server="not-an-ip",
+                qtype="A", expected_ip=None, expect_rcode=None,
+                query_timeout=3, timeout=10.0,
+            )
+        with self.assertRaises(RunnerError):
+            build_dns_resolution_dry_run(
+                base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                host=None, port=None, domain="example.com", server=None,
+                qtype="SRV", expected_ip=None, expect_rcode=None,
+                query_timeout=3, timeout=10.0,
+            )
+
+    def test_query_timeout_bounds_are_enforced(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_resolution_dry_run
+        from atomic_ops.runner.errors import RunnerError
+        for bad_timeout in (0, 31):
+            with self.assertRaises(RunnerError):
+                build_dns_resolution_dry_run(
+                    base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                    host=None, port=None, domain="example.com", server=None,
+                    qtype="A", expected_ip=None, expect_rcode=None,
+                    query_timeout=bad_timeout, timeout=10.0,
+                )
+
+    def test_special_expectation_keywords_cannot_be_combined(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_resolution_dry_run
+        from atomic_ops.runner.errors import RunnerError
+        with self.assertRaises(RunnerError):
+            build_dns_resolution_dry_run(
+                base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                host=None, port=None, domain="example.com", server=None,
+                qtype="A", expected_ip=["any", "1.1.1.1"], expect_rcode=None,
+                query_timeout=3, timeout=10.0,
+            )
+
+    def test_parse_dig_output_reads_rcode_and_answers(self) -> None:
+        from atomic_ops.runner.ssh import parse_dig_output
+        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+        self.assertEqual(rcode, "NOERROR")
+        self.assertEqual(
+            answers,
+            [
+                {"name": "example.com.", "ttl": 55, "type": "A", "value": "1.1.1.1"},
+                {"name": "example.com.", "ttl": 55, "type": "A", "value": "2.2.2.2"},
+            ],
+        )
+        rcode_nx, answers_nx = parse_dig_output(self.SAMPLE_NXDOMAIN)
+        self.assertEqual(rcode_nx, "NXDOMAIN")
+        self.assertEqual(answers_nx, [])
+
+    def test_verdict_expected_ip_presence_and_mismatch(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict, parse_dig_output
+        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+        verdict, _ = dns_resolution_verdict(
+            rcode=rcode, answers=answers, timed_out=False,
+            expected=["2.2.2.2"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode=rcode, answers=answers, timed_out=False,
+            expected=["9.9.9.9"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "RESOLUTION_MISMATCH")
+
+    def test_verdict_any_requires_noerror_with_answer(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict, parse_dig_output
+        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+        verdict, _ = dns_resolution_verdict(
+            rcode=rcode, answers=answers, timed_out=False,
+            expected=["any"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode="NXDOMAIN", answers=[], timed_out=False,
+            expected=["any"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "DNS_RCODE_NXDOMAIN")
+
+    def test_verdict_fail_expectation_accepts_timeout_and_nodata(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        verdict, _ = dns_resolution_verdict(
+            rcode=None, answers=[], timed_out=True,
+            expected=["0.0.0.0"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode="NOERROR", answers=[], timed_out=False,
+            expected=["fail"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode="NOERROR", answers=[{"name": "x", "ttl": 60, "type": "A", "value": "1.1.1.1"}],
+            timed_out=False, expected=["0.0.0.0"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "RESOLUTION_MISMATCH")
+
+    def test_verdict_expect_rcode(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        verdict, _ = dns_resolution_verdict(
+            rcode="NXDOMAIN", answers=[], timed_out=False,
+            expected=[], expect_rcode="NXDOMAIN",
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode="REFUSED", answers=[], timed_out=False,
+            expected=[], expect_rcode="NXDOMAIN",
+        )
+        self.assertEqual(verdict, "DNS_RCODE_REFUSED")
+
+    def test_verdict_not_static_uses_ttl_threshold(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        verdict, _ = dns_resolution_verdict(
+            rcode="NOERROR",
+            answers=[{"name": "example.com.", "ttl": 60, "type": "A", "value": "1.1.1.1"}],
+            timed_out=False, expected=["not-static"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode="NOERROR",
+            answers=[{"name": "example.com.", "ttl": 1000, "type": "A", "value": "1.1.1.1"}],
+            timed_out=False, expected=["not-static"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "RESOLUTION_MISMATCH")
+
+    def test_verdict_responsive_accepts_nxdomain_but_not_timeout(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        verdict, _ = dns_resolution_verdict(
+            rcode="NXDOMAIN", answers=[], timed_out=False,
+            expected=["responsive"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "PASS")
+        verdict, _ = dns_resolution_verdict(
+            rcode=None, answers=[], timed_out=True,
+            expected=["responsive"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "DNS_TIMEOUT")
+
+    def test_verdict_timeout_without_fail_expectation_is_dns_timeout(self) -> None:
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        verdict, _ = dns_resolution_verdict(
+            rcode=None, answers=[], timed_out=True,
+            expected=["1.1.1.1"], expect_rcode=None,
+        )
+        self.assertEqual(verdict, "DNS_TIMEOUT")
+
+
+class DnsCacheClearTests(unittest.TestCase):
+    def test_cli_cache_clear_dry_run_builds_pgrep_kill_and_verify_plan(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "dns", "cache-clear", "--wait-seconds", "20"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_config_dns_cache")
+        self.assertEqual(payload["status"], "dry_run")
+        data = payload["data"]
+        self.assertEqual(data["operation"], "clear")
+        self.assertEqual(data["wait_seconds"], 20)
+        self.assertEqual(data["transport"], "ssh")
+        self.assertIn("pgrep -f", data["request"]["command"])
+        self.assertIn("dnsmasq -k -C /appdata/etc/dns/dnsmasq.conf", data["request"]["command"])
+        self.assertEqual(data["request"]["kill_command"], "kill {{pid}}")
+        self.assertEqual(data["request"]["port"], 22)
+        self.assertIn("/api/v1/dns/cache", data["request"]["cache_url"])
+        self.assertIn("type=dynamic", data["request"]["cache_url"])
+
+    def test_cli_cache_clear_delete_operation_fails_closed(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "dns", "cache-clear", "--operation", "delete", "--domain", "example.com"]
+            )
+        self.assertNotEqual(exit_code, 0)
+        error = json.loads(stderr.getvalue().strip().splitlines()[-1])
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_delete_operation_and_domain_are_rejected(self) -> None:
+        from atomic_ops.runner.dns_cache import build_cache_clear_dry_run
+        for kwargs in (
+            {"operation": "delete", "domain": None},
+            {"operation": "clear", "domain": "example.com"},
+        ):
+            with self.assertRaises(RunnerError) as context:
+                build_cache_clear_dry_run(
+                    base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                    host=None, port=None, wait_seconds=15, timeout=10.0, **kwargs,
+                )
+            self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_wait_seconds_bounds_are_enforced(self) -> None:
+        from atomic_ops.runner.dns_cache import build_cache_clear_dry_run
+        for bad_wait in (0, 121):
+            with self.assertRaises(RunnerError) as context:
+                build_cache_clear_dry_run(
+                    base_url="https://192.0.2.1", session_file=Path("x"), transport="ssh",
+                    host=None, port=None, operation="clear", wait_seconds=bad_wait, timeout=10.0,
+                )
+            self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_parse_pids_reads_pgrep_output(self) -> None:
+        from atomic_ops.runner.dns_cache import _parse_pids
+        self.assertEqual(_parse_pids("2249\n"), ["2249"])
+        self.assertEqual(_parse_pids("2249\n2412"), ["2249", "2412"])
+        self.assertEqual(_parse_pids(""), [])
+
+    def test_cache_count_prefers_count_and_falls_back_to_vals(self) -> None:
+        from atomic_ops.runner.dns_cache import _cache_count
+        self.assertEqual(_cache_count({"count": 3, "vals": [1, 2, 3]}), 3)
+        self.assertEqual(_cache_count({"vals": [{"name": "example.com"}]}), 1)
+        with self.assertRaises(RunnerError) as context:
+            _cache_count({"config_source": -1})
+        self.assertEqual(context.exception.error_code, "RUNNER_RESPONSE_INVALID")
+
+    def _write_session(self, tmp: str) -> Path:
+        session_file = Path(tmp) / "session.json"
+        write_session_file(
+            session_file, base_url="https://192.0.2.1", username="admin",
+            session_value="abc123", source_op_id="fw_login_web_management",
+        )
+        return session_file
+
+    def test_execute_reports_cache_cleared_after_restart(self) -> None:
+        from atomic_ops.runner.dns_cache import execute_cache_clear
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                ShellCommandResult(stdout="2249\n", stderr="", exit_code=0),
+                ShellCommandResult(stdout="", stderr="", exit_code=0),
+                ShellCommandResult(stdout="", stderr="", exit_code=1),
+                ShellCommandResult(stdout="2412\n", stderr="", exit_code=0),
+            ])
+            with patch("atomic_ops.runner.dns_cache._run_shell_command", side_effect=lambda **_: next(responses)) as ssh_mock, \
+                 patch("atomic_ops.runner.dns_cache.request_json", return_value=(200, {"config_source": -1, "count": 0, "vals": []}, "{}")) as json_mock, \
+                 patch("atomic_ops.runner.dns_cache.time.sleep", return_value=None), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_cache_clear(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED", operation="clear",
+                    wait_seconds=15, timeout=10.0,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["data"]["verdict"], "CACHE_CLEARED")
+        self.assertTrue(result["data"]["matched"])
+        self.assertEqual(result["data"]["pid_before"], "2249")
+        self.assertEqual(result["data"]["pid_after"], "2412")
+        self.assertEqual(result["data"]["cache_count_after"], 0)
+        kill_commands = [call.kwargs["command"] for call in ssh_mock.call_args_list]
+        self.assertEqual(kill_commands[1], "kill 2249")
+        self.assertIn("type=dynamic", json_mock.call_args[0][1])
+
+    def test_execute_reports_unconfirmed_when_cache_not_empty(self) -> None:
+        from atomic_ops.runner.dns_cache import execute_cache_clear
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                ShellCommandResult(stdout="2249\n", stderr="", exit_code=0),
+                ShellCommandResult(stdout="", stderr="", exit_code=0),
+                ShellCommandResult(stdout="2412\n", stderr="", exit_code=0),
+            ])
+            with patch("atomic_ops.runner.dns_cache._run_shell_command", side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.dns_cache.request_json", return_value=(200, {"count": 2, "vals": [{}, {}]}, "{}")), \
+                 patch("atomic_ops.runner.dns_cache.time.sleep", return_value=None), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_cache_clear(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED", operation="clear",
+                    wait_seconds=15, timeout=10.0,
+                )
+        self.assertEqual(result["data"]["verdict"], "CACHE_CLEAR_UNCONFIRMED")
+        self.assertFalse(result["data"]["matched"])
+        self.assertEqual(result["data"]["cache_count_after"], 2)
+
+    def test_execute_reports_restart_timeout(self) -> None:
+        from atomic_ops.runner.dns_cache import execute_cache_clear
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                ShellCommandResult(stdout="2249\n", stderr="", exit_code=0),
+                ShellCommandResult(stdout="", stderr="", exit_code=0),
+                ShellCommandResult(stdout="", stderr="", exit_code=1),
+            ])
+            with patch("atomic_ops.runner.dns_cache._run_shell_command", side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.dns_cache.request_json") as json_mock, \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_cache_clear(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED", operation="clear",
+                    wait_seconds=1, timeout=10.0,
+                )
+        self.assertEqual(result["data"]["verdict"], "DNSMASQ_RESTART_TIMEOUT")
+        self.assertFalse(result["data"]["matched"])
+        self.assertIsNone(result["data"]["cache_count_after"])
+        json_mock.assert_not_called()
+
+    def test_execute_raises_when_dnsmasq_not_running(self) -> None:
+        from atomic_ops.runner.dns_cache import execute_cache_clear
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            with patch("atomic_ops.runner.dns_cache._run_shell_command",
+                       return_value=ShellCommandResult(stdout="", stderr="", exit_code=1)), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                with self.assertRaises(RunnerError) as context:
+                    execute_cache_clear(
+                        base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                        host=None, port=None, credential_env="TEST_FW_CRED", operation="clear",
+                        wait_seconds=5, timeout=10.0,
+                    )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+
+class DdnsStatusVerifyTests(unittest.TestCase):
+    def test_cli_ddns_status_dry_run_builds_get_request(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "dns", "ddns-status-verify", "--domain", "ddns.example.com",
+                 "--expected-state", "success"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_ddns_status")
+        self.assertEqual(payload["status"], "dry_run")
+        data = payload["data"]
+        self.assertEqual(data["request"]["method"], "GET")
+        self.assertTrue(data["request"]["url"].endswith("/api/v1/ddnsstatus"))
+        self.assertEqual(data["domain"], "ddns.example.com")
+        self.assertEqual(data["expected_state"], "success")
+
+    def test_inputs_reject_empty_domain_and_unknown_state(self) -> None:
+        from atomic_ops.runner.dns_ddns import validate_ddns_status_inputs
+        with self.assertRaises(RunnerError) as context:
+            validate_ddns_status_inputs(domain=" ", expected_state="success")
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+        with self.assertRaises(RunnerError) as context:
+            validate_ddns_status_inputs(domain="ddns.example.com", expected_state="online")
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_verdict_reports_not_configured(self) -> None:
+        from atomic_ops.runner.dns_ddns import ddns_status_verdict
+        verdict, _, observed = ddns_status_verdict(
+            payload={"data": False}, domain="ddns.example.com", expected_state="success",
+        )
+        self.assertEqual(verdict, "DDNS_NOT_CONFIGURED")
+        self.assertEqual(observed, "")
+
+    def test_verdict_accepts_healthy_states_for_either_expectation(self) -> None:
+        from atomic_ops.runner.dns_ddns import ddns_status_verdict
+        for observed_status in ("success", "registered"):
+            for expected in ("success", "registered"):
+                verdict, _, observed = ddns_status_verdict(
+                    payload={"data": {"name": "ddns.example.com", "ddns_status": {"status": observed_status}}},
+                    domain="ddns.example.com", expected_state=expected,
+                )
+                self.assertEqual(verdict, "PASS")
+                self.assertEqual(observed, observed_status)
+
+    def test_verdict_matches_entries_inside_wrappers_and_lists(self) -> None:
+        from atomic_ops.runner.dns_ddns import ddns_status_verdict
+        payload = {"data": {"vals": [
+            {"name": "other.example.com", "ddns_status": {"status": "failed"}},
+            {"domain": "ddns.example.com", "ddns_status": {"status": "success"}},
+        ]}}
+        verdict, _, _ = ddns_status_verdict(
+            payload=payload, domain="ddns.example.com", expected_state="registered",
+        )
+        self.assertEqual(verdict, "PASS")
+
+    def test_verdict_reports_mismatch_for_other_entries_and_states(self) -> None:
+        from atomic_ops.runner.dns_ddns import ddns_status_verdict
+        verdict, _, observed = ddns_status_verdict(
+            payload={"data": [{"name": "other.example.com", "status": "success"}]},
+            domain="ddns.example.com", expected_state="success",
+        )
+        self.assertEqual(verdict, "DDNS_STATUS_MISMATCH")
+        self.assertEqual(observed, "")
+        verdict, _, observed = ddns_status_verdict(
+            payload={"data": {"name": "ddns.example.com", "ddns_status": {"status": "failed"}}},
+            domain="ddns.example.com", expected_state="success",
+        )
+        self.assertEqual(verdict, "DDNS_STATUS_MISMATCH")
+        self.assertEqual(observed, "failed")
+
+    def test_verdict_reports_never_refreshed_for_empty_status(self) -> None:
+        from atomic_ops.runner.dns_ddns import ddns_status_verdict
+        verdict, _, _ = ddns_status_verdict(
+            payload={"data": {"name": "ddns.example.com", "ddns_status": {"status": ""}}},
+            domain="ddns.example.com", expected_state="success",
+        )
+        self.assertEqual(verdict, "DDNS_NEVER_REFRESHED")
+
+    def test_verdict_maps_unreachable_device_to_timeout(self) -> None:
+        from atomic_ops.runner.dns_ddns import execute_ddns_status
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / "session.json"
+            write_session_file(
+                session_file, base_url="https://192.0.2.1", username="admin",
+                session_value="abc123", source_op_id="fw_login_web_management",
+            )
+            with patch("atomic_ops.runner.dns_ddns.request_json",
+                       side_effect=RunnerError("RUNNER_DEVICE_UNREACHABLE", "boom", {}, retryable=True)):
+                result = execute_ddns_status(
+                    base_url="https://192.0.2.1", session_file=session_file,
+                    auth_header="Authorization", domain="ddns.example.com",
+                    expected_state="success", verify_tls=False, timeout=10.0,
+                )
+        self.assertEqual(result["data"]["verdict"], "DDNS_TIMEOUT")
+        self.assertFalse(result["data"]["matched"])
+
+    def test_execute_reports_pass_and_rejects_non_200(self) -> None:
+        from atomic_ops.runner.dns_ddns import execute_ddns_status
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / "session.json"
+            write_session_file(
+                session_file, base_url="https://192.0.2.1", username="admin",
+                session_value="abc123", source_op_id="fw_login_web_management",
+            )
+            payload = {"data": {"name": "ddns.example.com", "ddns_status": {"status": "registered"}}}
+            with patch("atomic_ops.runner.dns_ddns.request_json", return_value=(200, payload, "{}")) as json_mock:
+                result = execute_ddns_status(
+                    base_url="https://192.0.2.1", session_file=session_file,
+                    auth_header="Authorization", domain="ddns.example.com",
+                    expected_state="registered", verify_tls=False, timeout=10.0,
+                )
+            self.assertEqual(result["data"]["verdict"], "PASS")
+            self.assertTrue(result["data"]["matched"])
+            self.assertTrue(json_mock.call_args[0][1].endswith("/api/v1/ddnsstatus"))
+            with patch("atomic_ops.runner.dns_ddns.request_json", return_value=(500, {"errCode": "e"}, "{}")):
+                with self.assertRaises(RunnerError) as context:
+                    execute_ddns_status(
+                        base_url="https://192.0.2.1", session_file=session_file,
+                        auth_header="Authorization", domain="ddns.example.com",
+                        expected_state="registered", verify_tls=False, timeout=10.0,
+                    )
+            self.assertEqual(context.exception.error_code, "RUNNER_RESPONSE_INVALID")
+
+
+class NgfwHealthTests(unittest.TestCase):
+    def test_cli_dry_run_builds_process_and_https_checks(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "cli", "verify-ngfw-health", "--install-status-ref", "install-20260928"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_ngfw_health")
+        self.assertEqual(payload["status"], "dry_run")
+        data = payload["data"]
+        self.assertEqual(data["install_status_ref"], "install-20260928")
+        checks = {entry["component"]: entry for entry in data["request"]["checks"]}
+        self.assertIn("pgrep -f", checks["vpp"]["command"])
+        self.assertIn("pgrep -f", checks["agent"]["command"])
+        self.assertTrue(checks["https"]["url"].endswith("/api/v1/intf"))
+        self.assertEqual(data["request"]["port"], 22)
+        self.assertEqual(data["request"]["username"], "root")
+
+    def test_cli_dry_run_honors_explicit_username(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "cli", "verify-ngfw-health", "--username", "netops",
+                 "--install-status-ref", "install-20260928"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["data"]["request"]["username"], "netops")
+
+    def test_dry_run_username_defaults_to_session_when_unset(self) -> None:
+        from atomic_ops.runner.ngfw_health import build_verify_ngfw_health_dry_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)  # username=admin
+            result = build_verify_ngfw_health_dry_run(
+                base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                host=None, port=None, install_status_ref="install-20260928",
+                username=None, timeout=10.0,
+            )
+        self.assertEqual(result["request"]["username"], "admin")
+
+    def test_validate_rejects_empty_install_status_ref(self) -> None:
+        from atomic_ops.runner.ngfw_health import validate_ngfw_health_inputs
+        for bad_ref in ("", "   ", None):
+            with self.assertRaises(RunnerError) as context:
+                validate_ngfw_health_inputs(install_status_ref=bad_ref)
+            self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def _write_session(self, tmp: str) -> Path:
+        session_file = Path(tmp) / "session.json"
+        write_session_file(
+            session_file, base_url="https://192.0.2.1", username="admin",
+            session_value="abc123", source_op_id="fw_login_web_management",
+        )
+        return session_file
+
+    def _shell_result(self, stdout: str, exit_code: int) -> "ShellCommandResult":
+        from atomic_ops.runner.ssh import ShellCommandResult
+        return ShellCommandResult(stdout=stdout, stderr="", exit_code=exit_code)
+
+    def test_execute_reports_passed_when_all_components_healthy(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                self._shell_result("2249\n", 0),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       return_value=(200, {"vals": []}, "{}")) as json_mock, \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        self.assertEqual(result["status"], "success")
+        data = result["data"]
+        self.assertEqual(data["verification_status"], "passed")
+        self.assertTrue(data["matched"])
+        self.assertFalse(data["manual_action_required"])
+        self.assertEqual(data["install_status_ref"], "install-20260928")
+        components = {entry["component"]: entry for entry in data["component_results"]}
+        self.assertEqual(components["vpp"]["pid"], "2249")
+        self.assertEqual(components["agent"]["pid"], "2270")
+        self.assertEqual(components["https"]["status_code"], 200)
+        self.assertTrue(data["verification_summary_ref"].startswith("ngfw-health-"))
+        self.assertTrue(json_mock.call_args[0][1].endswith("/api/v1/intf"))
+
+    def test_execute_username_override_reaches_shell(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)  # username=admin
+            responses = iter([
+                self._shell_result("2249\n", 0),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)) as shell_mock, \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       return_value=(200, {"vals": []}, "{}")), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", username="root", timeout=10.0,
+                )
+        self.assertEqual({call.kwargs["username"] for call in shell_mock.call_args_list}, {"root"})
+        self.assertEqual(result["request"]["username"], "root")
+
+    def test_execute_username_falls_back_to_session_when_unset(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)  # username=admin
+            responses = iter([
+                self._shell_result("2249\n", 0),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)) as shell_mock, \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       return_value=(200, {"vals": []}, "{}")), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        self.assertEqual({call.kwargs["username"] for call in shell_mock.call_args_list}, {"admin"})
+        self.assertEqual(result["request"]["username"], "admin")
+
+    def test_execute_reports_failed_when_process_unhealthy(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                self._shell_result("", 1),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       return_value=(200, {}, "{}")), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        data = result["data"]
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(data["verification_status"], "failed")
+        self.assertFalse(data["matched"])
+        self.assertTrue(data["manual_action_required"])
+        components = {entry["component"]: entry for entry in data["component_results"]}
+        self.assertEqual(components["vpp"]["status"], "failed")
+        self.assertEqual(components["vpp"]["error_type"], "VPP_UNHEALTHY")
+        self.assertEqual(components["agent"]["status"], "passed")
+
+    def test_execute_reports_failed_on_component_connect_failure(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                RunnerError("RUNNER_SHELL_CONNECT_FAILED", "boom", {}),
+                self._shell_result("2270\n", 0),
+            ])
+
+            def _next(**_: object) -> object:
+                item = next(responses)
+                if isinstance(item, RunnerError):
+                    raise item
+                return item
+
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command", side_effect=_next), \
+                 patch("atomic_ops.runner.ngfw_health.request_json", return_value=(200, {}, "{}")), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        components = {entry["component"]: entry for entry in result["data"]["component_results"]}
+        self.assertEqual(components["vpp"]["status"], "failed")
+        self.assertEqual(components["vpp"]["error_type"], "VPP_UNHEALTHY")
+        self.assertEqual(components["vpp"]["detail"], "RUNNER_SHELL_CONNECT_FAILED")
+
+    def test_execute_reports_failed_when_https_probe_fails(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                self._shell_result("2249\n", 0),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       return_value=(503, {"errCode": "e"}, "{}")), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        components = {entry["component"]: entry for entry in result["data"]["component_results"]}
+        self.assertEqual(result["data"]["verification_status"], "failed")
+        self.assertEqual(components["https"]["status"], "failed")
+        self.assertEqual(components["https"]["error_type"], "HTTPS_UNHEALTHY")
+        self.assertEqual(components["https"]["status_code"], 503)
+
+    def test_execute_maps_unreachable_https_probe_to_component_failure(self) -> None:
+        from atomic_ops.runner.ngfw_health import execute_verify_ngfw_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            responses = iter([
+                self._shell_result("2249\n", 0),
+                self._shell_result("2270\n", 0),
+            ])
+            with patch("atomic_ops.runner.ngfw_health._run_shell_command",
+                       side_effect=lambda **_: next(responses)), \
+                 patch("atomic_ops.runner.ngfw_health.request_json",
+                       side_effect=RunnerError("RUNNER_DEVICE_UNREACHABLE", "boom", {}, retryable=True)), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = execute_verify_ngfw_health(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    install_status_ref="install-20260928", timeout=10.0,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["data"]["verification_status"], "failed")
+        components = {entry["component"]: entry for entry in result["data"]["component_results"]}
+        self.assertEqual(components["https"]["error_type"], "HTTPS_UNHEALTHY")
+        self.assertEqual(components["https"]["detail"], "RUNNER_DEVICE_UNREACHABLE")
+
+
+class DomainObjectPayloadTests(unittest.TestCase):
+    def test_build_config_payload_wraps_val_with_domainaddrs(self) -> None:
+        from atomic_ops.runner.domain_object import build_domain_object_payload
+        payload = build_domain_object_payload(
+            name="阻断对象blocked.example.com",
+            domains=["blocked.example.com"],
+        )
+        self.assertEqual(
+            payload,
+            {"val": {"name": "阻断对象blocked.example.com", "desc": "",
+                     "domainaddrs": [{"domain": "blocked.example.com"}]}},
+        )
+
+    def test_build_config_payload_carries_desc_and_multiple_domains(self) -> None:
+        from atomic_ops.runner.domain_object import build_domain_object_payload
+        payload = build_domain_object_payload(
+            name="multi", domains=["a.example.com", "*.example.net"], desc="备注",
+        )
+        self.assertEqual(payload["val"]["desc"], "备注")
+        self.assertEqual(
+            payload["val"]["domainaddrs"],
+            [{"domain": "a.example.com"}, {"domain": "*.example.net"}],
+        )
+
+    def test_wildcard_only_allowed_leading_first_label(self) -> None:
+        from atomic_ops.runner.domain_object import validate_domain
+        from atomic_ops.runner.errors import RunnerError
+        self.assertEqual(validate_domain("*.example.com"), "*.example.com")
+        with self.assertRaises(RunnerError):
+            validate_domain("www.*.example.com")
+        with self.assertRaises(RunnerError):
+            validate_domain("*.*.example.com")
+
+    def test_invalid_domain_syntax_is_rejected(self) -> None:
+        from atomic_ops.runner.domain_object import validate_domain
+        from atomic_ops.runner.errors import RunnerError
+        for bad in ("", "  ", ".example.com", "example.com.", "a..b.com", "a" * 64 + ".com"):
+            with self.assertRaises(RunnerError):
+                validate_domain(bad)
+        with self.assertRaises(RunnerError):
+            validate_domain("a" * 254)
+
+    def test_delete_payload_uses_name_as_id(self) -> None:
+        from atomic_ops.runner.domain_object import build_domain_object_delete_payload
+        self.assertEqual(
+            build_domain_object_delete_payload(name="blocked.example.com"),
+            {"id": "blocked.example.com"},
+        )
+
+    def test_validate_config_payload_rejects_empty_name_or_domains(self) -> None:
+        from atomic_ops.runner.domain_object import validate_domain_object_payload
+        from atomic_ops.runner.errors import RunnerError
+        with self.assertRaises(RunnerError):
+            validate_domain_object_payload({"val": {"name": "", "domainaddrs": [{"domain": "a.com"}]}})
+        with self.assertRaises(RunnerError):
+            validate_domain_object_payload({"val": {"name": "n", "domainaddrs": []}})
+        with self.assertRaises(RunnerError):
+            validate_domain_object_payload({"val": None})
+
+    def test_verify_summary_exposes_ids_names_and_domains(self) -> None:
+        from atomic_ops.runner.domain_object import _extract_domain_object_summary
+        summary = _extract_domain_object_summary(
+            "fw_verify_domain_object",
+            {"count": 1, "vals": [{"name": "obj", "domainpool_id": 3, "refcnt": 0,
+                                   "domainaddrs": [{"domain": "blocked.example.com"}]}]},
+        )
+        self.assertEqual(summary["count"], 1)
+        self.assertEqual(summary["domain_object_ids"], [3])
+        self.assertEqual(summary["domain_object_names"], ["obj"])
+        self.assertEqual(summary["domain_objects"][0]["domains"], ["blocked.example.com"])
+
+    def test_request_url_for_delete_uses_query_id(self) -> None:
+        from atomic_ops.runner.domain_object import _request_url
+        url = _request_url(
+            "https://192.0.2.1", "fw_delete_domain_object",
+            payload={"id": "blocked.example.com"},
+        )
+        self.assertTrue(url.endswith("/api/v1/domainpool?id=blocked.example.com"))
+
+    def test_request_url_for_verify_carries_paging_and_name_filter(self) -> None:
+        from atomic_ops.runner.domain_object import _request_url
+        url = _request_url(
+            "https://192.0.2.1", "fw_verify_domain_object",
+            payload=None, page=2, size=5, name="blocked",
+        )
+        self.assertTrue(url.endswith("/api/v1/domainpool?page=2&size=5&name=blocked"))
+
+
+class DomainObjectCliTests(unittest.TestCase):
+    def test_cli_config_posts_val_body(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "domain-object", "config", "--name", "阻断对象blocked.example.com",
+                 "--domain", "blocked.example.com"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_config_domain_object")
+        self.assertEqual(payload["data"]["request"]["method"], "POST")
+        self.assertTrue(payload["data"]["request"]["url"].endswith("/api/v1/domainpool"))
+        self.assertEqual(
+            payload["data"]["request"]["payload"]["val"]["domainaddrs"],
+            [{"domain": "blocked.example.com"}],
+        )
+
+    def test_cli_delete_uses_query_id_and_no_body(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "domain-object", "delete", "--name", "blocked.example.com"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_delete_domain_object")
+        self.assertEqual(payload["data"]["request"]["method"], "DELETE")
+        self.assertTrue(payload["data"]["request"]["url"].endswith("/api/v1/domainpool?id=blocked.example.com"))
+        self.assertIsNone(payload["data"]["request"]["payload"])
+
+    def test_cli_verify_builds_paged_get_without_body(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "domain-object", "verify", "--page", "1", "--size", "10", "--name", "blocked"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_domain_object")
+        self.assertEqual(payload["data"]["request"]["method"], "GET")
+        self.assertTrue(payload["data"]["request"]["url"].endswith("/api/v1/domainpool?page=1&size=10&name=blocked"))
+        self.assertIsNone(payload["data"]["request"]["payload"])
+
+    def test_cli_config_rejection_is_reported_as_validation_failed(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "domain-object", "config", "--name", "n", "--domain", "bad..domain.com"]
+            )
+        self.assertNotEqual(exit_code, 0)
+        payload = json.loads(stderr.getvalue().strip().splitlines()[-1])
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+
+class AclPolicyDomainMatchTests(unittest.TestCase):
+    def test_payload_carries_dst_dns_domain_object_name(self) -> None:
+        from atomic_ops.runner.acl_policy import build_acl_policy_payload
+        payload = build_acl_policy_payload(
+            name="阻断域名blocked.example.com", action=0,
+            dst_dns="阻断对象blocked.example.com",
+        )
+        self.assertEqual(payload["val"]["dst_dns"], [{"dns_name": "阻断对象blocked.example.com"}])
+        self.assertEqual(payload["val"]["src_dns"], [{"dns_name": "any"}])
+        self.assertEqual(payload["val"]["action"], 0)
+
+    def test_payload_defaults_dns_match_fields_to_any(self) -> None:
+        from atomic_ops.runner.acl_policy import build_acl_policy_payload
+        payload = build_acl_policy_payload(name="permit-all")
+        self.assertEqual(payload["val"]["dst_dns"], [{"dns_name": "any"}])
+        self.assertEqual(payload["val"]["src_dns"], [{"dns_name": "any"}])
+
+    def test_cli_config_passes_dst_dns(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "acl-policy", "config", "--name", "阻断域名blocked.example.com",
+                 "--action", "0", "--dst-dns", "阻断对象blocked.example.com"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(
+            payload["data"]["request"]["payload"]["val"]["dst_dns"],
+            [{"dns_name": "阻断对象blocked.example.com"}],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
