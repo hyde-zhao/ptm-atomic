@@ -324,7 +324,16 @@ def build_ips_dry_run(
     else:
         method, path = _method_path(op_id)
         query = _ips_delete_query(op_id, payload)
-        request_payload = None if query is not None else payload
+        if method == "GET":
+            # 设备 IPS 列表查询只认 URL query string；GET JSON body 被忽略
+            # （2026-10-21 DUT2 实测：key/id/page/size 放 body 时返回全量第一页；
+            #  改走 query 后 key=behinder 返回 8 条、id=1600 返回单条、
+            #  page=500/size=5 翻页生效）。payload 的 list 值由 requests 展开为
+            #  重复 query 参数（id=1600&id=3783），与设备 selected-id 模式一致。
+            query = payload
+            request_payload = None
+        else:
+            request_payload = None if query is not None else payload
     request: dict[str, Any] = {
         "method": method,
         "url": f"{normalize_base_url(base_url)}{path}",
@@ -368,7 +377,16 @@ def execute_ips(
     else:
         method, path = _method_path(op_id)
         query = _ips_delete_query(op_id, payload)
-        request_payload = None if query is not None else payload
+        if method == "GET":
+            # 设备 IPS 列表查询只认 URL query string；GET JSON body 被忽略
+            # （2026-10-21 DUT2 实测：key/id/page/size 放 body 时返回全量第一页；
+            #  改走 query 后 key=behinder 返回 8 条、id=1600 返回单条、
+            #  page=500/size=5 翻页生效）。payload 的 list 值由 requests 展开为
+            #  重复 query 参数（id=1600&id=3783），与设备 selected-id 模式一致。
+            query = payload
+            request_payload = None
+        else:
+            request_payload = None if query is not None else payload
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
