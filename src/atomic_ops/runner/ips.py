@@ -443,6 +443,22 @@ def execute_ips(
             "status": _batch_status(batch_summary),
             **batch_summary,
         }
+        # 2026-10-21：batch 内条目失败不能静默当 success（实测删除内置 profile
+        # 返回 200 + BatchResult failed，旧实现 error_type=NONE，用例负例被判 FAIL）。
+        # 任一条目失败即抛 RUNNER_CONFIG_REJECTED，details 保留 batch_result 明细；
+        # 用例侧以 expected_failure 承接负例。
+        if int(batch_summary.get("failed_count") or 0) > 0:
+            raise RunnerError(
+                "RUNNER_CONFIG_REJECTED",
+                "IPS batch operation reported failed items.",
+                {
+                    "op_id": op_id,
+                    "failed_count": batch_summary.get("failed_count"),
+                    "success_count": batch_summary.get("success_count"),
+                    "failed": batch_summary.get("failed"),
+                    "batch_result": result["batch_result"],
+                },
+            )
     return result
 
 
