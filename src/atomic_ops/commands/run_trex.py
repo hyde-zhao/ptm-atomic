@@ -488,6 +488,16 @@ def _add_start_pcap_stream_args(parser: argparse.ArgumentParser) -> None:
         default=30,
         help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
     )
+    parser.add_argument(
+        "--client-ip",
+        default=None,
+        help="Client-side IP for the p2p-replay template (ASTF profile requires it).",
+    )
+    parser.add_argument(
+        "--server-ip",
+        default=None,
+        help="Server-side IP for the p2p-replay template (ASTF profile requires it).",
+    )
     _add_payload_args(parser)
 
 
@@ -757,6 +767,8 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "cps": getattr(args, "cps", 10),
             "mult": getattr(args, "mult", 1),
             "duration": getattr(args, "duration", 30),
+            "client_ip": getattr(args, "client_ip", None),
+            "server_ip": getattr(args, "server_ip", None),
         }
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}

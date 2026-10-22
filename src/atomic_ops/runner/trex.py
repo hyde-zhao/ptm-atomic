@@ -262,6 +262,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "cps": params.get("cps", 10),
             "mult": params.get("mult", 1),
             "duration": params.get("duration", 30),
+            "client_ip": params.get("client_ip"),
+            "server_ip": params.get("server_ip"),
         }
     elif op_id == "tg_verify_stateful_metrics":
         payload = {}
@@ -675,6 +677,8 @@ def build_composite_stateful_payloads(
             "tunables": {
                 "pcap": payload.get("pcap"),
                 "cps": payload.get("cps", 10),
+                **({"client_ip": payload["client_ip"]} if payload.get("client_ip") else {}),
+                **({"server_ip": payload["server_ip"]} if payload.get("server_ip") else {}),
             },
         }
     start_payload: dict[str, Any] = {
