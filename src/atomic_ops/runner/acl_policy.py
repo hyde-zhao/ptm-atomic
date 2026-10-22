@@ -447,7 +447,69 @@ def execute_acl_policy(
         "response": response_payload,
     }
     result.update(_extract_acl_policy_summary(op_id, response_payload))
+    # 2026-10-22：设备 config/update 响应仅 {"msg":"success"}，不含策略 id。
+    # 创建/更新成功后按 name 回查一次，把 acl_policy_id 兑现在 data 里——用例
+    # ${STEP-N.acl_policy_id} 引用依赖该字段，缺失会让后续 update/delete 步
+    # 在命令下发前就被 VALIDATION_FAILED 拦下。
+    if op_id in ("fw_config_acl_policy", "fw_update_acl_policy") and "acl_policy_id" not in result:
+        effective_name = _extract_policy_name(payload, policy_name)
+        if effective_name:
+            try:
+                resolved_id = _query_acl_policy_id(
+                    base_url=base_url,
+                    policy_type=policy_type,
+                    policy_name=effective_name,
+                    headers=headers,
+                    verify_tls=verify_tls,
+                    timeout=timeout,
+                )
+            except Exception:  # noqa: BLE001 - 回查失败不得把创建成功改判为失败
+                resolved_id = None
+            if resolved_id is not None:
+                result["acl_policy_id"] = resolved_id
+                result["acl_policy_name"] = effective_name
     return result
+
+
+def _extract_policy_name(payload: Any, fallback: str = "") -> str:
+    """从创建/更新载荷里取策略名（val.name / payload.name / 顶层 name）。"""
+    if fallback:
+        return fallback
+    if not isinstance(payload, dict):
+        return ""
+    for container in ("val", "payload", "body", "data"):
+        inner = payload.get(container)
+        if isinstance(inner, dict) and isinstance(inner.get("name"), str) and inner["name"]:
+            return inner["name"]
+    name = payload.get("name")
+    return name if isinstance(name, str) else ""
+
+
+def _query_acl_policy_id(
+    *,
+    base_url: str,
+    policy_type: str,
+    policy_name: str,
+    headers: dict[str, str],
+    verify_tls: bool,
+    timeout: float,
+) -> Any:
+    """按 name 回查策略 id（config/update 响应不含 id 时的兜底）。"""
+    url = f"{normalize_base_url(base_url)}{_policy_resource(policy_type)}?" + urlencode(
+        {"page": 1, "size": 50, "policy_name": policy_name}
+    )
+    status_code, response_payload, _text = request_json(
+        "GET", url, headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls
+    )
+    if status_code not in GET_SUCCESS_STATUS or not isinstance(response_payload, dict):
+        return None
+    vals = response_payload.get("vals")
+    if not isinstance(vals, list):
+        return None
+    for item in vals:
+        if isinstance(item, dict) and item.get("name") == policy_name and item.get("id") is not None:
+            return item["id"]
+    return vals[0].get("id") if vals and isinstance(vals[0], dict) else None
 
 
 def _extract_acl_policy_summary(op_id: str, response_payload: Any) -> dict[str, Any]:

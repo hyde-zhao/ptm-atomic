@@ -919,6 +919,21 @@ def _execute_composite_stateful(
         "response": apply_data,
     }
 
+    # 2026-10-22：trex-api 的 start 只接受 Idle/Loaded profile 状态；上一条用例/上一步
+    # 的流（duration 未到）仍在 Transmitting 时 start 会以 "_ state:Transmitting, should
+    # be one of following:Idle, Loaded profile" 失败。起流前先做一次幂等 stop 把实例拉回
+    # Idle（无流可停时 trex-api 返回 stopped=true），stop 自身失败不阻断 start。
+    try:
+        _post_trex_operation(
+            op_id="tg_stop_stateful_stream",
+            base_url=base_url,
+            payload={"user_id": payload["user_id"]} if payload.get("user_id") else {},
+            verify_tls=verify_tls,
+            timeout=timeout,
+        )
+    except RunnerError:
+        pass
+
     try:
         _method, start_path, start_status, start_data = _post_trex_operation(
             op_id=start_op,
