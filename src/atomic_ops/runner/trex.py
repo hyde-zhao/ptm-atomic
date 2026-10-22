@@ -887,6 +887,22 @@ def _execute_composite_stateful(
     start_op = "tg_start_stateful_stream"
     apply_payload, start_payload = build_composite_stateful_payloads(op_id, payload)
 
+    # 2026-10-22：trex-api 的 apply（load profile）与 start 都只接受 Idle/Loaded
+    # profile 状态；上一条用例/上一步的流（duration 未到）仍在 Transmitting 时
+    # apply 会以「Could not load profile, error: Invalid state: Transmitting」失败。
+    # 因此幂等 stop 必须前置到 apply 之前（无流可停时 trex-api 返回 stopped=true，
+    # stop 自身失败不阻断后续流程）。
+    try:
+        _post_trex_operation(
+            op_id="tg_stop_stateful_stream",
+            base_url=base_url,
+            payload={"user_id": payload["user_id"]} if payload.get("user_id") else {},
+            verify_tls=verify_tls,
+            timeout=timeout,
+        )
+    except RunnerError:
+        pass
+
     try:
         _method, apply_path, apply_status, apply_data = _post_trex_operation(
             op_id=apply_op,
@@ -918,21 +934,6 @@ def _execute_composite_stateful(
         "status_code": apply_status,
         "response": apply_data,
     }
-
-    # 2026-10-22：trex-api 的 start 只接受 Idle/Loaded profile 状态；上一条用例/上一步
-    # 的流（duration 未到）仍在 Transmitting 时 start 会以 "_ state:Transmitting, should
-    # be one of following:Idle, Loaded profile" 失败。起流前先做一次幂等 stop 把实例拉回
-    # Idle（无流可停时 trex-api 返回 stopped=true），stop 自身失败不阻断 start。
-    try:
-        _post_trex_operation(
-            op_id="tg_stop_stateful_stream",
-            base_url=base_url,
-            payload={"user_id": payload["user_id"]} if payload.get("user_id") else {},
-            verify_tls=verify_tls,
-            timeout=timeout,
-        )
-    except RunnerError:
-        pass
 
     try:
         _method, start_path, start_status, start_data = _post_trex_operation(
