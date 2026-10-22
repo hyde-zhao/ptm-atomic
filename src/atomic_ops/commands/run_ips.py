@@ -309,6 +309,8 @@ def _add_profile_val_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--filters-json", help="JSON list for filters.")
     parser.add_argument("--white-list-json", help="JSON list for whiteList.")
     parser.add_argument("--custom-add-rule-list-json", help="JSON list for customAddRuleList.")
+    # 2026-10-22：设备接受 val.conditions（条件关系 relation/rules），原样透传
+    parser.add_argument("--conditions-json", help="JSON object for conditions (relation/rules).")
     _add_payload_args(parser)
 
 
@@ -939,6 +941,7 @@ def _build_payload(args: argparse.Namespace, op_id: str, load_json_payload: Any)
         filters = _load_json_list(args, "filters_json", "filters")
         white_list = _load_json_list(args, "white_list_json", "whiteList")
         custom_add_rule_list = _load_json_list(args, "custom_add_rule_list_json", "customAddRuleList")
+        conditions = _load_json_object(args, "conditions_json", "conditions")
         if op_id == "fw_config_ips_profile":
             _require_arg(args, "name")
             return build_ips_profile_payload(
@@ -948,6 +951,7 @@ def _build_payload(args: argparse.Namespace, op_id: str, load_json_payload: Any)
                 white_list=white_list,
                 custom_add_rule_list=custom_add_rule_list,
                 desc=getattr(args, "desc", "") or "",
+                conditions=conditions,
             )
         _require_arg(args, "name")
         return build_ips_profile_update_payload(
@@ -958,6 +962,7 @@ def _build_payload(args: argparse.Namespace, op_id: str, load_json_payload: Any)
             white_list=white_list,
             custom_add_rule_list=custom_add_rule_list,
             desc=getattr(args, "desc", "") or "",
+            conditions=conditions,
         )
 
     if op_id == "fw_verify_ips_profile":
@@ -998,6 +1003,27 @@ def _load_json_list(args: argparse.Namespace, attribute: str, field: str) -> lis
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
             f"{field} JSON root must be a list.",
+            {"field": field, "type": type(value).__name__},
+        )
+    return value
+
+
+def _load_json_object(args: argparse.Namespace, attribute: str, field: str) -> dict[str, Any] | None:
+    raw = getattr(args, attribute, None)
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be valid JSON.",
+            {"field": field, "reason": exc.msg},
+        ) from exc
+    if not isinstance(value, dict):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} JSON root must be an object.",
             {"field": field, "type": type(value).__name__},
         )
     return value

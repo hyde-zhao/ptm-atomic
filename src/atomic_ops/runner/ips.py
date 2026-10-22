@@ -27,7 +27,9 @@ from urllib.parse import quote, urlencode
 
 from atomic_ops.runner.batch import build_batch_delete_payload, summarize_batch_result
 from atomic_ops.runner.errors import (
+    IDEMPOTENT_ERROR_TYPES,
     RunnerError,
+    is_resource_not_found,
     raise_if_device_session_rejected,
     raise_if_resource_not_found,
 )
@@ -167,6 +169,7 @@ def build_ips_profile_payload(
     white_list: list[Any] | None = None,
     custom_add_rule_list: list[Any] | None = None,
     desc: str = "",
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造防护模板新建载荷 ``{"val": {...}}``。"""
     return {
@@ -177,6 +180,7 @@ def build_ips_profile_payload(
             white_list=white_list,
             custom_add_rule_list=custom_add_rule_list,
             desc=desc,
+            conditions=conditions,
         )
     }
 
@@ -190,6 +194,7 @@ def build_ips_profile_update_payload(
     white_list: list[Any] | None = None,
     custom_add_rule_list: list[Any] | None = None,
     desc: str = "",
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造防护模板编辑载荷 ``{"id": <数字字符串>, "val": {...}}``。"""
     return {
@@ -201,6 +206,7 @@ def build_ips_profile_update_payload(
             white_list=white_list,
             custom_add_rule_list=custom_add_rule_list,
             desc=desc,
+            conditions=conditions,
         ),
     }
 
@@ -403,8 +409,29 @@ def execute_ips(
     success_status = GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS
     if status_code not in success_status:
         raise_if_device_session_rejected(status_code, response_payload, op_id=op_id)
-        # 重复删除（eConfigWrite + 专属文案）按「目标状态已达成」归一，
-        # 权威门是 errors.py 的 IDEMPOTENT_ERROR_TYPES 登记表。
+        # 2026-10-22：删除类幂等归一 —— 目标不存在 == 目标状态已达成。
+        # 设备对重复删除返回 eConfigWrite，旧实现仍判失败致清理步 ERROR；
+        # 这里直接归一为 success（带 idempotent 标记），权威门仍是
+        # errors.py 的 IDEMPOTENT_ERROR_TYPES 登记表。
+        if (op_id in IDEMPOTENT_ERROR_TYPES
+                and "RESOURCE_NOT_FOUND" in IDEMPOTENT_ERROR_TYPES[op_id]
+                and is_resource_not_found(status_code, response_payload, op_id=op_id)):
+            idem_request: dict[str, Any] = {
+                "method": method, "path": path,
+                "auth": {"name": auth_header, "value": "<session-ref>"},
+            }
+            if query is not None:
+                idem_request["query"] = query
+            return {
+                "op_id": op_id,
+                "status": "success",
+                "status_code": status_code,
+                "request": idem_request,
+                "response": response_payload,
+                "idempotent": True,
+                "idempotent_source": f"atoms/fw/{op_id}.yaml#idempotent",
+                "idempotent_note": "目标资源不存在，按目标状态已达成归一为成功",
+            }
         raise_if_resource_not_found(status_code, response_payload, op_id=op_id)
         raise RunnerError(
             "RUNNER_RESPONSE_INVALID" if method == "GET" else "RUNNER_CONFIG_REJECTED",
@@ -447,18 +474,29 @@ def execute_ips(
         # 返回 200 + BatchResult failed，旧实现 error_type=NONE，用例负例被判 FAIL）。
         # 任一条目失败即抛 RUNNER_CONFIG_REJECTED，details 保留 batch_result 明细；
         # 用例侧以 expected_failure 承接负例。
+        failed_items = batch_summary.get("failed") or []
+        idempotent_all = bool(failed_items) and all(
+            str(item.get("error_code")) == "eConfigWrite"
+            and any(marker in str(item.get("message"))
+                    for marker in ("读取profile错误", "删除规则失败", "不存在"))
+            for item in failed_items if isinstance(item, dict))
         if int(batch_summary.get("failed_count") or 0) > 0:
-            raise RunnerError(
-                "RUNNER_CONFIG_REJECTED",
-                "IPS batch operation reported failed items.",
-                {
-                    "op_id": op_id,
-                    "failed_count": batch_summary.get("failed_count"),
-                    "success_count": batch_summary.get("success_count"),
-                    "failed": batch_summary.get("failed"),
-                    "batch_result": result["batch_result"],
-                },
-            )
+            if not idempotent_all:
+                raise RunnerError(
+                    "RUNNER_CONFIG_REJECTED",
+                    "IPS batch operation reported failed items.",
+                    {
+                        "op_id": op_id,
+                        "failed_count": batch_summary.get("failed_count"),
+                        "success_count": batch_summary.get("success_count"),
+                        "failed": batch_summary.get("failed"),
+                        "batch_result": result["batch_result"],
+                    },
+                )
+            result["idempotent"] = True
+            result["idempotent_source"] = f"atoms/fw/{op_id}.yaml#idempotent"
+            result["idempotent_note"] = "批删目标不存在，按目标状态已达成归一为成功"
+            result["batch_result"]["status"] = "succeeded"
     return result
 
 
@@ -499,6 +537,7 @@ def _ips_profile_val(
     white_list: list[Any] | None,
     custom_add_rule_list: list[Any] | None,
     desc: str,
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(name, str) or not name.strip():
         raise RunnerError(
@@ -514,6 +553,9 @@ def _ips_profile_val(
         "customAddRuleList": _ensure_list("customAddRuleList", custom_add_rule_list),
         "desc": "" if desc is None else str(desc),
     }
+    # 2026-10-22：设备接受 val.conditions（条件关系 relation/rules），原样透传
+    if conditions is not None:
+        val["conditions"] = conditions
     return validate_ips_profile_val(val)
 
 
