@@ -481,7 +481,16 @@ def execute_ips(
                     for marker in ("读取profile错误", "删除规则失败", "不存在"))
             for item in failed_items if isinstance(item, dict))
         if int(batch_summary.get("failed_count") or 0) > 0:
-            if not idempotent_all:
+            success_count = int(batch_summary.get("success_count") or 0)
+            # 全部条目都是“目标不存在”且无一成功 -> 幂等归一成功；
+            # 部分成功 + 部分失败保留失败语义（抛错，details 含 batch_result），
+            # 供用例 expected_failure 承接“失败条目可识别”。
+            if idempotent_all and success_count == 0:
+                result["idempotent"] = True
+                result["idempotent_source"] = f"atoms/fw/{op_id}.yaml#idempotent"
+                result["idempotent_note"] = "批删目标不存在，按目标状态已达成归一为成功"
+                result["batch_result"]["status"] = "succeeded"
+            else:
                 raise RunnerError(
                     "RUNNER_CONFIG_REJECTED",
                     "IPS batch operation reported failed items.",
@@ -493,10 +502,6 @@ def execute_ips(
                         "batch_result": result["batch_result"],
                     },
                 )
-            result["idempotent"] = True
-            result["idempotent_source"] = f"atoms/fw/{op_id}.yaml#idempotent"
-            result["idempotent_note"] = "批删目标不存在，按目标状态已达成归一为成功"
-            result["batch_result"]["status"] = "succeeded"
     return result
 
 
