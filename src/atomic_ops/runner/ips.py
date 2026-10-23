@@ -1197,7 +1197,21 @@ def execute_ips_log(
         "page": response_payload.get("page", query.get("page")),
         "size": response_size,
         "page_count": _page_count(count, page_size),
+        # 2026-10-23：返回首条非空 pcap_filename，供用例 ${STEP-N.pcap_filename} 引用
+        # （下载抓包步依赖；此前只在 response.vals 里，摘要层取不到）。
+        "pcap_filename": _first_pcap_filename(response_payload),
     }
+
+
+def _first_pcap_filename(response_payload: dict[str, Any]) -> str:
+    vals = response_payload.get("vals")
+    if isinstance(vals, list):
+        for item in vals:
+            if isinstance(item, dict):
+                value = item.get("pcap_filename")
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return ""
 
 
 def build_ips_evidence_query(*, meta_file: str) -> dict[str, str]:

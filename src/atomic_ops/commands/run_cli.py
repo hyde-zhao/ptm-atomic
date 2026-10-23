@@ -23,7 +23,7 @@ from atomic_ops.runner.session import resolve_session_file
 SUPPORTED_TRANSPORTS = ("ssh", "telnet")
 DEFAULT_TRANSPORT = "ssh"
 # cli 族操作的凭据与 web 登录共用同一组 admin 凭据，默认键名取 FW_WEB_PASSWORD
-DEFAULT_CREDENTIAL_ENV = "FW_WEB_PASSWORD"
+DEFAULT_CREDENTIAL_ENV = "FW_SSH_PASSWORD"  # 2026-10-23: cli 族统一 root Linux shell（admin 会落 TGFW CLI）
 # vppctl 相关操作需要 root 权限，root 凭据默认键名取 FW_SSH_PASSWORD（与 web 登录 admin 凭据不同）
 MAC_AGE_CREDENTIAL_ENV = "FW_SSH_PASSWORD"
 
