@@ -802,7 +802,7 @@ def _run_verify_l2fib(args: argparse.Namespace) -> int:
                 timeout=float(ctx.get("timeout", 10.0)),
             )
         else:
-            credential_env = _resolve_credential_env(getattr(args, "credential_env", None))
+            credential_env = _resolve_credential_env(getattr(args, "credential_env", None), default="FW_WEB_PASSWORD")
             result = execute_verify_l2fib(
                 base_url=ctx["base_url"],
                 session_file=session_file,

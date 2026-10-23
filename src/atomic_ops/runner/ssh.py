@@ -1239,7 +1239,9 @@ def execute_verify_l2fib(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = "root"
+    # 2026-10-23：l2fib 是 TGFW CLI 命令（show l2fib all），必须 admin 身份
+    # （root 落 Linux shell，提示符不匹配 → 超时）。
+    username = _username_from_session(session_payload, default="admin")
     credential = _read_credential_env(credential_env)
 
     result = _run_cli_session_command(
