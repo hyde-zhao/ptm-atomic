@@ -90,6 +90,16 @@ IPLINK_STATUS_ETCD_TEMPLATE = _IPLINK_STATUS_PREFIX + "/vnf-agent/vpp1/config/vp
 LINKGROUP_STATUS_ETCD_TEMPLATE = _IPLINK_STATUS_PREFIX + "/vnf-agent/vpp1/config/vpp/iplink/v1/status/linkgroup/{name}/{state}"
 ETCD_CONFIG_SUCCESS_PATTERN = r"\S+"
 
+# 子接口 etcd 配置校验（子接口特性 2026-10-23，仿 iplink etcd 模式：同一 etcdctl 前缀，
+# key 换成接口配置路径）。老用例口径：etcd 查询 /vnf-agent/vpp1/config/vpp/v2/interfaces/<接口名>
+# 与下发一致。注意与 BVI 模板（interfaces/bvi{{id}}）的区别：此处 name 为完整接口名（如 GE2_1.2）。
+SUBINTERFACE_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/v2/interfaces/{{name}}"
+
+# 子接口 VPP show 校验：vppctl show interface <name>（非交互 SSH 的 PATH 不含
+# /opt/dbappsecurity/bin，与 bridge-domain/iplink 同用绝对路径）。
+SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show interface {{name}}"
+SUBINTERFACE_VPP_SUCCESS_PATTERN = r"\S+"
+
 
 def _validate_status_args(name: str, state: str) -> None:
     """status key 路径的 name/state 直接拼接(不走 shlex.quote,引号会破坏 etcd key),须白名单校验。"""
@@ -2363,6 +2373,138 @@ def execute_verify_iplink_etcd(
         success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
         result_key="config_raw",
         stdout_ref_label="<config-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+
+
+# ── fw_check_subinterface_config ──────────────────────────
+
+
+def build_check_subinterface_config_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(SUBINTERFACE_ETCD_COMMAND_TEMPLATE, {"name": name})
+    return {
+        "op_id": "fw_check_subinterface_config",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "name": name,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_check_subinterface_config(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(SUBINTERFACE_ETCD_COMMAND_TEMPLATE, {"name": name})
+    return _execute_shell_op(
+        op_id="fw_check_subinterface_config",
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<config-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+
+
+# ── fw_verify_subinterface_vpp ──────────────────────────
+
+
+def build_verify_subinterface_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE, {"name": name})
+    return {
+        "op_id": "fw_verify_subinterface_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": SUBINTERFACE_VPP_SUCCESS_PATTERN,
+        },
+        "name": name,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_subinterface_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE, {"name": name})
+    return _execute_shell_op(
+        op_id="fw_verify_subinterface_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=SUBINTERFACE_VPP_SUCCESS_PATTERN,
+        result_key="show_raw",
+        stdout_ref_label="<show-raw-ref>",
         base_url=base_url,
         session_file=session_file,
         host=host,
