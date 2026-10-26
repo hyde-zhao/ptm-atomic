@@ -262,6 +262,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "cps": params.get("cps", 10),
             "mult": params.get("mult", 1),
             "duration": params.get("duration", 30),
+            "client_ip": params.get("client_ip"),
+            "server_ip": params.get("server_ip"),
         }
     elif op_id == "tg_verify_stateful_metrics":
         payload = {}
@@ -675,6 +677,8 @@ def build_composite_stateful_payloads(
             "tunables": {
                 "pcap": payload.get("pcap"),
                 "cps": payload.get("cps", 10),
+                **({"client_ip": payload["client_ip"]} if payload.get("client_ip") else {}),
+                **({"server_ip": payload["server_ip"]} if payload.get("server_ip") else {}),
             },
         }
     start_payload: dict[str, Any] = {
@@ -866,6 +870,19 @@ def _post_trex_operation(
     }
     # 幂等停流统一键（CT-REM-ATOM-STOP v1.1）：命中登记表才追加；未命中 details 逐键不变
     details.update(idempotent_error_details(op_id, error_type))
+    # 2026-10-23：停流目标不存在 = 目标状态已达成（atom 声明 idempotent：
+    # tg_stop_traffic_stream/RESOURCE_NOT_FOUND）→ 归一为 success，避免清理/前置
+    # 停流步被判 FAIL（用例侧 tg_stop_traffic_stream 幂等失败）。
+    if op_id == "tg_stop_traffic_stream" and error_type == "RESOURCE_NOT_FOUND":
+        data = dict(response_payload.get("data") or {})
+        data.update(
+            {
+                "idempotent": True,
+                "idempotent_source": "atoms/tg/tg_stop_traffic_stream.yaml#idempotent",
+                "idempotent_note": "停流目标不存在，按目标状态已达成归一为成功",
+            }
+        )
+        return method, path, status_code, data
     raise RunnerError(
         error_code,
         f"TRex trex-api operation {op_id} failed with error_type {error_type}.",
@@ -886,6 +903,22 @@ def _execute_composite_stateful(
     apply_op = "tg_apply_stateful_template"
     start_op = "tg_start_stateful_stream"
     apply_payload, start_payload = build_composite_stateful_payloads(op_id, payload)
+
+    # 2026-10-22：trex-api 的 apply（load profile）与 start 都只接受 Idle/Loaded
+    # profile 状态；上一条用例/上一步的流（duration 未到）仍在 Transmitting 时
+    # apply 会以「Could not load profile, error: Invalid state: Transmitting」失败。
+    # 因此幂等 stop 必须前置到 apply 之前（无流可停时 trex-api 返回 stopped=true，
+    # stop 自身失败不阻断后续流程）。
+    try:
+        _post_trex_operation(
+            op_id="tg_stop_stateful_stream",
+            base_url=base_url,
+            payload={"user_id": payload["user_id"]} if payload.get("user_id") else {},
+            verify_tls=verify_tls,
+            timeout=timeout,
+        )
+    except RunnerError:
+        pass
 
     try:
         _method, apply_path, apply_status, apply_data = _post_trex_operation(

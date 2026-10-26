@@ -275,7 +275,7 @@ def _resolve_host(*, explicit_host: str | None, base_url: str) -> str:
     return _host_from_base_url(base_url)
 
 
-def _username_from_session(session_payload: dict[str, Any], *, default: str = "admin") -> str:
+def _username_from_session(session_payload: dict[str, Any], *, default: str = "root") -> str:
     username = session_payload.get("username")
     if isinstance(username, str) and username.strip():
         return username
@@ -358,10 +358,14 @@ def _run_ssh_command(
 
     try:
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
-        stdin.close()
         stdout_bytes = stdout.read()
         stderr_bytes = stderr.read()
         exit_code = stdout.channel.recv_exit_status()
+        # stdin.close() 必须在 recv_exit_status() 之后：设备 SSH 服务端在 stdin
+        # 提前关闭时会先关通道、不发 exit-status，recv_exit_status() 返回 -1，
+        # 导致 evaluate_success 把「输出完整但退出码丢失」误判 STATE_MISMATCH
+        # （2026-10-23 实测：bridge-domain 查询 stdout 完整、rc=-1）。
+        stdin.close()
     except socket.timeout as exc:
         raise RunnerError(
             "RUNNER_SHELL_COMMAND_TIMEOUT",
@@ -533,7 +537,7 @@ def _execute_shell_op(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -611,7 +615,7 @@ def build_verify_system_version_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_verify_system_version",
         "status": "dry_run",
@@ -644,7 +648,7 @@ def execute_verify_system_version(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -712,7 +716,7 @@ def build_check_bvi_interface_config_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     command = render_command(BVI_CONFIG_COMMAND_TEMPLATE, {"id": bvi_id})
     return {
         "op_id": "fw_check_bvi_interface_config",
@@ -796,7 +800,7 @@ def build_check_bridge_domain_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_check_bridge_domain",
         "status": "dry_run",
@@ -1266,7 +1270,7 @@ def build_verify_l2fib_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_verify_l2fib",
         "status": "dry_run",
@@ -1305,7 +1309,9 @@ def execute_verify_l2fib(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    # 2026-10-23：l2fib 是 TGFW CLI 命令（show l2fib all），必须 admin 身份
+    # （root 落 Linux shell，提示符不匹配 → 超时）。
+    username = _username_from_session(session_payload, default="admin")
     credential = _read_credential_env(credential_env)
 
     result = _run_cli_session_command(
@@ -1452,7 +1458,7 @@ def build_verify_bridge_domain_mac_age_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     return {
         "op_id": "fw_verify_bridge_domain_mac_age",
         "status": "dry_run",
@@ -1489,7 +1495,7 @@ def execute_verify_bridge_domain_mac_age(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -1589,7 +1595,7 @@ def build_config_bridge_domain_mac_age_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     return {
         "op_id": "fw_config_bridge_domain_mac_age",
         "status": "dry_run",
@@ -1648,7 +1654,7 @@ def execute_config_bridge_domain_mac_age(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
     set_result = _run_shell_command(
@@ -2074,7 +2080,7 @@ def execute_kill_process(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
     command = render_command(KILL_COMMAND_TEMPLATE, {"pid": pid})
 
@@ -2278,7 +2284,7 @@ def build_verify_neighbor_probe_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    resolved_user = username or _username_from_session(session_payload)
+    resolved_user = username or "root"
     return {
         "op_id": "fw_verify_neighbor_probe",
         "status": "dry_run",
@@ -2316,7 +2322,7 @@ def execute_verify_neighbor_probe(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    resolved_user = username or _username_from_session(session_payload)
+    resolved_user = username or "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -2773,6 +2779,9 @@ def execute_verify_process_restart(
 ) -> dict[str, Any]:
     mapping = _validate_process_restart_type(process_type)
     command = _process_restart_command(process_type, wait_seconds)
+    # 2026-10-23：命令内含 sleep(wait_seconds)（默认 300s），CLI 默认 timeout 10s
+    # 必然超时；有效超时按采样窗口放大。
+    effective_timeout = max(float(timeout), float(wait_seconds) + 30.0)
     requested_pid_before = _normalize_pid_before(pid_before)
     result = _execute_shell_op(
         op_id="fw_verify_process_restart",
@@ -2786,7 +2795,7 @@ def execute_verify_process_restart(
         host=host,
         port=port,
         credential_env=credential_env,
-        timeout=timeout,
+        timeout=effective_timeout,
         username=username,
     )
     sections = _parse_sections(result["raw_output"])
@@ -2931,6 +2940,8 @@ def execute_verify_system_resource(
     timeout: float,
 ) -> dict[str, Any]:
     command = _system_resource_command(sample_interval_seconds)
+    # 2026-10-23：命令内含 sleep(sample_interval)（默认 60s），按采样窗口放大有效超时。
+    effective_timeout = max(float(timeout), float(sample_interval_seconds) + 30.0)
     result = _execute_shell_op(
         op_id="fw_verify_system_resource",
         transport=transport,
@@ -2943,7 +2954,7 @@ def execute_verify_system_resource(
         host=host,
         port=port,
         credential_env=credential_env,
-        timeout=timeout,
+        timeout=effective_timeout,
         username=username,
     )
     sections = _parse_sections(result["raw_output"])
