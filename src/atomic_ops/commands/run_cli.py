@@ -209,6 +209,20 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_subinterface_vpp_args,
         ),
         CommandSpec(
+            name="config-tcp-mss",
+            help="Configure TCP MSS clamping via the tgfw-cli interactive shell (set tcp-mss <100-1460>|disable).",
+            description="Enter the tgfw-cli (admin lands directly at DAS-TGFW>) and run 'set tcp-mss <value|disable>'.",
+            handler=_run_config_tcp_mss,
+            add_args=_add_config_tcp_mss_args,
+        ),
+        CommandSpec(
+            name="verify-tcp-mss",
+            help="Verify TCP MSS clamp state via root vppctl (show tcp mss -> mss disabled/enabled).",
+            description="Read the VPP TCP MSS clamp state as root and optionally assert enabled/disabled.",
+            handler=_run_verify_tcp_mss,
+            add_args=_add_verify_tcp_mss_args,
+        ),
+        CommandSpec(
             name="verify-linkgroup-etcd",
             help="Query iplink-group backend etcd config over SSH/Telnet (etcdctl get .../linkgroup/<name>).",
             description="Read an iplink-group entry's backend etcd config over SSH or Telnet.",
@@ -1361,6 +1375,135 @@ def _run_verify_subinterface_vpp(args: argparse.Namespace) -> int:
             output_format,
         )
 
+
+
+
+def _add_config_tcp_mss_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--mss-value",
+        required=True,
+        help="MSS value 100-1460, or the literal 'disable' to turn clamping off.",
+    )
+
+
+def _run_config_tcp_mss(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_tcp_mss_dry_run,
+        execute_config_tcp_mss,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        mss_value = getattr(args, "mss_value")
+        if mss_value != "disable":
+            try:
+                if not (100 <= int(mss_value) <= 1460):
+                    raise ValueError
+            except ValueError:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "--mss-value must be an integer 100-1460 or the literal 'disable'.",
+                    {"mss_value": mss_value},
+                )
+        if not ctx.get("execute"):
+            result = build_config_tcp_mss_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                mss_value=mss_value,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None)
+            )
+            result = execute_config_tcp_mss(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                mss_value=mss_value,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_tcp_mss_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--expect",
+        choices=["enabled", "disabled"],
+        default=None,
+        help="Optionally assert the clamp state: enabled (mss not disabled) or disabled.",
+    )
+
+
+def _run_verify_tcp_mss(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_tcp_mss_dry_run,
+        execute_verify_tcp_mss,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        expect = getattr(args, "expect", None)
+        if not ctx.get("execute"):
+            result = build_verify_tcp_mss_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _default_credential_env(username)
+            result = execute_verify_tcp_mss(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _add_verify_iplink_group_etcd_args(parser: argparse.ArgumentParser) -> None:

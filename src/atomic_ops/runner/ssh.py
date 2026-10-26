@@ -801,6 +801,13 @@ def execute_check_bridge_domain(
 
 TGFW_CLI_PROMPT = "DAS-TGFW>"
 L2FIB_COMMAND = "show l2fib all"
+# TCP MSS 钳制（子接口特性 2026-10-26）：
+# - 配置通道 = TGFW CLI（admin SSH 登录即落 DAS-TGFW>）：`set tcp-mss <100-1460>|disable`
+#   （CLI 参数校验原话「必须在100到1460之间或disable」；vppctl 侧无任何 set 命令，实测）
+# - 查询通道 = root vppctl `show tcp mss`（输出 "mss disabled" / 使能后的状态行）
+TCP_MSS_SHOW_COMMAND = "/opt/dbappsecurity/bin/vppctl show tcp mss"
+TCP_MSS_SHOW_SUCCESS_PATTERN = r"(?m)^mss"
+TCP_MSS_ERROR_MARKERS = ("输入参数无效", "Could not find", "command not found", "unknown input")
 L2FIB_SUCCESS_PATTERN = r"(L2FIB total/learned entries|no l2fib entries)"
 
 # L2FIB 表头列名到结构化字段名的映射，按表头出现顺序排列。
@@ -1311,6 +1318,162 @@ def execute_verify_l2fib(
         },
         "diag_snapshot_ref": "<diag-snapshot-ref>",
     }
+
+
+
+
+# ── fw_config_tcp_mss / fw_verify_tcp_mss（子接口特性 2026-10-26）──
+
+
+def build_config_tcp_mss_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    mss_value: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = f"set tcp-mss {mss_value}"
+    return {
+        "op_id": "fw_config_tcp_mss",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "channel": "tgfw-cli (admin 登录即落 DAS-TGFW>)",
+            "success_check": "输出不含错误标记（输入参数无效/unknown input 等）",
+        },
+        "mss_value": mss_value,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_config_tcp_mss(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    mss_value: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """TGFW CLI 配置 TCP MSS：admin 登录即落 DAS-TGFW>，发 `set tcp-mss <值>`。
+
+    成功判定：命令输出不含错误标记（CLI 对非法参数回显「输入参数无效: ...」，
+    对未知命令回显「Could not find the command」）。"""
+    command = f"set tcp-mss {mss_value}"
+    result = _run_cli_session_command(
+        transport=transport,
+        host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=_username_from_session(read_session_file(session_file, expect_base_url=base_url)),
+        credential=_read_credential_env(credential_env),
+        command=command,
+        prompt=TGFW_CLI_PROMPT,
+        timeout=timeout,
+    )
+    hits = [mk for mk in TCP_MSS_ERROR_MARKERS if mk in (result.stdout or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"TGFW CLI set tcp-mss output contains error markers: {hits}.",
+            {
+                "op_id": "fw_config_tcp_mss",
+                "transport": transport,
+                "command": command,
+                "stdout_preview": repr((result.stdout or "")[:300]),
+            },
+        )
+    return {
+        "op_id": "fw_config_tcp_mss",
+        "status": "success",
+        "transport": transport,
+        "cli_raw": result.stdout,
+        "request": {"command": command, "channel": "tgfw-cli"},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<cli-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_verify_tcp_mss_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    expect: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    pattern = _tcp_mss_pattern(expect)
+    return {
+        "op_id": "fw_verify_tcp_mss",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": TCP_MSS_SHOW_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "success_pattern": pattern,
+            "acceptable_exit_codes": [0, -1],
+        },
+        "expect": expect,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _tcp_mss_pattern(expect: str | None) -> str:
+    if expect == "disabled":
+        return r"(?m)^mss disabled"
+    if expect == "enabled":
+        return r"(?m)^mss\s+(?!disabled)"
+    return TCP_MSS_SHOW_SUCCESS_PATTERN
+
+
+def execute_verify_tcp_mss(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """root vppctl 查询 MSS 钳制状态（show tcp mss -> "mss disabled"/使能态）。"""
+    return _execute_shell_op(
+        op_id="fw_verify_tcp_mss",
+        transport=transport,
+        command=TCP_MSS_SHOW_COMMAND,
+        success_pattern=TCP_MSS_SHOW_SUCCESS_PATTERN,
+        result_key="show_raw",
+        stdout_ref_label="<show-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+        success_pattern_override=_tcp_mss_pattern(expect),
+    )
 
 
 # ── bridge-domain MAC ageing (fw_config/fw_verify_bridge_domain_mac_age) ──
