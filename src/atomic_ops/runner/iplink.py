@@ -54,6 +54,13 @@ def build_iplink_payload(
 ) -> dict[str, Any]:
     _validate_non_empty("name", name)
     _validate_non_empty("destination", destination)
+    # 2026-10-23 houjialin：destination 只接受纯 IP/域名。env-file 的 ipv6 字段
+    # 常按 CIDR 书写（如 "10::2/64"，与 ip 字段同口径），原样代入后设备把
+    # "10::2/64" 当作域名校验并返回 eRequestParamWithDetail「探测目标域名必须
+    # 包含至少一个点，如 example.com」（现场 PC-IPLINK-02-05/03-05 根因）。
+    # 此处按地址部分下发（与 tg_config_interface interfaces[].ip 的去掩码口径一致）。
+    destination = destination.split("/", 1)[0]
+    _validate_non_empty("destination", destination)
     _validate_non_empty("interface", interface)
     return {
         "val": {
