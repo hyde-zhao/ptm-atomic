@@ -44,6 +44,7 @@ from atomic_ops.runner.ipsec import (
     build_ipsec_batch_delete_payload,
     build_ipsec_policy_payload,
     build_ipsec_port_payload,
+    execute_ipsec,
     validate_ipsec_payload,
 )
 from atomic_ops.runner.ngfw_login import login
@@ -186,6 +187,45 @@ from atomic_ops.runner.geoip import (
     build_geoip_delete_payload,
     build_geoip_batch_delete_payload,
     validate_geoip_payload,
+)
+from atomic_ops.runner.keyword import (
+    SEARCH_QUERY_KEY,
+    build_keyword_payload,
+    build_keyword_update_payload,
+    build_keyword_batch_delete_payload,
+    validate_keyword_payload,
+)
+from atomic_ops.runner.crl import (
+    build_crl_upload_payload,
+    build_crl_download_payload,
+    build_crl_batch_delete_payload,
+    validate_crl_payload,
+)
+from atomic_ops.runner.dhcp import (
+    BATCH_V2_PATH,
+    READ_MODIFY_WRITE_OPS,
+    build_dhcp_binding,
+    build_dhcp_delete_query,
+    build_dhcp_payload,
+    build_dhcp_server_val,
+    build_dhcp_static_ip_batch_delete_payload,
+    build_dhcp_subnet,
+    build_dhcp_update_payload,
+    build_disabled_dhcp_val,
+    flatten_static_bindings,
+    validate_dhcp_payload,
+)
+from atomic_ops.runner.dhcpv6 import (
+    DHCP_STATIC_IP_RESOURCE,
+    DHCPV6_RESOURCE,
+    build_dhcpv6_binding,
+    build_dhcpv6_delete_query,
+    build_dhcpv6_payload,
+    build_dhcpv6_server_val,
+    build_dhcpv6_update_payload,
+    build_disabled_dhcpv6_val,
+    flatten_dhcpv6_static_bindings,
+    validate_dhcpv6_payload,
 )
 from atomic_ops.runner.trex import (
     IDEMPOTENT_ERROR_TYPES,
@@ -761,6 +801,60 @@ class InterfacePayloadTests(unittest.TestCase):
         self.assertEqual(payload["batch"][0]["method"], "DELETE")
         self.assertEqual(payload["batch"][0]["resource"], "/api/v1/intf")
         self.assertEqual(payload["batch"][0]["body"], {"id": ["bvi109", "GE0_2.106"]})
+
+
+class InterfaceGarpPayloadTests(unittest.TestCase):
+    """免费 ARP 定时发送字段（2026-09-12）。
+
+    设备契约来源：设备前端 EditIntf 弹窗 + FW1 真机 API 往返实测（非推断）。
+    端点与接口配置同一个 PUT /api/v1/intf。
+    """
+
+    def _val(self, **kwargs) -> dict:
+        payload = build_interface_payload(
+            interface_kind="physical", entry_id="GE0_18",
+            ip_addresses=["11.1.1.1/24"], **kwargs,
+        )
+        return payload["val"]
+
+    def test_enable_with_interval(self) -> None:
+        val = self._val(garp_timed_send=True, garp_send_interval=30)
+        self.assertIs(val["enable_garp_timed_send"], True)
+        self.assertEqual(val["garp_send_interval"], 30)
+
+    def test_disable_omits_interval(self) -> None:
+        """关闭时不下发 garp_send_interval（与设备 UI 一致：undefined 被 JSON 丢弃）。"""
+        val = self._val(garp_timed_send=False, garp_send_interval=30)
+        self.assertIs(val["enable_garp_timed_send"], False)
+        self.assertNotIn("garp_send_interval", val)
+
+    def test_interval_alone_implies_enable(self) -> None:
+        """只给间隔 = 隐含启用，避免设备把 interval 当无效配置静默丢弃。"""
+        val = self._val(garp_send_interval=60)
+        self.assertIs(val["enable_garp_timed_send"], True)
+        self.assertEqual(val["garp_send_interval"], 60)
+
+    def test_absent_leaves_config_untouched(self) -> None:
+        """两个参数都不传 -> 不触碰（新建时走设备默认）。"""
+        val = self._val()
+        self.assertNotIn("enable_garp_timed_send", val)
+        self.assertNotIn("garp_send_interval", val)
+
+    def test_numeric_string_normalized_to_int(self) -> None:
+        """CLI 传入的数字串归一为 int。"""
+        val = self._val(garp_send_interval="45")
+        self.assertEqual(val["garp_send_interval"], 45)
+        self.assertIsInstance(val["garp_send_interval"], int)
+
+    def test_out_of_range_passed_through(self) -> None:
+        """0 / 超上限原样透传：runner 不校验范围，由 DUT 报错（CR-039 同口径，负例才测得到）。"""
+        self.assertEqual(self._val(garp_send_interval=0)["garp_send_interval"], 0)
+        self.assertEqual(self._val(garp_send_interval=9999)["garp_send_interval"], 9999)
+
+    def test_non_numeric_passed_through(self) -> None:
+        """非数字原样透传为字符串，由 DUT 拒绝。"""
+        val = self._val(garp_send_interval="abc")
+        self.assertEqual(val["garp_send_interval"], "abc")
 
 
 class PolicyRoutePayloadTests(unittest.TestCase):
@@ -2973,6 +3067,30 @@ class IptunPayloadTests(unittest.TestCase):
         self.assertEqual(payload["val"]["gre"]["key"], 0)
         self.assertNotIn("ipip", payload["val"])
 
+    def test_build_gre_payload_omits_optional_fields_by_default(self) -> None:
+        # 2026-10-12：key/check_sum/keepalive_enable 缺省不携带——部分设备型号的
+        # GreLink 模型不含这些字段，恒发会被设备 eConfigWrite 拒绝。
+        payload = build_iptun_payload(
+            tunnel_type="gre", entry_id="tunnel3",
+            src_addr="7.7.7.1", dst_addr="7.7.7.2", ip_addresses=["6.6.6.6/24"],
+        )
+        gre = payload["val"]["gre"]
+        self.assertEqual(gre, {"tunnel_type": 1, "src_addr": "7.7.7.1", "dst_addr": "7.7.7.2"})
+        self.assertNotIn("key", gre)
+        self.assertNotIn("check_sum", gre)
+        self.assertNotIn("keepalive_enable", gre)
+
+    def test_build_gre_payload_includes_explicit_optional_fields(self) -> None:
+        payload = build_iptun_payload(
+            tunnel_type="gre", entry_id="tunnel3",
+            src_addr="7.7.7.1", dst_addr="7.7.7.2", ip_addresses=["6.6.6.6/24"],
+            gre_key=7, gre_check_sum=True, gre_keepalive_enable=True,
+        )
+        gre = payload["val"]["gre"]
+        self.assertEqual(gre["key"], 7)
+        self.assertTrue(gre["check_sum"])
+        self.assertTrue(gre["keepalive_enable"])
+
     def test_rejects_4over6_with_ipv4_endpoints(self) -> None:
         with self.assertRaises(RunnerError) as context:
             build_iptun_payload(
@@ -4518,7 +4636,7 @@ class TimeObjectPayloadTests(unittest.TestCase):
         payload = build_timeobject_payload(
             name="t1", scheduletype="day", start_time="00:00:00", end_time="23:59:59",
         )
-        self.assertEqual(payload["val"]["timequantum"][0]["endtime"]["time"], "23:59:59")
+        self.assertEqual(payload["val"]["timequantum"][0]["endtime"]["time"], "23:59")  # day/week 归一为 HH:MM（2026-10-12 设备口径）
 
     def test_build_week_payload_includes_weekday(self) -> None:
         payload = build_timeobject_payload(
@@ -6826,6 +6944,87 @@ class IpsecPayloadTests(unittest.TestCase):
         )
         self.assertEqual(payload["id"], "0")
 
+    def _run_execute_config_policy(self, existing_names, payload):
+        """执行 fw_config_ipsec_policy 并记录请求序列（mock request_json）。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = Path(temp_dir) / "session.json"
+            write_session_file(
+                session_file,
+                base_url="https://192.0.2.1",
+                username="admin",
+                session_value="abc123",
+                source_op_id="fw_login_web_management",
+            )
+            calls = []
+
+            def fake_request_json(method, url, *, headers, json_payload, timeout, verify_tls):
+                calls.append((method, url, json_payload))
+                if method == "GET":
+                    return 200, {"count": len(existing_names),
+                                 "vals": [{"name": n} for n in existing_names]}, "{}"
+                return 200, {"msg": "success"}, "{}"
+
+            with patch("atomic_ops.runner.ipsec.request_json", side_effect=fake_request_json):
+                result = execute_ipsec(
+                    op_id="fw_config_ipsec_policy",
+                    base_url="https://192.0.2.1",
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    payload=payload,
+                    verify_tls=False,
+                    timeout=10,
+                )
+        return calls, result
+
+    def test_execute_config_policy_creates_via_post_when_absent(self) -> None:
+        """2026-10-12：GET 查重未命中 → POST {"val": ...}（部分设备型号 PUT 为严格更新、拒创建）。"""
+        payload = {"id": "p1", "val": {"scene": "PTP", "name": "p1"}}
+        calls, result = self._run_execute_config_policy(existing_names=[], payload=payload)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual([c[0] for c in calls], ["GET", "POST"])
+        self.assertEqual(calls[1][1], "https://192.0.2.1/api/v1/ipsec")
+        self.assertEqual(calls[1][2], {"val": {"scene": "PTP", "name": "p1"}})
+        self.assertEqual(result["request"]["method"], "POST")
+
+    def test_execute_config_policy_updates_via_put_when_present(self) -> None:
+        """GET 命中同名 → 维持 PUT（更新；信封 id=策略名、val 直传）。"""
+        payload = {"id": "p1", "val": {"scene": "PTP", "name": "p1"}}
+        calls, result = self._run_execute_config_policy(existing_names=["other", "p1"], payload=payload)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual([c[0] for c in calls], ["GET", "PUT"])
+        self.assertEqual(calls[1][2], {"id": "p1", "val": {"scene": "PTP", "name": "p1"}})
+        self.assertEqual(result["request"]["method"], "PUT")
+
+    def test_execute_config_policy_fails_loud_on_precheck_error(self) -> None:
+        """查重 GET 失败必须响亮报错（不蒙猜方法）。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = Path(temp_dir) / "session.json"
+            write_session_file(
+                session_file,
+                base_url="https://192.0.2.1",
+                username="admin",
+                session_value="abc123",
+                source_op_id="fw_login_web_management",
+            )
+
+            def fake_request_json(method, url, *, headers, json_payload, timeout, verify_tls):
+                return 500, {"errMsg": "boom"}, "{}"
+
+            with patch("atomic_ops.runner.ipsec.request_json", side_effect=fake_request_json):
+                with self.assertRaises(RunnerError) as ctx:
+                    execute_ipsec(
+                        op_id="fw_config_ipsec_policy",
+                        base_url="https://192.0.2.1",
+                        session_file=session_file,
+                        auth_header="Authorization",
+                        payload={"id": "p1", "val": {"scene": "PTP", "name": "p1"}},
+                        verify_tls=False,
+                        timeout=10,
+                    )
+        self.assertEqual(ctx.exception.error_code, "RUNNER_RESPONSE_INVALID")
+
     def test_no_body_ops_return_none(self) -> None:
         """GET 四个查询与 delete-policy 都不下发 body（delete 的 id 走查询串）。"""
         for op_id in (
@@ -7023,6 +7222,1233 @@ class IpsecCliDryRunTests(unittest.TestCase):
             sorted(payload.keys()),
             ["data", "diag_snapshot_ref", "error_type", "op_id", "status"],
         )
+
+
+class KeywordPayloadTests(unittest.TestCase):
+    """关键字对象载荷：规格 1.1／1.2／1.4 的逐字段形状与校验。"""
+
+    def test_config_payload_matches_spec_shape(self) -> None:
+        payload = build_keyword_payload(name="kw1", desc="d1", content=["abc", "def"])
+        self.assertEqual(payload, {"val": {"name": "kw1", "desc": "d1", "content": ["abc", "def"]}})
+
+    def test_config_payload_defaults_desc_to_empty_string(self) -> None:
+        payload = build_keyword_payload(name="kw1", content=["abc"])
+        self.assertEqual(payload["val"]["desc"], "")
+
+    def test_config_payload_requires_name(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_keyword_payload(name="", content=["abc"])
+        with self.assertRaises(RunnerError):
+            build_keyword_payload(name="   ", content=["abc"])
+
+    def test_config_payload_requires_non_empty_content(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_keyword_payload(name="kw1")
+        with self.assertRaises(RunnerError):
+            build_keyword_payload(name="kw1", content=[])
+
+    def test_config_payload_rejects_blank_content_entry(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_keyword_payload(name="kw1", content=["abc", "  "])
+
+    def test_update_payload_carries_name_as_id(self) -> None:
+        payload = build_keyword_update_payload(
+            entry_id="kw1", name="kw1", desc="d2", content=["xyz"]
+        )
+        self.assertEqual(payload["id"], "kw1")
+        self.assertEqual(payload["val"], {"name": "kw1", "desc": "d2", "content": ["xyz"]})
+
+    def test_update_payload_requires_id(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_keyword_update_payload(entry_id="", name="kw1", content=["abc"])
+
+    def test_batch_delete_delegates_to_shared_builder(self) -> None:
+        from atomic_ops.runner.batch import build_batch_delete_payload
+
+        expected = build_batch_delete_payload(
+            entry_ids=["k1", "k2"], resource="/api/v1/keywords"
+        )
+        self.assertEqual(build_keyword_batch_delete_payload(entry_ids=["k1", "k2"]), expected)
+        self.assertEqual(
+            build_keyword_batch_delete_payload(entry_ids=["k1", "k2"])["batch"][0]["resource"],
+            "/api/v1/keywords",
+        )
+
+    def test_validate_batch_rejects_foreign_resource(self) -> None:
+        payload = {
+            "batch": [
+                {"method": "DELETE", "resource": "/api/v1/cert/certcrl", "body": {"id": ["k1"]}}
+            ]
+        }
+        with self.assertRaises(RunnerError):
+            validate_keyword_payload(payload, op_id="fw_delete_batch_keyword")
+
+    def test_verify_dry_run_uses_seeded_search_key(self) -> None:
+        """规格 1.3 写 ``key``：实机探测后只翻 SEARCH_QUERY_KEY 一行，本测试跟着走。"""
+        from atomic_ops.runner.keyword import build_keyword_dry_run
+
+        dry = build_keyword_dry_run(
+            op_id="fw_verify_keyword",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload=None,
+            page=1,
+            size=40,
+            key="kw1",
+            verify_tls=False,
+            timeout=10.0,
+        )
+        url = dry["request"]["url"]
+        self.assertEqual(dry["request"]["method"], "GET")
+        self.assertIn(f"{SEARCH_QUERY_KEY}=kw1", url)
+        # 反向断言：不得同时冒出另一种拼写，否则设备侧过滤会静默失效。
+        other = "keywords" if SEARCH_QUERY_KEY == "key" else "key"
+        self.assertNotIn(f"{other}=", url)
+        self.assertIsNone(dry["request"]["payload"])
+
+    def test_verify_dry_run_omits_filter_when_key_absent(self) -> None:
+        from atomic_ops.runner.keyword import build_keyword_dry_run
+
+        dry = build_keyword_dry_run(
+            op_id="fw_verify_keyword",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload=None,
+            page=1,
+            size=40,
+            key="",
+            verify_tls=False,
+            timeout=10.0,
+        )
+        self.assertTrue(dry["request"]["url"].endswith("/api/v1/keywords?page=1&size=40"))
+
+
+class CrlPayloadTests(unittest.TestCase):
+    """CRL 载荷：规格 2.2／2.3／2.5 的逐字段形状与校验。"""
+
+    def test_upload_payload_matches_spec_shape(self) -> None:
+        payload = build_crl_upload_payload(cert_name="GDCA_HKMR_IV_CA.crl")
+        self.assertEqual(payload["id"], "0")
+        self.assertEqual(payload["val"]["funcType"], "certcrl")
+        self.assertEqual(payload["val"]["certName"], "GDCA_HKMR_IV_CA.crl")
+        self.assertEqual(payload["val"]["uploadType"], "local")
+        # keyType 规格未列、实测报文携带。
+        self.assertEqual(payload["val"]["keyType"], "RSA")
+        self.assertEqual(
+            sorted(payload["val"]),
+            sorted(
+                [
+                    "funcType",
+                    "certType",
+                    "certName",
+                    "keyName",
+                    "pfxPasswd",
+                    "keyPasswd",
+                    "uploadType",
+                    "urlName",
+                    "crlAutoUpTime",
+                    "keyType",
+                ]
+            ),
+        )
+
+    def test_upload_payload_requires_cert_name(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_crl_upload_payload(cert_name="")
+
+    def test_upload_payload_rejects_unknown_upload_type(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_crl_upload_payload(cert_name="c.crl", upload_type="ftp")
+
+    def test_upload_payload_rejects_unknown_key_type(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_crl_upload_payload(cert_name="c.crl", key_type="ECDSA")
+
+    def test_http_upload_requires_url_name(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_crl_upload_payload(cert_name="c.crl", upload_type="http")
+        payload = build_crl_upload_payload(
+            cert_name="c.crl", upload_type="http", url_name="https://x/y.crl"
+        )
+        self.assertEqual(payload["val"]["uploadType"], "http")
+        self.assertEqual(payload["val"]["urlName"], "https://x/y.crl")
+
+    def test_download_payload_matches_spec_shape(self) -> None:
+        payload = build_crl_download_payload(cert_name="GDCA_HKMR_IV_CA.crl")
+        self.assertEqual(
+            payload,
+            {
+                "id": "0",
+                "val": {
+                    "funcType": "certcrl",
+                    "certName": "GDCA_HKMR_IV_CA.crl",
+                    "fileType": "cert",
+                    "pfxPasswd": "",
+                },
+            },
+        )
+
+    def test_download_payload_rejects_unknown_file_type(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_crl_download_payload(cert_name="c.crl", file_type="zip")
+
+    def test_batch_delete_delegates_to_shared_builder(self) -> None:
+        from atomic_ops.runner.batch import build_batch_delete_payload
+
+        expected = build_batch_delete_payload(
+            entry_ids=["1", "2"], resource="/api/v1/cert/certcrl"
+        )
+        self.assertEqual(build_crl_batch_delete_payload(entry_ids=["1", "2"]), expected)
+
+    def test_validate_batch_rejects_foreign_resource(self) -> None:
+        payload = {
+            "batch": [{"method": "DELETE", "resource": "/api/v1/keywords", "body": {"id": ["1"]}}]
+        }
+        with self.assertRaises(RunnerError):
+            validate_crl_payload(payload, op_id="fw_delete_batch_crl")
+
+
+class KeywordCliDryRunTests(unittest.TestCase):
+    """关键字 CLI dry-run：端点、方法与信封形状。"""
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "keyword", *argv])
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "keyword", *argv])
+        self.assertEqual(exit_code, 49)
+        return json.loads(stdout.getvalue()) if stdout.getvalue().strip() else json.loads(stderr.getvalue())
+
+    def test_config_dry_run(self) -> None:
+        payload = self._dry_run(
+            ["config", "--name", "kw1", "--desc", "d1", "--content", "abc", "--content", "def"]
+        )
+        self.assertEqual(payload["op_id"], "fw_config_keyword")
+        self.assertEqual(payload["status"], "dry_run")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/keywords")
+        self.assertEqual(
+            request["payload"], {"val": {"name": "kw1", "desc": "d1", "content": ["abc", "def"]}}
+        )
+
+    def test_config_requires_name_without_payload(self) -> None:
+        error = self._dry_run_error(["config", "--content", "abc"])
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_config_requires_content_without_payload(self) -> None:
+        error = self._dry_run_error(["config", "--name", "kw1"])
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_update_dry_run_carries_name_as_id(self) -> None:
+        payload = self._dry_run(
+            ["update", "--id", "kw1", "--name", "kw1", "--desc", "d2", "--content", "xyz"]
+        )
+        self.assertEqual(payload["op_id"], "fw_update_keyword")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/keywords")
+        self.assertEqual(request["payload"]["id"], "kw1")
+        self.assertEqual(request["payload"]["val"]["content"], ["xyz"])
+
+    def test_verify_dry_run_paginates_and_omits_body(self) -> None:
+        payload = self._dry_run(["verify", "--key", "kw1", "--page", "1", "--size", "40"])
+        self.assertEqual(payload["op_id"], "fw_verify_keyword")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(
+            request["url"], f"{self.BASE}/api/v1/keywords?page=1&size=40&{SEARCH_QUERY_KEY}=kw1"
+        )
+        self.assertIsNone(request["payload"])
+
+    def test_delete_batch_uses_shared_batch_resource(self) -> None:
+        payload = self._dry_run(["delete-batch", "--id", "k1", "--id", "k2"])
+        self.assertEqual(payload["op_id"], "fw_delete_batch_keyword")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batch")
+        batch = request["payload"]["batch"]
+        self.assertEqual(batch[0]["resource"], "/api/v1/keywords")
+        self.assertEqual(batch[0]["body"]["id"], ["k1", "k2"])
+
+    def test_delete_batch_requires_at_least_one_id(self) -> None:
+        # --id 是 argparse 级 required（与 cert／geoip 族同款），故缺参由 argparse 退出 2。
+        with self.assertRaises(SystemExit) as context:
+            cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "keyword", "delete-batch"]
+            )
+        self.assertEqual(context.exception.code, 2)
+
+    def test_envelope_shape(self) -> None:
+        payload = self._dry_run(["verify", "--page", "1", "--size", "10"])
+        self.assertEqual(
+            sorted(payload.keys()),
+            ["data", "diag_snapshot_ref", "error_type", "op_id", "status"],
+        )
+
+
+class CrlCliDryRunTests(unittest.TestCase):
+    """CRL CLI dry-run：折叠流的步骤声明与端点。"""
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "cert", *argv])
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "cert", *argv])
+        self.assertEqual(exit_code, 49)
+        return json.loads(stdout.getvalue()) if stdout.getvalue().strip() else json.loads(stderr.getvalue())
+
+    def test_config_local_declares_stage_then_register(self) -> None:
+        payload = self._dry_run(["crl-config", "--file", "/tmp/GDCA_HKMR_IV_CA.crl"])
+        self.assertEqual(payload["op_id"], "fw_config_crl")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/cert/upload")
+        self.assertEqual(request["payload"]["id"], "0")
+        self.assertEqual(request["payload"]["val"]["funcType"], "certcrl")
+        # 未给 --cert-name：从 --file basename 派生。
+        self.assertEqual(request["payload"]["val"]["certName"], "GDCA_HKMR_IV_CA.crl")
+        steps = payload["data"]["upload_steps"]
+        self.assertEqual([step["method"] for step in steps], ["POST", "PUT"])
+        self.assertEqual(steps[0]["path"], "/api/v1/upload")
+        self.assertEqual(steps[0]["module"], "certcrl")
+
+    def test_config_http_skips_staging_step(self) -> None:
+        payload = self._dry_run(
+            ["crl-config", "--upload-type", "http", "--cert-name", "c.crl", "--url-name", "https://x/y.crl"]
+        )
+        steps = payload["data"]["upload_steps"]
+        self.assertEqual([step["method"] for step in steps], ["PUT"])
+        self.assertEqual(payload["data"]["request"]["payload"]["val"]["uploadType"], "http")
+
+    def test_config_http_requires_url_name(self) -> None:
+        error = self._dry_run_error(
+            ["crl-config", "--upload-type", "http", "--cert-name", "c.crl"]
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_config_local_requires_file(self) -> None:
+        error = self._dry_run_error(["crl-config"])
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_verify_url_uses_keywords_parameter(self) -> None:
+        payload = self._dry_run(["crl-verify", "--keywords", "GDCA", "--page", "1", "--size", "40"])
+        self.assertEqual(payload["op_id"], "fw_verify_crl")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        # 规格 2.4 在 CRL 族用 keywords（与仓内其余族一致），与关键字族的 key 不同。
+        self.assertEqual(
+            request["url"], f"{self.BASE}/api/v1/cert/certcrl?page=1&size=40&keywords=GDCA"
+        )
+        self.assertIsNone(request["payload"])
+
+    def test_download_declares_trigger_then_fetch(self) -> None:
+        payload = self._dry_run(
+            ["crl-download", "--cert-name", "GDCA_HKMR_IV_CA.crl", "--out", "/tmp/rt.crl"]
+        )
+        self.assertEqual(payload["op_id"], "fw_download_crl")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/cert/download")
+        self.assertEqual(request["payload"]["val"]["fileType"], "cert")
+        steps = payload["data"]["download_steps"]
+        self.assertEqual([step["method"] for step in steps], ["PUT", "GET"])
+        self.assertEqual(steps[1]["path"], "/api/v1/downloadfile")
+
+    def test_delete_batch_uses_certcrl_resource(self) -> None:
+        payload = self._dry_run(["crl-delete-batch", "--id", "7", "--id", "8"])
+        self.assertEqual(payload["op_id"], "fw_delete_batch_crl")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batch")
+        batch = request["payload"]["batch"]
+        self.assertEqual(batch[0]["resource"], "/api/v1/cert/certcrl")
+        self.assertEqual(batch[0]["body"]["id"], ["7", "8"])
+
+
+class DhcpPayloadTests(unittest.TestCase):
+    """DHCP payload 构建器：形状、必填校验与 lease 崩溃护栏。"""
+
+    def _subnet(self) -> dict:
+        return build_dhcp_subnet(
+            subnet="8.1.1.0/24", range_start="8.1.1.1", range_end="8.1.1.5", gateway="8.1.1.1"
+        )
+
+    def test_subnet_shape_matches_spec(self) -> None:
+        self.assertEqual(
+            self._subnet(),
+            {
+                "subnet": "8.1.1.0/24",
+                "range": [{"start": "8.1.1.1", "end": "8.1.1.5"}],
+                "gateway": "8.1.1.1",
+            },
+        )
+
+    def test_subnet_requires_all_four_fields(self) -> None:
+        for missing in ("subnet", "range_start", "range_end", "gateway"):
+            fields = {
+                "subnet": "8.1.1.0/24",
+                "range_start": "8.1.1.1",
+                "range_end": "8.1.1.5",
+                "gateway": "8.1.1.1",
+            }
+            fields[missing] = ""
+            with self.subTest(missing=missing), self.assertRaises(RunnerError):
+                build_dhcp_subnet(**fields)
+
+    def test_binding_requires_all_three_fields(self) -> None:
+        self.assertEqual(
+            build_dhcp_binding(name="h1", addr="8.1.1.2", mac="08:00:20:0A:8C:6D"),
+            {"name": "h1", "addr": "8.1.1.2", "mac": "08:00:20:0A:8C:6D"},
+        )
+        with self.assertRaises(RunnerError):
+            build_dhcp_binding(name="h1", addr="", mac="08:00:20:0A:8C:6D")
+
+    def test_config_payload_wraps_val_and_defaults_ifmode_server(self) -> None:
+        payload = build_dhcp_payload(ifname="GE0_13", subnets=[self._subnet()])
+        self.assertEqual(list(payload), ["val"])
+        val = payload["val"]
+        self.assertEqual(val["ifname"], "GE0_13")
+        self.assertEqual(val["ifmode"], "SERVER")
+        self.assertEqual(val["server"]["name"], "GE0_13")
+        self.assertTrue(val["server"]["enable"])
+        self.assertEqual(val["server"]["subnets"], [self._subnet()])
+
+    def test_config_payload_always_emits_lease(self) -> None:
+        # 设备在缺 lease 时崩管理面（实测 502），故 lease 必须恒在，且不可为 None。
+        val = build_dhcp_payload(ifname="GE0_13", subnets=[self._subnet()])["val"]
+        self.assertEqual(val["server"]["lease"], {"limited": True, "default_seconds": 86400})
+
+    def test_server_val_rejects_unknown_ifmode(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_dhcp_server_val(ifname="GE0_13", subnets=[self._subnet()], ifmode="RELAY")
+
+    def test_server_val_requires_at_least_one_subnet(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_dhcp_server_val(ifname="GE0_13", subnets=[])
+
+    def test_update_payload_carries_ifname_as_id(self) -> None:
+        payload = build_dhcp_update_payload(
+            entry_id="GE0_13", ifname="GE0_13", subnets=[self._subnet()], dns1="1.1.1.1"
+        )
+        self.assertEqual(payload["id"], "GE0_13")
+        self.assertEqual(payload["val"]["server"]["dns1"], "1.1.1.1")
+        self.assertIn("lease", payload["val"]["server"])
+
+    def test_update_payload_requires_id(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_dhcp_update_payload(entry_id="", ifname="GE0_13", subnets=[self._subnet()])
+
+    def test_delete_query_is_a_query_carrier_not_a_body(self) -> None:
+        self.assertEqual(build_dhcp_delete_query(entry_id="GE0_13"), {"id": "GE0_13"})
+        with self.assertRaises(RunnerError):
+            build_dhcp_delete_query(entry_id="")
+
+    def test_lease_guard_rejects_lease_less_payload(self) -> None:
+        """护栏的核心回归：任何来源的载荷缺 lease 都必须被拒，不得下发到设备。"""
+        payload = {"val": {"ifname": "GE0_13", "ifmode": "SERVER", "server": {"name": "GE0_13"}}}
+        for op_id in ("fw_config_dhcp_server", "fw_update_dhcp_server"):
+            with self.subTest(op_id=op_id), self.assertRaises(RunnerError):
+                validate_dhcp_payload(payload, op_id=op_id)
+
+    def test_lease_guard_rejects_non_object_lease(self) -> None:
+        for bad in (None, "", [], 0):
+            payload = {"val": {"ifname": "GE0_13", "server": {"lease": bad}}}
+            with self.subTest(lease=bad), self.assertRaises(RunnerError):
+                validate_dhcp_payload(payload, op_id="fw_config_dhcp_server")
+
+    def test_lease_guard_accepts_complete_payload(self) -> None:
+        payload = build_dhcp_payload(ifname="GE0_13", subnets=[self._subnet()])
+        self.assertIs(validate_dhcp_payload(payload, op_id="fw_config_dhcp_server"), payload)
+
+    def test_batch_delete_delegates_to_shared_builder_with_per_id_items(self) -> None:
+        from atomic_ops.runner.batch import build_batch_delete_payload
+
+        expected = build_batch_delete_payload(
+            entry_ids=["8.1.1.2", "8.1.1.3"],
+            resource="/api/v1/dhcpstaticip",
+            carrier="per_id_item",
+        )
+        actual = build_dhcp_static_ip_batch_delete_payload(entry_ids=["8.1.1.2", "8.1.1.3"])
+        self.assertEqual(actual, expected)
+        self.assertEqual(BATCH_V2_PATH, "/api/v1/batchv2")
+        self.assertEqual(
+            [item["resource"] for item in actual["batch"]],
+            ["/api/v1/dhcpstaticip", "/api/v1/dhcpstaticip"],
+        )
+
+    def test_batch_delete_emits_one_item_per_id(self) -> None:
+        """本设备只认 body.id 的首元素：打包成一个 item 会静默漏删（实测 2026-10-13）。
+
+        这条测试钉住 carrier="per_id_item" —— 若有人改回共享构建器的默认
+        single_item 形态，两条 id 会被合并进一个 item，本断言必须失败。
+        """
+        batch = build_dhcp_static_ip_batch_delete_payload(
+            entry_ids=["8.1.1.101", "8.1.1.102", "8.1.1.103"]
+        )["batch"]
+        self.assertEqual(len(batch), 3)
+        self.assertEqual(
+            [item["body"]["id"] for item in batch],
+            [["8.1.1.101"], ["8.1.1.102"], ["8.1.1.103"]],
+        )
+        for item in batch:
+            self.assertEqual(item["method"], "DELETE")
+            self.assertEqual(len(item["body"]["id"]), 1)
+
+    def test_batch_delete_requires_at_least_one_id(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_dhcp_static_ip_batch_delete_payload(entry_ids=[])
+
+    def test_validate_batch_rejects_foreign_resource(self) -> None:
+        payload = {"batch": [{"method": "DELETE", "resource": "/api/v1/dhcp", "body": {"id": ["x"]}}]}
+        with self.assertRaises(RunnerError):
+            validate_dhcp_payload(payload, op_id="fw_delete_batch_dhcp_static_ip")
+
+    def test_flatten_static_bindings_projects_hosts_across_entries(self) -> None:
+        vals = [
+            {
+                "ifname": "GE0_13",
+                "server": {
+                    "hosts": [
+                        {"name": "a", "addr": "8.1.1.2", "mac": "08:00:20:0A:8C:6D"},
+                        {"name": "b", "addr": "8.1.1.3", "mac": "08:00:20:0A:8C:6E"},
+                    ]
+                },
+            },
+            {"ifname": "GE0_14", "server": {"hosts": [{"name": "c", "addr": "9.1.1.2", "mac": "m3"}]}},
+        ]
+        rows = flatten_static_bindings(vals)
+        self.assertEqual([row["addr"] for row in rows], ["8.1.1.2", "8.1.1.3", "9.1.1.2"])
+        self.assertEqual(rows[0], {"ifname": "GE0_13", "name": "a", "addr": "8.1.1.2", "mac": "08:00:20:0A:8C:6D"})
+        self.assertEqual(rows[2]["ifname"], "GE0_14")
+
+    def test_flatten_static_bindings_tolerates_missing_hosts(self) -> None:
+        self.assertEqual(flatten_static_bindings([]), [])
+        self.assertEqual(flatten_static_bindings([{"ifname": "GE0_13"}]), [])
+        self.assertEqual(flatten_static_bindings([{"ifname": "GE0_13", "server": {}}]), [])
+        self.assertEqual(flatten_static_bindings([{"ifname": "GE0_13", "server": {"hosts": []}}]), [])
+        self.assertEqual(flatten_static_bindings(None), [])
+
+
+class DhcpCliDryRunTests(unittest.TestCase):
+    """DHCP CLI dry-run：六个子命令的 method/url/payload 与规范对齐。"""
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "dhcp", *argv])
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, "dhcp", *argv])
+        self.assertNotEqual(exit_code, 0)
+        text = stdout.getvalue() if stdout.getvalue().strip() else stderr.getvalue()
+        return json.loads(text)
+
+    def test_config_posts_val_body_with_lease(self) -> None:
+        payload = self._dry_run(
+            [
+                "config",
+                "--ifname", "GE0_13",
+                "--subnet", "8.1.1.0/24",
+                "--range-start", "8.1.1.1",
+                "--range-end", "8.1.1.5",
+                "--gateway", "8.1.1.1",
+                "--binding", "test,8.1.1.2,08:00:20:0A:8C:6D",
+            ]
+        )
+        self.assertEqual(payload["op_id"], "fw_config_dhcp_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcp")
+        val = request["payload"]["val"]
+        self.assertEqual(val["ifname"], "GE0_13")
+        self.assertEqual(val["server"]["lease"], {"limited": True, "default_seconds": 86400})
+        self.assertEqual(
+            val["server"]["hosts"], [{"name": "test", "addr": "8.1.1.2", "mac": "08:00:20:0A:8C:6D"}]
+        )
+
+    def test_update_puts_id_and_val_body(self) -> None:
+        payload = self._dry_run(
+            [
+                "update",
+                "--id", "GE0_13",
+                "--ifname", "GE0_13",
+                "--subnet", "8.1.1.0/24",
+                "--range-start", "8.1.1.1",
+                "--range-end", "8.1.1.5",
+                "--gateway", "8.1.1.1",
+            ]
+        )
+        self.assertEqual(payload["op_id"], "fw_update_dhcp_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcp")
+        self.assertEqual(request["payload"]["id"], "GE0_13")
+        self.assertIn("lease", request["payload"]["val"]["server"])
+
+    def test_verify_gets_bare_endpoint_without_payload_or_query(self) -> None:
+        # 实测七个候选过滤参数全部被静默忽略，故 CLI 一个都不暴露。
+        payload = self._dry_run(["verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcp_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcp")
+        self.assertIsNone(request["payload"])
+
+    def test_delete_uses_query_id_and_sends_no_body(self) -> None:
+        payload = self._dry_run(["delete", "--id", "GE0_13"])
+        self.assertEqual(payload["op_id"], "fw_delete_dhcp_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcp?id=GE0_13")
+        self.assertIsNone(request["payload"])
+
+    def test_static_ip_verify_is_a_projection_over_the_dhcp_endpoint(self) -> None:
+        payload = self._dry_run(["static-ip-verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcp_static_ip")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcp")
+        self.assertIsNone(request["payload"])
+        self.assertEqual(payload["data"]["projection"]["source_op"], "fw_verify_dhcp_server")
+
+    def test_static_ip_delete_batch_posts_batchv2(self) -> None:
+        payload = self._dry_run(["static-ip-delete-batch", "--id", "8.1.1.2", "--id", "8.1.1.3"])
+        self.assertEqual(payload["op_id"], "fw_delete_batch_dhcp_static_ip")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batchv2")
+        batch = request["payload"]["batch"]
+        self.assertEqual(len(batch), 2)
+        self.assertEqual(batch[0]["resource"], "/api/v1/dhcpstaticip")
+        self.assertEqual(batch[0]["body"]["id"], ["8.1.1.2"])
+        self.assertEqual(batch[1]["body"]["id"], ["8.1.1.3"])
+
+    def test_config_rejects_a_repeated_subnet_flag_loudly(self) -> None:
+        # 嵌套数组不做按下标对齐的平行 flag；重复给出必须报错并指向 --payload-json。
+        error = self._dry_run_error(
+            [
+                "config",
+                "--ifname", "GE0_13",
+                "--subnet", "8.1.1.0/24",
+                "--subnet", "9.9.9.0/24",
+                "--range-start", "8.1.1.1",
+                "--range-end", "8.1.1.5",
+                "--gateway", "8.1.1.1",
+            ]
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+        self.assertEqual(error["message"], "Runner argument can only be provided once for this operation.")
+        self.assertEqual(error["details"], {"argument": "--subnet"})
+
+    def test_config_rejects_any_repeated_scalar_flag(self) -> None:
+        # 统一不变量：所有标量 flag 走 action="append" + _single_arg，重复即报错。
+        base = [
+            "--ifname", "GE0_13",
+            "--subnet", "8.1.1.0/24",
+            "--range-start", "8.1.1.1",
+            "--range-end", "8.1.1.5",
+            "--gateway", "8.1.1.1",
+        ]
+        for flag, value in (
+            ("--ifname", "GE0_14"),
+            ("--range-start", "8.1.1.6"),
+            ("--range-end", "8.1.1.9"),
+            ("--gateway", "8.1.1.254"),
+            ("--dns1", "1.1.1.1"),
+            ("--ifmode", "SERVER"),
+            ("--server-name", "srv"),
+        ):
+            with self.subTest(flag=flag):
+                error = self._dry_run_error(["config", *base, *(flag, value) * 2])
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+                self.assertEqual(error["details"], {"argument": flag})
+
+    def test_config_requires_ifname(self) -> None:
+        self._dry_run_error(
+            ["config", "--subnet", "8.1.1.0/24", "--range-start", "8.1.1.1",
+             "--range-end", "8.1.1.5", "--gateway", "8.1.1.1"]
+        )
+
+    def test_static_ip_delete_batch_requires_an_id(self) -> None:
+        # --id 是 argparse 级 required（与 cert／geoip／keyword 族同款），故缺参由 argparse 退出 2。
+        with self.assertRaises(SystemExit) as context:
+            cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "dhcp", "static-ip-delete-batch"]
+            )
+        self.assertEqual(context.exception.code, 2)
+
+    def test_delete_requires_an_id(self) -> None:
+        with self.assertRaises(SystemExit) as context:
+            cli_main(["run", "--format", "json", "--base-url", self.BASE, "dhcp", "delete"])
+        self.assertEqual(context.exception.code, 2)
+
+    def test_an_empty_id_fails_structurally_instead_of_raising(self) -> None:
+        """空 id 是设备「静默空操作答 200」的入口，拒绝必须是结构化的。
+
+        回归：这些 handler 曾在调用 _run_dhcp **之前**做 _require_arg，于是
+        RunnerError 越过函数内的 except，变成裸 traceback + 非 JSON 输出。
+        """
+        for argv in (
+            ["delete", "--id", ""],
+            ["disable", "--id", ""],
+            ["static-ip-delete-batch", "--id", ""],
+        ):
+            with self.subTest(argv=argv):
+                error = self._dry_run_error(argv)
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+                self.assertEqual(error["details"], {"argument": "--id"})
+
+
+class DhcpEnableDriftTests(unittest.TestCase):
+    """v4 族的 enable 漂移修复 + 禁用读取改写（2026-10-16 实测）。"""
+
+    def _subnet(self) -> dict:
+        return build_dhcp_subnet(
+            subnet="8.1.1.0/24", range_start="8.1.1.1", range_end="8.1.1.5", gateway="8.1.1.1"
+        )
+
+    def test_server_val_emits_both_enable_levels(self) -> None:
+        """顶层 enable 曾经缺失：任何一次静态地址删除都会把条目漂成 enable=false。
+
+        设备对一个**未发送**的顶层 enable 会实体化为 false，故它必须显式出现。
+        这条测试是那次漂移的回归钉子。
+        """
+        val = build_dhcp_server_val(ifname="GE0_13", subnets=[self._subnet()])
+        self.assertIn("enable", val)
+        self.assertIs(val["enable"], True)
+        self.assertTrue(val["server"]["enable"])
+
+    def test_server_val_enable_false_propagates_to_both_levels(self) -> None:
+        # 构建器把一个 enable 同时写到两级；真正的「读取改写」由 build_disabled_*_val
+        # 承担（它按回读原样翻转，不经过构建器）。
+        val = build_dhcp_server_val(ifname="GE0_13", subnets=[self._subnet()], enable=False)
+        self.assertIs(val["enable"], False)
+        self.assertIs(val["server"]["enable"], False)
+
+    def test_disabled_val_flips_both_enable_levels(self) -> None:
+        entry = {"ifname": "GE0_13", "enable": True, "server": {"enable": True, "hosts": []}}
+        disabled = build_disabled_dhcp_val(entry)
+        self.assertIs(disabled["enable"], False)
+        self.assertIs(disabled["server"]["enable"], False)
+
+    def test_disabled_val_preserves_every_other_key(self) -> None:
+        entry = {
+            "ifname": "GE0_13",
+            "enable": True,
+            "server": {
+                "enable": True,
+                "subnets": [self._subnet()],
+                "lease": {"limited": True, "default_seconds": 86400},
+            },
+        }
+        disabled = build_disabled_dhcp_val(entry)
+        self.assertEqual(disabled["server"]["subnets"], entry["server"]["subnets"])
+        self.assertEqual(disabled["server"]["lease"], entry["server"]["lease"])
+        self.assertEqual(entry["enable"], True, "不得就地改写设备回读的原对象")
+
+    def test_disable_is_registered_as_a_read_modify_write_op(self) -> None:
+        self.assertEqual(READ_MODIFY_WRITE_OPS, {"fw_disable_dhcp_server"})
+
+    def test_disabled_v6_val_flips_both_enable_levels(self) -> None:
+        entry = {"ifname": "GE0_13", "enable": True, "server": {"enable": True, "hosts": []}}
+        disabled = build_disabled_dhcpv6_val(entry)
+        self.assertIs(disabled["enable"], False)
+        self.assertIs(disabled["server"]["enable"], False)
+        self.assertIs(entry["enable"], True)
+
+
+class DhcpNestedErrorEnvelopeTests(unittest.TestCase):
+    """DHCPv6 是仓库里第一个嵌套 error 信封；归一化必须在判定前发生。"""
+
+    NESTED = {
+        "error": {
+            "code": "eRequestParam",
+            "message": "http请求参数错误",
+            "target": "/api/v1/dhcpv6",
+            "details": [],
+            "innererror": {},
+        }
+    }
+
+    def test_flatten_promotes_nested_code_and_message_to_flat_keys(self) -> None:
+        from atomic_ops.runner.dhcpv6 import _flatten_device_error
+
+        flat = _flatten_device_error(self.NESTED)
+        self.assertEqual(flat["errCode"], "eRequestParam")
+        self.assertEqual(flat["errMsg"], "http请求参数错误")
+        self.assertIn("error", flat, "原始嵌套对象保留，供诊断")
+
+    def test_flatten_is_identity_for_flat_and_non_mapping_payloads(self) -> None:
+        from atomic_ops.runner.dhcpv6 import _flatten_device_error
+
+        flat = {"errCode": "eIntfisRefed", "errMsg": "该接口已被引用"}
+        self.assertEqual(_flatten_device_error(flat), flat)
+        self.assertIsNone(_flatten_device_error(None))
+        self.assertEqual(_flatten_device_error("boom"), "boom")
+        self.assertEqual(_flatten_device_error({"error": "not-a-mapping"}), {"error": "not-a-mapping"})
+
+    def test_nested_form_alone_is_invisible_to_the_judgement(self) -> None:
+        """判定读的是**扁平**键，故归一化必须先于判定发生；否则本族永不自愈。
+
+        同一条「已不存在」报文：直接喂给判定函数（不先扁平化）不归一 —— 这正是
+        runner 把 ``_flatten_device_error`` 放在 ``raise_if_resource_not_found``
+        之前的原因。
+        """
+        from atomic_ops.runner.errors import raise_if_resource_not_found
+
+        self.assertIsNone(
+            raise_if_resource_not_found(400, self.NESTED, op_id="fw_delete_dhcpv6_server")
+        )
+
+
+class OpScopedNotFoundMarkerTests(unittest.TestCase):
+    """op 专属「不存在」判据：eRequestParam + 文案，作用域锁死单个 op。"""
+
+    def _raises_for(self, op_id: str, payload: dict) -> bool:
+        from atomic_ops.runner.errors import raise_if_resource_not_found
+
+        try:
+            raise_if_resource_not_found(400, payload, op_id=op_id)
+        except RunnerError as error:
+            self.assertEqual(error.details["error_type"], "RESOURCE_NOT_FOUND")
+            self.assertIs(error.details["idempotent"], True)
+            return True
+        return False
+
+    def test_marked_op_normalizes_on_code_plus_message(self) -> None:
+        from atomic_ops.runner.dhcpv6 import _flatten_device_error
+
+        flattened = _flatten_device_error(
+            {"error": {"code": "eRequestParam", "message": "http请求参数错误"}}
+        )
+        self.assertTrue(self._raises_for("fw_delete_dhcpv6_server", flattened))
+
+    def test_same_code_without_the_marker_message_is_not_normalized(self) -> None:
+        # 真·畸形请求（同码、异文案）必须保真为真失败，不得报「已达成」。
+        payload = {"errCode": "eRequestParam", "errMsg": "参数校验失败"}
+        self.assertFalse(self._raises_for("fw_delete_dhcpv6_server", payload))
+
+    def test_marker_is_scoped_to_one_op_and_does_not_leak(self) -> None:
+        payload = {"errCode": "eRequestParam", "errMsg": "http请求参数错误"}
+        self.assertFalse(self._raises_for("fw_delete_dhcp_server", payload))
+        self.assertFalse(self._raises_for("fw_delete_timeobject", payload))
+
+    def test_v6_disable_is_registered_but_static_delete_is_not(self) -> None:
+        """静态删端点从不报告「不存在」，登记即为空转，故刻意留在表外。"""
+        from atomic_ops.runner.errors import IDEMPOTENT_ERROR_TYPES
+
+        self.assertIn("RESOURCE_NOT_FOUND", IDEMPOTENT_ERROR_TYPES["fw_disable_dhcpv6_server"])
+        self.assertIn("RESOURCE_NOT_FOUND", IDEMPOTENT_ERROR_TYPES["fw_disable_dhcp_server"])
+        self.assertNotIn(
+            "RESOURCE_NOT_FOUND",
+            IDEMPOTENT_ERROR_TYPES.get("fw_delete_dhcpv6_static_ip", frozenset()),
+        )
+
+    def test_marker_ops_are_all_registered_gate_authorities(self) -> None:
+        from atomic_ops.runner.errors import (
+            IDEMPOTENT_ERROR_TYPES,
+            RESOURCE_NOT_FOUND_OP_CODE_MARKERS,
+        )
+
+        self.assertEqual(
+            set(RESOURCE_NOT_FOUND_OP_CODE_MARKERS),
+            {
+                "fw_delete_dhcpv6_server",
+                "fw_delete_ips_rule",
+                "fw_delete_ips_profile",
+            },
+        )
+        for op_id in RESOURCE_NOT_FOUND_OP_CODE_MARKERS:
+            self.assertIn(op_id, IDEMPOTENT_ERROR_TYPES)
+
+
+class Dhcpv6PayloadTests(unittest.TestCase):
+    """DHCPv6 payload 构建器：形状、必填校验与两道崩溃护栏。"""
+
+    def _val(self, **overrides: object) -> dict:
+        kwargs = {
+            "ifname": "GE0_13",
+            "subnet": "1111::/96",
+            "prefix": "8888::1111/96",
+            "prefix_len": 96,
+        }
+        kwargs.update(overrides)
+        return build_dhcpv6_server_val(**kwargs)
+
+    def test_val_shape_matches_spec(self) -> None:
+        val = self._val()
+        self.assertEqual(val["ifname"], "GE0_13")
+        self.assertEqual(val["ifmode"], "SERVER")
+        self.assertIs(val["enable"], True)
+        server = val["server"]
+        self.assertEqual(server["name"], "GE0_13")
+        self.assertEqual(server["subnet"], "1111::/96")
+        self.assertEqual(server["prefix"], "8888::1111/96")
+        self.assertEqual(server["prefix_len"], 96)
+        self.assertEqual(server["hosts"], [])
+        # v4 的 server.subnets[] 是 {subnet, range, gateway} 列表；v6 退化为单个字符串。
+        self.assertNotIn("subnets", server)
+        self.assertIsInstance(server["subnet"], str)
+
+    def test_val_always_emits_lease(self) -> None:
+        self.assertEqual(
+            self._val()["server"]["lease"], {"limited": True, "default_seconds": 86400}
+        )
+
+    def test_val_always_emits_the_three_v6_only_option_keys(self) -> None:
+        # 实测空串被接受且回读会实体化全部 12 个键，故显式补齐而非省略。
+        server = self._val()["server"]
+        for key in ("sip", "sntp", "domain"):
+            self.assertEqual(server[key], "")
+
+    def test_binding_uses_duid_not_mac(self) -> None:
+        binding = build_dhcpv6_binding(name="h1", addr="1111::100", duid="00:03:00:01:00:00:00:00:01:01")
+        self.assertEqual(binding, {"name": "h1", "addr": "1111::100", "duid": "00:03:00:01:00:00:00:00:01:01"})
+        self.assertNotIn("mac", binding)
+        for missing in ("name", "addr", "duid"):
+            with self.subTest(missing=missing), self.assertRaises(RunnerError):
+                build_dhcpv6_binding(**{**binding, missing: ""})
+
+    def test_val_rejects_unknown_ifmode(self) -> None:
+        # 实测 CLIENT / RELAY / OFF / 垃圾值全部 400 eRequestParam，只认 SERVER。
+        for ifmode in ("CLIENT", "RELAY", "OFF", "garbage"):
+            with self.subTest(ifmode=ifmode), self.assertRaises(RunnerError):
+                self._val(ifmode=ifmode)
+
+    def test_val_requires_subnet_prefix_and_prefix_len(self) -> None:
+        for missing, blank in (
+            ("subnet", ""),
+            ("prefix", ""),
+            ("prefix_len", None),
+        ):
+            with self.subTest(missing=missing), self.assertRaises(RunnerError):
+                self._val(**{missing: blank})
+
+    def test_val_rejects_subnet_equal_to_prefix(self) -> None:
+        # 实测 eDhcpdNetworkDuplicateWithDetail，但那是**设备**规则：本地不做 CIDR
+        # 解析，构建器只如实透传，判定权留给 DUT（与 v4「格式由 DUT 校验」同口径）。
+        val = self._val(subnet="8888::1111/96", prefix="8888::1111/96")
+        self.assertEqual(val["server"]["subnet"], val["server"]["prefix"])
+
+    def test_val_tolerates_a_subnet_outside_the_interface_network(self) -> None:
+        # 与 v4 相反：v6 没有「子网须落在网卡自身子网内」这条规则（实测 9999::/96 通过）。
+        self.assertEqual(self._val(subnet="9999::/96")["server"]["subnet"], "9999::/96")
+
+    def test_prefix_len_guard_checks_type_only(self) -> None:
+        """本地只验类型与非负；[前缀长度, +16] 的区间是设备规则，不复制一份本地 CIDR 解析。"""
+        for bad in (None, "96", 96.0, True):
+            with self.subTest(prefix_len=bad), self.assertRaises(RunnerError):
+                self._val(prefix_len=bad)
+        with self.assertRaises(RunnerError):
+            self._val(prefix_len=-1)
+        # 95 与 128 本地**放行**（区间判定归设备），故构建器如实透传。
+        for prefix_len in (95, 128):
+            with self.subTest(prefix_len=prefix_len):
+                self.assertEqual(
+                    self._val(prefix_len=prefix_len)["server"]["prefix_len"], prefix_len
+                )
+
+    def test_config_payload_wraps_val(self) -> None:
+        payload = build_dhcpv6_payload(ifname="GE0_13", subnet="1111::/96", prefix="8888::1111/96", prefix_len=96)
+        self.assertEqual(list(payload), ["val"])
+        self.assertEqual(payload["val"]["server"]["subnet"], "1111::/96")
+
+    def test_update_payload_carries_ifname_as_id(self) -> None:
+        payload = build_dhcpv6_update_payload(
+            entry_id="GE0_13", ifname="GE0_13", subnet="1111::/96", prefix="8888::1111/96", prefix_len=96
+        )
+        self.assertEqual(payload["id"], "GE0_13")
+        self.assertIn("lease", payload["val"]["server"])
+        with self.assertRaises(RunnerError):
+            build_dhcpv6_update_payload(
+                entry_id="", ifname="GE0_13", subnet="1111::/96", prefix="8888::1111/96", prefix_len=96
+            )
+
+    def test_delete_query_is_a_query_carrier_not_a_body(self) -> None:
+        self.assertEqual(build_dhcpv6_delete_query(entry_id="GE0_13"), {"id": "GE0_13"})
+        with self.assertRaises(RunnerError):
+            build_dhcpv6_delete_query(entry_id="")
+
+    def test_crash_guards_reject_payloads_missing_lease_or_subnet(self) -> None:
+        """护栏的核心回归：缺 lease 或 subnet 会崩设备管理面（实测 502）。"""
+        cases = (
+            {"val": {"ifname": "GE0_13", "ifmode": "SERVER", "server": {"subnet": "1111::/96"}}},
+            {"val": {"ifname": "GE0_13", "ifmode": "SERVER", "server": {"lease": {"limited": True}}}},
+            {"val": {"ifname": "GE0_13", "ifmode": "SERVER", "server": {}}},
+        )
+        for payload in cases:
+            for op_id in ("fw_config_dhcpv6_server", "fw_update_dhcpv6_server"):
+                with self.subTest(op_id=op_id), self.assertRaises(RunnerError):
+                    validate_dhcpv6_payload(payload, op_id=op_id)
+
+    def test_crash_guard_accepts_complete_payload(self) -> None:
+        payload = build_dhcpv6_payload(
+            ifname="GE0_13", subnet="1111::/96", prefix="8888::1111/96", prefix_len=96
+        )
+        self.assertIs(validate_dhcpv6_payload(payload, op_id="fw_config_dhcpv6_server"), payload)
+
+    def test_binding_requires_name_addr_and_duid(self) -> None:
+        """本地只验三键非空；「地址须落在 subnet 内」是设备规则（见下条）。"""
+        binding = build_dhcpv6_binding(name="h1", addr="1111::100", duid="d1")
+        with self.assertRaises(RunnerError):
+            build_dhcpv6_server_val(
+                ifname="GE0_13", subnet="1111::/96", prefix="8888::1111/96", prefix_len=96,
+                bindings=[{**binding, "duid": ""}],
+            )
+
+    def test_binding_outside_subnet_is_passed_through_to_the_device(self) -> None:
+        # _validate_bindings 不做 CIDR 判定；越界由设备答
+        # eDhcpdConfigHostIpWithinSubnetWithDetail，本地不复制一份可能不一致的解析。
+        from atomic_ops.runner.dhcpv6 import _validate_bindings
+
+        binding = build_dhcpv6_binding(name="h1", addr="2222::100", duid="d1")
+        self.assertEqual(_validate_bindings([binding]), [binding])
+
+    def test_flatten_static_bindings_projects_hosts_across_entries(self) -> None:
+        data = [
+            {
+                "ifname": "GE0_13",
+                "server": {
+                    "hosts": [
+                        {"name": "a", "addr": "1111::100", "duid": "d1"},
+                        {"name": "b", "addr": "1111::101", "duid": "d2"},
+                    ]
+                },
+            },
+            {"ifname": "GE0_14", "server": {"hosts": [{"name": "c", "addr": "2222::100", "duid": "d3"}]}},
+        ]
+        rows = flatten_dhcpv6_static_bindings(data)
+        self.assertEqual([row["addr"] for row in rows], ["1111::100", "1111::101", "2222::100"])
+        self.assertEqual(
+            rows[0], {"ifname": "GE0_13", "name": "a", "addr": "1111::100", "duid": "d1"}
+        )
+        self.assertEqual(rows[2]["ifname"], "GE0_14")
+
+    def test_flatten_static_bindings_tolerates_missing_hosts(self) -> None:
+        for entries in ([], None, [{"ifname": "GE0_13"}], [{"ifname": "GE0_13", "server": {}}]):
+            with self.subTest(entries=entries):
+                self.assertEqual(flatten_dhcpv6_static_bindings(entries), [])
+
+    def test_endpoints_share_the_static_delete_resource_with_v4(self) -> None:
+        from atomic_ops.runner.dhcp import DHCP_STATIC_IP_RESOURCE as v4_static
+
+        self.assertEqual(DHCP_STATIC_IP_RESOURCE, v4_static)
+        self.assertEqual(DHCPV6_RESOURCE, "/api/v1/dhcpv6")
+
+
+class Dhcpv6CliDryRunTests(unittest.TestCase):
+    """DHCPv6 CLI dry-run：七个子命令的 method/url/payload 与规范对齐。"""
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "dhcpv6", *argv]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "dhcpv6", *argv]
+            )
+        self.assertNotEqual(exit_code, 0)
+        text = stdout.getvalue() if stdout.getvalue().strip() else stderr.getvalue()
+        return json.loads(text)
+
+    def _config_argv(self) -> list[str]:
+        return [
+            "config",
+            "--ifname", "GE0_13",
+            "--subnet", "1111::/96",
+            "--prefix", "8888::1111/96",
+            "--prefix-len", "96",
+            "--binding", "test,1111::100,00:03:00:01:00:00:00:00:01:01",
+        ]
+
+    def test_config_posts_val_body_with_lease(self) -> None:
+        payload = self._dry_run(self._config_argv())
+        self.assertEqual(payload["op_id"], "fw_config_dhcpv6_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6")
+        val = request["payload"]["val"]
+        self.assertEqual(val["ifmode"], "SERVER")
+        self.assertEqual(val["server"]["subnet"], "1111::/96")
+        self.assertEqual(val["server"]["prefix_len"], 96)
+        self.assertEqual(val["server"]["lease"], {"limited": True, "default_seconds": 86400})
+        self.assertEqual(
+            val["server"]["hosts"], [{"name": "test", "addr": "1111::100", "duid": "00:03:00:01:00:00:00:00:01:01"}]
+        )
+
+    def test_update_puts_id_and_val_body(self) -> None:
+        payload = self._dry_run(["update", "--id", "GE0_13", *self._config_argv()[1:]])
+        self.assertEqual(payload["op_id"], "fw_update_dhcpv6_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6")
+        self.assertEqual(request["payload"]["id"], "GE0_13")
+        self.assertIn("lease", request["payload"]["val"]["server"])
+
+    def test_disable_is_a_two_step_read_modify_write(self) -> None:
+        payload = self._dry_run(["disable", "--id", "GE0_13"])
+        self.assertEqual(payload["op_id"], "fw_disable_dhcpv6_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "PUT")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6")
+        self.assertIsNone(request["payload"], "载荷在执行期由回读生成，dry-run 无可展示 body")
+        steps = payload["data"]["disable_steps"]
+        self.assertEqual([step["method"] for step in steps], ["GET", "PUT"])
+        self.assertEqual([step["path"] for step in steps], ["/api/v1/dhcpv6", "/api/v1/dhcpv6"])
+
+    def test_verify_gets_bare_endpoint_without_payload_or_query(self) -> None:
+        payload = self._dry_run(["verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcpv6_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6")
+        self.assertIsNone(request["payload"])
+
+    def test_delete_uses_query_id_and_sends_no_body(self) -> None:
+        payload = self._dry_run(["delete", "--id", "GE0_13"])
+        self.assertEqual(payload["op_id"], "fw_delete_dhcpv6_server")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6?id=GE0_13")
+        self.assertIsNone(request["payload"])
+
+    def test_static_ip_verify_is_a_projection_over_the_dhcpv6_endpoint(self) -> None:
+        payload = self._dry_run(["static-ip-verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcpv6_static_ip")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpv6")
+        self.assertIsNone(request["payload"])
+        self.assertEqual(payload["data"]["projection"]["source_op"], "fw_verify_dhcpv6_server")
+
+    def test_static_ip_delete_uses_the_address_as_a_url_encoded_query_id(self) -> None:
+        payload = self._dry_run(["static-ip-delete", "--id", "1111::100"])
+        self.assertEqual(payload["op_id"], "fw_delete_dhcpv6_static_ip")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        # 冒号被转义；实测设备能正确解码 %3A 并**精确**删掉所寻址的那条绑定。
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpstaticip?id=1111%3A%3A100")
+        self.assertIsNone(request["payload"])
+
+    def test_config_rejects_a_repeated_scalar_flag(self) -> None:
+        # 字符串标量 flag 一律走 action="append" + _single_arg，重复即报错。
+        # **整数标量例外**（--prefix-len、--lease-default-seconds）与 v4 族逐字同款：
+        # 它们是纯标量，重复由 argparse 后者胜出。此处刻意不钉，以免两族的
+        # 同名 op 在重复 flag 语义上分岔。
+        for flag, value in (
+            ("--ifname", "GE0_14"),
+            ("--subnet", "2222::/96"),
+            ("--prefix", "8888::2222/96"),
+            ("--ifmode", "SERVER"),
+            ("--dns1", "1111::4133"),
+            ("--sip", "1111::4111"),
+            ("--domain", "example.internal"),
+        ):
+            with self.subTest(flag=flag):
+                error = self._dry_run_error([*self._config_argv(), *(flag, value) * 2])
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+                self.assertEqual(error["details"], {"argument": flag})
+
+    def test_config_accepts_a_repeated_binding_flag(self) -> None:
+        # --binding 与标量 flag 相反：可重复，是唯一的多值入口。
+        payload = self._dry_run(
+            [*self._config_argv(), "--binding", "second,1111::101,0001000122334456"]
+        )
+        hosts = payload["data"]["request"]["payload"]["val"]["server"]["hosts"]
+        self.assertEqual([host["addr"] for host in hosts], ["1111::100", "1111::101"])
+
+    def test_config_requires_ifname_and_subnet(self) -> None:
+        # 四个必填 flag 各自缺失都必须报错，不得下发给设备。
+        base = [
+            "--ifname", "GE0_13",
+            "--subnet", "1111::/96",
+            "--prefix", "8888::1111/96",
+            "--prefix-len", "96",
+        ]
+        for index in (0, 2, 4, 6):
+            argv = base[:index] + base[index + 2 :]
+            with self.subTest(missing=base[index]):
+                error = self._dry_run_error(["config", *argv])
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_delete_and_static_ip_delete_require_an_id(self) -> None:
+        for subcommand in ("delete", "static-ip-delete"):
+            with self.subTest(subcommand=subcommand):
+                with self.assertRaises(SystemExit) as context:
+                    cli_main(
+                        ["run", "--format", "json", "--base-url", self.BASE, "dhcpv6", subcommand]
+                    )
+                self.assertEqual(context.exception.code, 2)
+
+    def test_an_empty_id_fails_structurally_instead_of_raising(self) -> None:
+        """空 id 是设备「静默空操作答 200」的入口，拒绝必须是结构化的。
+
+        回归：这些 handler 曾在调用 _run_dhcpv6 **之前**做 _require_arg，于是
+        RunnerError 越过函数内的 except，变成裸 traceback + 非 JSON 输出。
+        """
+        for subcommand in ("delete", "static-ip-delete", "disable"):
+            with self.subTest(subcommand=subcommand):
+                error = self._dry_run_error([subcommand, "--id", ""])
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+                self.assertEqual(error["details"], {"argument": "--id"})
+
+    def test_disable_declares_only_an_id_argument(self) -> None:
+        """disable 只收 --id：正文由回读生成，任何配置字段都不该被调用方重述。
+
+        用**解析器**断言而非「未知 flag 报错」——cli.py:184 全局走
+        ``parse_known_args`` 并丢弃未知项（既有、全族一致的行为），故「多给一个 flag
+        是否报错」在此仓库不是可钉的性质。可钉的是 disable 自己一个配置 flag 都没有。
+        """
+        import argparse as _argparse
+
+        from atomic_ops.commands.run_dhcpv6 import _add_disable_args
+
+        parser = _argparse.ArgumentParser(prog="disable")
+        _add_disable_args(parser)
+        declared = {action.dest for action in parser._actions}
+        self.assertEqual(declared, {"id", "help"})
 
 
 if __name__ == "__main__":

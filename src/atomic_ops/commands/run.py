@@ -199,6 +199,65 @@ ARP_SCAN_OPS = (
 GARP_OPS = (
     "fw_config_garp_rate_limit",
 )
+KEYWORD_OPS = (
+    "fw_config_keyword",
+    "fw_update_keyword",
+    "fw_verify_keyword",
+    "fw_delete_batch_keyword",
+)
+CRL_OPS = (
+    "fw_config_crl",
+    "fw_verify_crl",
+    "fw_download_crl",
+    "fw_delete_batch_crl",
+)
+DHCP_OPS = (
+    "fw_config_dhcp_server",
+    "fw_update_dhcp_server",
+    "fw_disable_dhcp_server",
+    "fw_verify_dhcp_server",
+    "fw_delete_dhcp_server",
+    "fw_verify_dhcp_static_ip",
+    "fw_delete_batch_dhcp_static_ip",
+)
+DHCPV6_OPS = (
+    "fw_config_dhcpv6_server",
+    "fw_update_dhcpv6_server",
+    "fw_disable_dhcpv6_server",
+    "fw_verify_dhcpv6_server",
+    "fw_delete_dhcpv6_server",
+    "fw_verify_dhcpv6_static_ip",
+    "fw_delete_dhcpv6_static_ip",
+)
+IPS_OPS = (
+    "fw_config_ips_rule",
+    "fw_update_ips_rule",
+    "fw_verify_ips_rule",
+    "fw_delete_ips_rule",
+    "fw_delete_batch_ips_rule",
+    "fw_config_ips_profile",
+    "fw_update_ips_profile",
+    "fw_verify_ips_profile",
+    "fw_delete_ips_profile",
+    "fw_delete_batch_ips_profile",
+    "fw_capture_ips_log",
+    "fw_verify_seclog_evidence",
+    "fw_download_seclog_pcap",
+    "fw_config_log_cache_set",
+    "fw_export_ips_log",
+    "fw_clear_ips_log",
+    "fw_config_log_time_set",
+    "fw_verify_log_time_set",
+    "fw_verify_log_cache_set",
+    "fw_verify_log_backup_list",
+    "fw_create_log_download_task",
+    "fw_verify_log_download_task",
+    "fw_download_log_file",
+)
+LICENSE_OPS = (
+    "fw_verify_license_dev",
+    "fw_verify_license",
+)
 SUPPORTED_OPS = (
     "fw_login_web_management",
     "fw_logout_web_management",
@@ -227,12 +286,22 @@ SUPPORTED_OPS = (
     *GARP_OPS,
     "fw_verify_neighbor_probe",
     "fw_verify_abf_policy",
+    "fw_verify_process_restart",
+    "fw_verify_system_resource",
+    "fw_verify_capture_storage",
+    "fw_capture_system_log",
     *MACPOOL_OPS,
     *DOMAINPOOL_OPS,
     *FILETYPE_OPS,
     *CERT_OPS,
     *GEOIP_OPS,
     *OBJECT_TRANSFER_OPS,
+    *KEYWORD_OPS,
+    *CRL_OPS,
+    *DHCP_OPS,
+    *DHCPV6_OPS,
+    *IPS_OPS,
+    *LICENSE_OPS,
 )
 
 # ── 旧 op_id → 新子命令路径映射 ──────────────────────────
@@ -426,6 +495,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_geoip as run_geoip
     from atomic_ops.commands import run_arp_scan as run_arp_scan
     from atomic_ops.commands import run_garp as run_garp
+    from atomic_ops.commands import run_keyword as run_keyword
+    from atomic_ops.commands import run_dhcp as run_dhcp
+    from atomic_ops.commands import run_dhcpv6 as run_dhcpv6
+    from atomic_ops.commands import run_ips as run_ips
+    from atomic_ops.commands import run_license as run_license
+    from atomic_ops.commands import run_system as run_system
 
     return (
         CommandGroup(
@@ -567,7 +642,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         CommandGroup(
             name="cert",
             help="Certificate operations.",
-            description="Local certificate and local CA certificate create, update/issue, delete, batch-delete, and verify operations.",
+            description="Local certificate and local CA certificate create, update/issue, delete, batch-delete, and verify operations, plus CRL upload/verify/download/batch-delete.",
             children=run_cert.build_subtree(),
         ),
         CommandGroup(
@@ -577,11 +652,46 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_geoip.build_subtree(),
         ),
         CommandGroup(
+            name="keyword",
+            help="Keyword object operations.",
+            description="Keyword object config, update, verify, and batch-delete operations.",
+            children=run_keyword.build_subtree(),
+        ),
+        CommandGroup(
+            name="dhcp",
+            help="IPv4 DHCP server and static address binding operations.",
+            description=(
+                "IPv4 DHCP server config, update, disable, verify, and delete operations, plus "
+                "static address binding verify and batch-delete operations."
+            ),
+            children=run_dhcp.build_subtree(),
+        ),
+        CommandGroup(
+            name="dhcpv6",
+            help="DHCPv6 server and static address binding operations.",
+            description=(
+                "DHCPv6 server config, update, disable, verify, and delete operations, plus "
+                "static address binding verify and single-delete operations."
+            ),
+            children=run_dhcpv6.build_subtree(),
+        ),
+        CommandGroup(
             name="cli",
             help="SSH/Telnet shell verification operations.",
             description="Read-only device shell operations executed over SSH/Telnet transports.",
             children=run_cli.build_subtree(),
         ),
+        CommandGroup(
+            name="ips",
+            help="IPS rule and protection-profile operations.",
+            description=(
+                "IPS rule list/filter/selected-id queries plus rule and protection-profile "
+                "create, update, delete and batch-delete operations."
+            ),
+            children=run_ips.build_subtree(),
+        ),
+        *run_license.build_subtree(),
+        *run_system.build_subtree(),
     )
 
 

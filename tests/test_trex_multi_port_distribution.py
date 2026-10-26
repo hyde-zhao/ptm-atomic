@@ -230,8 +230,19 @@ class BuildApplyStreamCountTests(unittest.TestCase):
         self.assertEqual(payload["stream_count"], 4)
 
     def test_stream_count_upper_bound_rejected(self) -> None:
-        with self.assertRaises(RunnerError):
-            build_trex_payload("tg_apply_traffic_template", _apply_params(stream_count=1001))
+        """上界之外拒绝 —— 上限 10000（分口观测轮次由 1000 放开）。"""
+        with self.assertRaises(RunnerError) as ctx:
+            build_trex_payload(
+                "tg_apply_traffic_template", _apply_params(stream_count=10001)
+            )
+        self.assertEqual(ctx.exception.details["field"], "stream_count")
+
+    def test_stream_count_at_upper_bound_passes(self) -> None:
+        """上界恰好贴合：10000 合法（sport 1025 + 10000 - 1 == 11024 未溢出 65535）。"""
+        payload = build_trex_payload(
+            "tg_apply_traffic_template", _apply_params(stream_count=10000)
+        )
+        self.assertEqual(payload["stream_count"], 10000)
 
     def test_non_positive_rejected(self) -> None:
         """0 / 负数 / 非数字一律拒绝。
