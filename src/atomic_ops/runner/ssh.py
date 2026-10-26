@@ -97,6 +97,10 @@ SUBINTERFACE_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/conf
 
 # 子接口 VPP show 校验：vppctl show interface <name>（非交互 SSH 的 PATH 不含
 # /opt/dbappsecurity/bin，与 bridge-domain/iplink 同用绝对路径）。
+# ⚠️ 成功判定不能用 \S+：vppctl 对不存在的接口把 "show interface: unknown input"
+# 打到 **stdout** 且 exit=0，\S+ 会误判成功；且真机实测 exit_code 在 SSH 通道下
+# 不可靠（存在 → -1，不存在 → 0）。故 execute_verify_subinterface_vpp 改用
+# _shell_output_succeeded：exit ∈ {0, -1} + 模式锚定「接口名出现在输出行首」。
 SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show interface {{name}}"
 SUBINTERFACE_VPP_SUCCESS_PATTERN = r"\S+"
 
@@ -476,6 +480,8 @@ def _execute_shell_op(
     credential_env: str,
     timeout: float,
     username: str | None = None,
+    acceptable_exit_codes: set[int] | None = None,
+    success_pattern_override: str | None = None,
 ) -> dict[str, Any]:
     """Shared shell executor for read-only atoms over SSH or Telnet.
 
@@ -484,6 +490,9 @@ def _execute_shell_op(
     under ``result[result_key]`` —— 与 dry-run 构造同形的**顶层**键。
     ``username`` overrides the session-file username (e.g. root for vppctl);
     None falls back to the session file.
+    ``acceptable_exit_codes`` 放宽退出码判定（默认 {0}）；``-1`` 是 paramiko
+    通道未回传退出状态的常态（如 vppctl 真实查询），此时以 stdout 模式为准。
+    ``success_pattern_override`` 允许调用方按参数构造模式（如按接口名锚定）。
 
     注意：调用方 run_cli 出口 ``_to_run_envelope`` 会把 payload 剩余字段整体
     包进 ``envelope["data"]``，本函数若再自建一层 ``"data"``，对外就变成
@@ -506,7 +515,8 @@ def _execute_shell_op(
         timeout=timeout,
     )
 
-    if not evaluate_success(result, success_pattern):
+    pattern = success_pattern_override if success_pattern_override else success_pattern
+    if not _shell_output_succeeded(result, pattern, acceptable_exit_codes=acceptable_exit_codes or {0}):
         raise RunnerError(
             "STATE_MISMATCH",
             f"Shell command output did not match the success pattern for {op_id}.",
@@ -2477,7 +2487,8 @@ def build_verify_subinterface_vpp_dry_run(
             "host": target_host,
             "port": target_port,
             "username": resolved_username,
-            "success_pattern": SUBINTERFACE_VPP_SUCCESS_PATTERN,
+            "success_pattern": r"(?m)^\s*" + re.escape(name) + r"\s",
+            "acceptable_exit_codes": [0, -1],
         },
         "name": name,
         "session_file": str(session_file),
@@ -2498,6 +2509,11 @@ def execute_verify_subinterface_vpp(
     timeout: float,
 ) -> dict[str, Any]:
     command = render_command(SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE, {"name": name})
+    # 成功判定锚定「接口名出现在输出行首」：vppctl 对不存在的接口把 unknown input
+    # 错误打到 stdout 且 exit=0（2026-10-26 dut1 实测），\S+ 会误判成功；而真实查询
+    # 的 exit_code 经 paramiko 通道常为 -1（未回传）。故 exit 放宽到 {0, -1}，
+    # 模式用 (?m)^\s*<name>\b 锚定表行（错误行以 "show interface:" 开头，不会误中）。
+    name_pattern = r"(?m)^\s*" + re.escape(name) + r"\s"
     return _execute_shell_op(
         op_id="fw_verify_subinterface_vpp",
         transport=transport,
@@ -2512,6 +2528,8 @@ def execute_verify_subinterface_vpp(
         username=username,
         credential_env=credential_env,
         timeout=timeout,
+        acceptable_exit_codes={0, -1},
+        success_pattern_override=name_pattern,
     )
 
 
