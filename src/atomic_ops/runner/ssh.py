@@ -309,10 +309,14 @@ def _run_ssh_command(
 
     try:
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
-        stdin.close()
         stdout_bytes = stdout.read()
         stderr_bytes = stderr.read()
         exit_code = stdout.channel.recv_exit_status()
+        # stdin.close() 必须在 recv_exit_status() 之后：设备 SSH 服务端在 stdin
+        # 提前关闭时会先关通道、不发 exit-status，recv_exit_status() 返回 -1，
+        # 导致 evaluate_success 把「输出完整但退出码丢失」误判 STATE_MISMATCH
+        # （2026-10-23 实测：bridge-domain 查询 stdout 完整、rc=-1）。
+        stdin.close()
     except socket.timeout as exc:
         raise RunnerError(
             "RUNNER_SHELL_COMMAND_TIMEOUT",
