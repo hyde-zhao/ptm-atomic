@@ -806,6 +806,15 @@ L2FIB_COMMAND = "show l2fib all"
 #   （CLI 参数校验原话「必须在100到1460之间或disable」；vppctl 侧无任何 set 命令，实测）
 # - 查询通道 = root vppctl `show tcp mss`（输出 "mss disabled" / 使能后的状态行）
 TCP_MSS_SHOW_COMMAND = "/opt/dbappsecurity/bin/vppctl show tcp mss"
+# frr 动态路由（子接口特性 2026-10-26 RIP/BGP）：
+# 守护进程开关 = /appdata/etc/frr/daemons（ripd=no 等）+ frrinit.sh restart（破坏性：
+# zebra/staticd 同重启、路由表重建瞬断）；vtysh 配置仅写 running（不 write memory，
+# daemon 关闭/重启即自然清空）。实测 ripd/bgpd 二进制在 /opt/dbappsecurity/bin/。
+FRR_BIN = "/opt/dbappsecurity/bin"
+FRR_DAEMONS_FILE = "/appdata/etc/frr/daemons"
+FRR_INIT = "/opt/dbappsecurity/bin/frrinit.sh"
+FRR_VTYSH = "/opt/dbappsecurity/bin/vtysh"
+FRR_ERROR_MARKERS = ("Unknown command", "No such command", "% ", "Configuration file empty")
 TCP_MSS_SHOW_SUCCESS_PATTERN = r"(?m)^mss"
 TCP_MSS_ERROR_MARKERS = ("输入参数无效", "Could not find", "command not found", "unknown input")
 L2FIB_SUCCESS_PATTERN = r"(L2FIB total/learned entries|no l2fib entries)"
@@ -1474,6 +1483,185 @@ def execute_verify_tcp_mss(
         acceptable_exit_codes={0, -1},
         success_pattern_override=_tcp_mss_pattern(expect),
     )
+
+
+# ── frr 动态路由三 op（RIP/BGP）──────────────────────────
+
+
+def _frr_daemon_chain(daemon: str, enable: bool) -> str:
+    """sed daemons 开关 + frr 重启 + show daemons（单命令链，输出供成员判定）。"""
+    flag = "yes" if enable else "no"
+    return (
+        f"sed -i 's/^{daemon}=.*/{daemon}={flag}/' {FRR_DAEMONS_FILE} "
+        f"&& {FRR_INIT} restart >/dev/null 2>&1; sleep 3; "
+        f"{FRR_VTYSH} -c 'show daemons'"
+    )
+
+
+def build_config_frr_daemon_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, daemon: str, enable: bool, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = _frr_daemon_chain(daemon, enable)
+    return {
+        "op_id": "fw_config_frr_daemon", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": command, "host": target_host, "port": target_port,
+                    "username": "root",
+                    "success_check": f"show daemons 输出 {'含' if enable else '不含'} {daemon}"},
+        "daemon": daemon, "enable": enable,
+        "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_config_frr_daemon(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    daemon: str, enable: bool, timeout: float,
+) -> dict[str, Any]:
+    """root：改 daemons 开关 + 重启 frr + show daemons 成员判定。
+
+    成功判定：show daemons 输出（空格分隔守护进程名单）含/不含目标 daemon。
+    ⚠ destructive：frr 全量重启、路由表重建瞬断；daemons 为持久文件（重启后仍生效）。"""
+    command = _frr_daemon_chain(daemon, enable)
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    tokens = set((result.stdout or "").split())
+    hit = daemon in tokens
+    if hit != bool(enable):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr show daemons {'missing' if enable else 'still contains'} {daemon!r} after restart.",
+            {"op_id": "fw_config_frr_daemon", "transport": transport,
+             "stdout_preview": repr((result.stdout or "")[:200]),
+             "stderr_preview": repr((result.stderr or "")[:200])},
+        )
+    hits = [mk for mk in FRR_ERROR_MARKERS if mk in (result.stdout or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr daemon chain output contains error markers: {hits}.",
+            {"op_id": "fw_config_frr_daemon", "command": command,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_config_frr_daemon", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_config_frr_command_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, commands: str, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    argv = " ".join(f"-c {shlex.quote(c)}" for c in commands.split(";") if c.strip())
+    return {
+        "op_id": "fw_config_frr_command", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": f"{FRR_VTYSH} {argv}", "host": target_host,
+                    "port": target_port, "username": "root",
+                    "success_check": "输出不含 frr 错误标记（Unknown command 等）"},
+        "commands": commands, "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_config_frr_command(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    commands: str, timeout: float,
+) -> dict[str, Any]:
+    """root vtysh 一次性配置/查询通道：commands 以分号分隔，逐段转义为 -c 参数。
+
+    仅写 running config（不 write memory）——daemon 关闭/重启即自然清空。"""
+    argv = " ".join(f"-c {shlex.quote(c)}" for c in commands.split(";") if c.strip())
+    command = f"{FRR_VTYSH} {argv}"
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    hits = [mk for mk in FRR_ERROR_MARKERS if mk in (result.stdout or "") + (result.stderr or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr vtysh output contains error markers: {hits}.",
+            {"op_id": "fw_config_frr_command", "command": command,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_config_frr_command", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def _frr_route_present(stdout: str, network: str) -> bool:
+    """zebra show ip route 输出行首协议码（R/B/O 等）+ 目的网段判存在。"""
+    pat = re.compile(r"(?m)^[A-Z]>\*?\s+" + re.escape(network) + r"")
+    return bool(pat.search(stdout or ""))
+
+
+def build_verify_frr_route_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, network: str, expect: str, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = f"{FRR_VTYSH} -c 'show ip route {network}'"
+    return {
+        "op_id": "fw_verify_frr_route", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": command, "host": target_host, "port": target_port,
+                    "username": "root",
+                    "success_check": f"路由表 {'含' if expect == 'present' else '不含'} {network}"},
+        "network": network, "expect": expect,
+        "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_verify_frr_route(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    network: str, expect: str, timeout: float,
+) -> dict[str, Any]:
+    """root vtysh 查 zebra 路由表：show ip route <network>，presence/absent 判定。"""
+    command = f"{FRR_VTYSH} -c 'show ip route {network}'"
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    present = _frr_route_present(result.stdout, network)
+    if present != (expect == "present"):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"zebra route {network!r} {'not found' if expect == 'present' else 'still present'}.",
+            {"op_id": "fw_verify_frr_route", "transport": transport,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_verify_frr_route", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
 
 
 # ── bridge-domain MAC ageing (fw_config/fw_verify_bridge_domain_mac_age) ──

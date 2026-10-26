@@ -8326,6 +8326,55 @@ operations:
         - Connection inputs come from runner input and the session file; the profile carries no runtime values.
         - SSH username defaults to root for vppctl; override with --credential-env for the root credential.
         - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_config_frr_daemon:
+    atom_ref: atoms/fw/fw_config_frr_daemon.yaml
+    intent: Enable/disable an frr daemon via the daemons file + frr restart.
+    transport: ssh
+    shell:
+      command_template: "sed -i 's/^{{daemon}}=.*/{{daemon}}={{flag}}/' /appdata/etc/frr/daemons && /opt/dbappsecurity/bin/frrinit.sh restart; sleep 3; /opt/dbappsecurity/bin/vtysh -c 'show daemons'"
+      success_check: "show daemons membership matches the enable flag"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DESTRUCTIVE: frr full restart transiently rebuilds the routing table (zebra/staticd included).
+        - The daemons file is persistent (survives device reboot); restore = flip the flag back + restart.
+        - The runner MUST shell-escape every {{param}} placeholder; templates have {{daemon}} {{flag}}.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_config_frr_command:
+    atom_ref: atoms/fw/fw_config_frr_command.yaml
+    intent: Run one-shot vtysh commands (running config only).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vtysh -c {{commands}}"
+      success_check: "output contains no frr error markers"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Commands are split on ';' and passed as repeated -c arguments (shell-escaped).
+        - Running config only; no write memory, so a daemon restart naturally clears the config.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_frr_route:
+    atom_ref: atoms/fw/fw_verify_frr_route.yaml
+    intent: Verify a zebra route via vtysh show ip route.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vtysh -c 'show ip route {{network}}'"
+      success_check: "zebra route presence/absence matches expect"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - The runner MUST shell-escape every {{param}} placeholder; this template has one placeholder {{network}}.
+        - ptm-atomic run can execute this command only when --execute is explicit.
   fw_config_interface_pair:
     atom_ref: atoms/fw/fw_config_interface_pair.yaml
     intent: Build an interface-pair create request.

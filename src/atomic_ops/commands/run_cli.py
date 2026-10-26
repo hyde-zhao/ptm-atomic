@@ -223,6 +223,27 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_tcp_mss_args,
         ),
         CommandSpec(
+            name="config-frr-daemon",
+            help="Enable/disable an frr daemon via /appdata/etc/frr/daemons + frrinit restart (destructive).",
+            description="Flip the daemon flag in the daemons file, restart frr, and assert show daemons membership.",
+            handler=_run_config_frr_daemon,
+            add_args=_add_config_frr_daemon_args,
+        ),
+        CommandSpec(
+            name="config-frr-command",
+            help="Run vtysh one-shot commands (config/query channel; running config only, no write memory).",
+            description="Execute semicolon-separated vtysh -c commands as root; fail on frr error markers.",
+            handler=_run_config_frr_command,
+            add_args=_add_config_frr_command_args,
+        ),
+        CommandSpec(
+            name="verify-frr-route",
+            help="Verify a zebra route via vtysh (show ip route <network>; present/absent).",
+            description="Query the zebra routing table for a prefix and assert presence/absence.",
+            handler=_run_verify_frr_route,
+            add_args=_add_verify_frr_route_args,
+        ),
+        CommandSpec(
             name="verify-linkgroup-etcd",
             help="Query iplink-group backend etcd config over SSH/Telnet (etcdctl get .../linkgroup/<name>).",
             description="Read an iplink-group entry's backend etcd config over SSH or Telnet.",
@@ -1457,6 +1478,141 @@ def _add_verify_tcp_mss_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Optionally assert the clamp state: enabled (mss not disabled) or disabled.",
     )
+
+
+def _add_config_frr_daemon_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--daemon", required=True, choices=["ripd", "bgpd", "ospfd"],
+                        help="frr daemon to flip in the daemons file.")
+    parser.add_argument("--enable", action="store_true",
+                        help="Enable the daemon (omit to disable).")
+
+
+def _run_config_frr_daemon(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_frr_daemon_dry_run,
+        execute_config_frr_daemon,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        daemon = getattr(args, "daemon")
+        enable = bool(getattr(args, "enable", False))
+        if not ctx.get("execute"):
+            result = build_config_frr_daemon_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, daemon=daemon, enable=enable,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_config_frr_daemon(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                daemon=daemon, enable=enable, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_config_frr_command_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--commands", required=True,
+                        help="Semicolon-separated vtysh commands.")
+
+
+def _run_config_frr_command(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_frr_command_dry_run,
+        execute_config_frr_command,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        commands = getattr(args, "commands")
+        if not ctx.get("execute"):
+            result = build_config_frr_command_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, commands=commands,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_config_frr_command(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                commands=commands, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_frr_route_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--network", required=True,
+                        help="IPv4 prefix to look up, e.g. 10.30.0.0/24.")
+    parser.add_argument("--expect", required=True, choices=["present", "absent"],
+                        help="Assert the route is present in / absent from the zebra table.")
+
+
+def _run_verify_frr_route(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_frr_route_dry_run,
+        execute_verify_frr_route,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        network = getattr(args, "network")
+        expect = getattr(args, "expect")
+        if not ctx.get("execute"):
+            result = build_verify_frr_route_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, network=network, expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_verify_frr_route(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                network=network, expect=expect, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _run_verify_tcp_mss(args: argparse.Namespace) -> int:
