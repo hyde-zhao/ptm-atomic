@@ -450,6 +450,133 @@ operations:
         - Batch delete is independent from single-object DELETE /api/v1/ippool.
         - Each batch item must be DELETE /api/v1/ippool with body.id as a non-empty list.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_ippool:
+    atom_ref: atoms/fw/fw_config_ippool.yaml
+    intent: Build a NAT IPv4 address-pool (type=5) create request.
+    request:
+      method: POST
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          type: 5
+          networks: []
+          ranges: "{{ params.ranges }}"
+          blackHoleRouter: "{{ params.blackHoleRouter }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ippool-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - NAT address pools are type=5 with ranges ([{start,end}]) and an empty networks list.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_ippool:
+    atom_ref: atoms/fw/fw_update_ippool.yaml
+    intent: Build a NAT IPv4 address-pool update request by name.
+    request:
+      method: PUT
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ippool-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT carries top-level id (target name) and a val body mirroring the POST shape.
+        - id and val.name must identify the same NAT address pool.
+  fw_delete_ippool:
+    atom_ref: atoms/fw/fw_delete_ippool.yaml
+    intent: Build a NAT IPv4 address-pool delete request by name.
+    request:
+      method: DELETE
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ippool-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses id as a query value and sends no JSON body.
+        - id is the NAT address-pool name to delete.
+  fw_delete_batch_ippool:
+    atom_ref: atoms/fw/fw_delete_batch_ippool.yaml
+    intent: Build a batch NAT IPv4 address-pool delete request.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ippool-batch-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Batch body contains only DELETE /api/v1/ippool items with an id list per item.
+  fw_verify_ippool:
+    atom_ref: atoms/fw/fw_verify_ippool.yaml
+    intent: Build a NAT IPv4 address-pool query request with pagination.
+    request:
+      method: GET
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <ippool-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET uses type=NAT and config_source=0,18 with page/size and sends no JSON body.
+        - Each val entry carries name, desc, type=5, ranges, blackHoleRouter and refcnt fields.
   fw_config_policy_route:
     atom_ref: atoms/fw/fw_config_policy_route.yaml
     intent: Build an IPv4 or IPv6 policy-route create request from a validated atom parameter set.
@@ -6618,6 +6745,113 @@ operations:
         - GET /api/v1/iterate/natdnat returns {"count":n,"page":n,"size":n,"vals":[...]}.
         - The capture export rendered page, size, and natType under a payload heading with string values; they are query values and the request sends no JSON body.
         - Each vals entry carries an integer id used as the update and delete selector.
+  fw_config_nat_serverload:
+    atom_ref: atoms/fw/fw_config_nat_serverload.yaml
+    intent: Build a server-load rule create request (st_mappings model) from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/natdnat
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <nat-serverload-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Server-load rules use /api/v1/natdnat with val.st_mappings[]; this is a different object model from the DNAT44 iterate/natdnat rules.
+        - POST /api/v1/natdnat returns {"id":"<string>","msg":"success"}; read-back ids are integers.
+        - health_check references an IP-Link object (health_check_is_group=false) or an IP-Link group (true).
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_nat_serverload:
+    atom_ref: atoms/fw/fw_update_nat_serverload.yaml
+    intent: Build a server-load rule update request from a validated atom parameter set.
+    request:
+      method: PUT
+      path: /api/v1/natdnat
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <nat-serverload-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT /api/v1/natdnat updates an existing server-load rule; the captured request carried id as an integer.
+        - The edit dialog submits {"id":..,"val":{...st_mappings}}; the inline enable/disable switch submits a full record snapshot.
+        - Pass the complete val through --payload-file or --payload-json when read-back fields must be round-tripped.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_nat_serverload:
+    atom_ref: atoms/fw/fw_delete_nat_serverload.yaml
+    intent: Build a server-load rule delete request by id.
+    request:
+      method: DELETE
+      path: /api/v1/natdnat
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <nat-serverload-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE /api/v1/natdnat carries the rule id as ?id=<id> and sends no JSON body.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_nat_serverload:
+    atom_ref: atoms/fw/fw_verify_nat_serverload.yaml
+    intent: Build a server-load rule query request with pagination.
+    request:
+      method: GET
+      path: /api/v1/natdnat
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        natType: "{{ params.natType }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-serverload-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET /api/v1/natdnat returns {"count":n,"page":n,"size":n,"vals":[...]} with st_mappings per entry.
+        - Each vals entry carries an integer id used as the update and delete selector.
   fw_config_nat_static:
     atom_ref: atoms/fw/fw_config_nat_static.yaml
     intent: Build a static NAT rule create request from a validated atom parameter set.
@@ -6783,6 +7017,212 @@ operations:
         - The response is {"BatchResult":[{"msg":"success"},...]} in request order.
         - This op batches operations inside one device; multi-device orchestration is a separate contract.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_nat_snat_priority:
+    atom_ref: atoms/fw/fw_update_nat_snat_priority.yaml
+    intent: Move a SNAT44 rule in the priority sequence maintained by /api/v1/snatidpriv.
+    request:
+      method: POST
+      path: /api/v1/snatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-snat-priority-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - targetsite enum is first / last / before / after (device error message lists the full enum).
+        - moveid must be a string; the device rejects integers with eRequestParam "Invalid type".
+        - first/last send only {"targetsite","moveid"}; before/after add "id":0 and "targetid".
+        - The priority list returned by GET /api/v1/snatidpriv is the order of GET /api/v1/natsnat vals[].
+        - Moving a rule does not reset hitcount (2026-10-26 真机：移动后计数保持).
+  fw_verify_nat_snat_idpriv:
+    atom_ref: atoms/fw/fw_verify_nat_snat_idpriv.yaml
+    intent: Query the SNAT44 priority id sequence.
+    request:
+      method: GET
+      path: /api/v1/snatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        natType: "{{ params.natType }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-snat-idpriv-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET returns {"count":n,"page":n,"size":n,"vals":["1","2",...]}; vals entries are string ids in priority order.
+        - GET /api/v1/natsnat vals[] follows this order exactly.
+  fw_update_nat_dnat_priority:
+    atom_ref: atoms/fw/fw_update_nat_dnat_priority.yaml
+    intent: Move a DNAT44 rule in the priority sequence maintained by /api/v1/iterate/dnatidpriv.
+    request:
+      method: POST
+      path: /api/v1/iterate/dnatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+      result_ref: <nat-dnat-priority-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - targetsite enum is first / last / before / after (same device contract as snatidpriv).
+        - moveid must be a string; the device rejects integers with eRequestParam "Invalid type".
+        - first/last send only {"targetsite","moveid"}; before/after add "id":0 and "targetid".
+        - The priority list returned by GET /api/v1/iterate/dnatidpriv is the order of GET /api/v1/iterate/natdnat vals[].
+        - DNAT response is 201 {"data":"success"} (SNAT returns 200 {"msg":"success"}).
+  fw_verify_nat_dnat_idpriv:
+    atom_ref: atoms/fw/fw_verify_nat_dnat_idpriv.yaml
+    intent: Query the DNAT44 priority id sequence.
+    request:
+      method: GET
+      path: /api/v1/iterate/dnatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        natType: "{{ params.natType }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-dnat-idpriv-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET returns {"count":n,"page":n,"size":n,"vals":["1","2",...]}; vals entries are string ids in priority order.
+        - GET /api/v1/iterate/natdnat vals[] follows this order exactly.
+  fw_update_nat_serverload_priority:
+    atom_ref: atoms/fw/fw_update_nat_serverload_priority.yaml
+    intent: Move a server-load rule in the priority sequence maintained by /api/v1/dnatidpriv.
+    request:
+      method: POST
+      path: /api/v1/dnatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+      result_ref: <nat-serverload-priority-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The legacy /api/v1/dnatidpriv sequence is the priority order of the server-load model GET /api/v1/natdnat (probed 2026-10-28).
+        - targetsite enum is first / last / before / after; body is {"val":{"targetsite","moveid","targetid"}}.
+        - Response is 201 {"data":"success"}.
+  fw_verify_nat_serverload_idpriv:
+    atom_ref: atoms/fw/fw_verify_nat_serverload_idpriv.yaml
+    intent: Query the server-load priority id sequence.
+    request:
+      method: GET
+      path: /api/v1/dnatidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        natType: "{{ params.natType }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-serverload-idpriv-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET returns {"count":n,"page":n,"size":n,"vals":["1","2",...]}; vals entries are string ids in priority order.
+        - GET /api/v1/natdnat vals[] follows this order exactly.
+  fw_update_nat_static_priority:
+    atom_ref: atoms/fw/fw_update_nat_static_priority.yaml
+    intent: Move a static NAT rule in the priority sequence maintained by /api/v1/staticidpriv.
+    request:
+      method: POST
+      path: /api/v1/staticidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+      result_ref: <nat-static-priority-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - targetsite enum is first / last / before / after; body is {"val":{"targetsite","moveid","targetid"}}.
+        - Response is 201 {"data":"success"} (probed 2026-10-28).
+  fw_verify_nat_static_idpriv:
+    atom_ref: atoms/fw/fw_verify_nat_static_idpriv.yaml
+    intent: Query the static NAT priority id sequence.
+    request:
+      method: GET
+      path: /api/v1/staticidpriv
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        natType: "{{ params.natType }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <nat-static-idpriv-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET returns {"count":n,"page":n,"size":n,"vals":["1","2",...]}; vals entries are string ids in priority order.
+        - GET /api/v1/natstatic vals[] follows this order exactly.
   fw_config_ipsec_policy:
     atom_ref: atoms/fw/fw_config_ipsec_policy.yaml
     intent: Build an IPsec policy create-or-modify (upsert) request keyed by policy name.

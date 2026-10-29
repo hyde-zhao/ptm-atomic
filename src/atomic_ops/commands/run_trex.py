@@ -381,6 +381,22 @@ def _add_stop_capture_args(parser: argparse.ArgumentParser) -> None:
                         help="At least one captured packet must have this destination MAC (case-insensitive). "
                              "Used for static-ARP DMAC-rewrite assertions; requires the capture port to be "
                              "acquired (promiscuous) or the frame to be broadcast.")
+    # 2026-10-26 DNAT P2：客户端本地断言（trex-api 不认这两个字段，故不下发，只在
+    # 拿到 packets[] 后本地判定；避免受 TG 部署版本影响）。
+    parser.add_argument("--check-no-arp", action="store_true", default=None,
+                        help="Client-side check: no ARP packets may be present in the capture.")
+    parser.add_argument("--check-arp-target-ips",
+                        help="Client-side check: comma-separated ARP target IPs; each must appear at least "
+                             "once among captured ARP packets.")
+    parser.add_argument("--check-dst-ip-min",
+                        help="Client-side check: comma-separated 'IP=MIN' entries; each destination IP "
+                             "must appear at least MIN times among captured packets (load-balance nodes).")
+    parser.add_argument("--check-dst-ip-max",
+                        help="Client-side check: comma-separated 'IP=MAX' entries; each destination IP "
+                             "must appear at most MAX times among captured packets (removed node = 0).")
+    parser.add_argument("--check-dst-ip-count", type=int,
+                        help="Client-side check: exactly this many distinct destination IPs must appear "
+                             "among captured packets (server-load hash pinning / multi-node spread).")
     _add_payload_args(parser)
 
 
@@ -634,6 +650,7 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
             )
+            _apply_local_capture_checks(op_id, args, result)
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
@@ -641,6 +658,115 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: dict[str, Any]) -> None:
+    """在客户端评估 trex-api 未支持的 capture 断言（2026-10-26 DNAT P2）。
+
+    trex-api 的 check_* 由服务端评估并回显 checks[]；新增断言需要升级 TG 服务，
+    而现场部署存在漂移（见 [[tg-trexapi-deploy-drift]]）。这里利用响应中已有的
+    packets[]（含 is_arp / arp_target_ip）在 CLI 侧判定，不影响既有 check_* 通道。
+    """
+    if op_id != "tg_stop_capture":
+        return
+    no_arp = getattr(args, "check_no_arp", None)
+    target_ips = getattr(args, "check_arp_target_ips", None)
+    dst_min = getattr(args, "check_dst_ip_min", None)
+    dst_max = getattr(args, "check_dst_ip_max", None)
+    dst_count = getattr(args, "check_dst_ip_count", None)
+    if not no_arp and not target_ips and not dst_min and not dst_max and dst_count is None:
+        return
+    data = result.get("response") or {}
+    packets = data.get("packets") or []
+    arp_packets = [p for p in packets if isinstance(p, dict) and p.get("is_arp")]
+    local_checks: list[dict[str, Any]] = result.setdefault("local_checks", [])
+    if no_arp:
+        if arp_packets:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains ARP packets but none were expected.",
+                {"op_id": op_id, "arp_count": len(arp_packets),
+                 "arp_target_ips": [p.get("arp_target_ip") for p in arp_packets]},
+            )
+        local_checks.append({"name": "no_arp", "passed": True, "expected": 0, "actual": 0})
+    if target_ips:
+        wanted = [item.strip() for item in str(target_ips).split(",") if item.strip()]
+        actual = [p.get("arp_target_ip") for p in arp_packets]
+        missing = [item for item in wanted if item not in actual]
+        if missing:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP target IP(s).",
+                {"op_id": op_id, "expected": wanted, "actual": actual, "missing": missing},
+            )
+        local_checks.append({"name": "arp_target_ips", "passed": True,
+                             "expected": wanted, "actual": actual})
+    if dst_min or dst_max or dst_count is not None:
+        counts: dict[str, int] = {}
+        for p in packets:
+            if isinstance(p, dict):
+                ip = p.get("dst_ip")
+                if ip:
+                    counts[ip] = counts.get(ip, 0) + 1
+
+        def _parse_pairs(raw: str) -> list[tuple[str, int]]:
+            pairs: list[tuple[str, int]] = []
+            for item in str(raw).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if "=" not in item:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture checks must use IP=COUNT entries.",
+                        {"op_id": op_id, "entry": item},
+                    )
+                ip, _, count = item.partition("=")
+                try:
+                    pairs.append((ip.strip(), int(count)))
+                except ValueError as exc:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture check count is not an integer.",
+                        {"op_id": op_id, "entry": item},
+                    ) from exc
+            return pairs
+
+        if dst_min:
+            wanted_min = _parse_pairs(dst_min)
+            low = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_min
+                   if counts.get(ip, 0) < n]
+            if low:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture is missing expected destination-IP packets.",
+                    {"op_id": op_id, "expected_min": wanted_min, "actual": counts,
+                     "below_min": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in low]},
+                )
+            local_checks.append({"name": "dst_ip_min", "passed": True,
+                                 "expected": wanted_min, "actual": counts})
+        if dst_max:
+            wanted_max = _parse_pairs(dst_max)
+            high = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_max
+                    if counts.get(ip, 0) > n]
+            if high:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture has more packets than expected for a destination IP.",
+                    {"op_id": op_id, "expected_max": wanted_max, "actual": counts,
+                     "above_max": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in high]},
+                )
+            local_checks.append({"name": "dst_ip_max", "passed": True,
+                                 "expected": wanted_max, "actual": counts})
+        if dst_count is not None and len(counts) != dst_count:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture destination-IP distinct count does not match.",
+                {"op_id": op_id, "expected_count": dst_count, "actual": counts},
+            )
+        if dst_count is not None:
+            local_checks.append({"name": "dst_ip_count", "passed": True,
+                                 "expected": dst_count, "actual": len(counts)})
 
 
 def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:

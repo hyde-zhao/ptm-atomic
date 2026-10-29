@@ -1,9 +1,12 @@
-"""NGFW NAT runner for /api/v1/natsnat, /api/v1/iterate/natdnat, /api/v1/natstatic.
+"""NGFW NAT runner for /api/v1/natsnat, /api/v1/iterate/natdnat, /api/v1/natdnat, /api/v1/natstatic.
 
 NAT 规则按两个正交维度组织：
 
-- **转换族**（snat / dnat / static）各自拥有独立端点，因此每族独自拥有 create、
+- **转换族**（snat / dnat / static / serverload）各自拥有独立端点，因此每族独自拥有 create、
   update、delete、verify 四个原子操作。
+  - `dnat` 是 iterate/natdnat 的 DNAT44 策略模型（dstIp/transParm）；
+  - `serverload` 是 /api/v1/natdnat 的服务器负载模型（val.st_mappings[]，local_ips 列表），
+    与 dnat 共用业务场景但不是同一对象，故拆成独立族。
 - **网络协议**（当前仅 nat44；nat66 / nat46 / nat64 为预留位）不改变端点与方法，
   只改变 payload 的 ``natType`` 字段与 GET 的查询值，因此协议是同一操作的参数。
 
@@ -18,6 +21,7 @@ NAT 规则按两个正交维度组织：
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -48,16 +52,51 @@ NAT_ENDPOINTS: dict[str, tuple[str, str]] = {
     "fw_update_nat_static": ("PUT", "/api/v1/natstatic"),
     "fw_delete_nat_static": ("DELETE", "/api/v1/natstatic"),
     "fw_verify_nat_static": ("GET", "/api/v1/natstatic"),
+    # 服务器负载（server load）：st_mappings 模型，与 iterate/natdnat 的 dnat 规则是
+    # 不同对象模型，共用同一端点 /api/v1/natdnat。
+    "fw_config_nat_serverload": ("POST", "/api/v1/natdnat"),
+    "fw_update_nat_serverload": ("PUT", "/api/v1/natdnat"),
+    "fw_delete_nat_serverload": ("DELETE", "/api/v1/natdnat"),
+    "fw_verify_nat_serverload": ("GET", "/api/v1/natdnat"),
     "fw_update_nat_hitcount": ("PUT", "/api/v1/nathitcount"),
     "fw_delete_batch_nat": ("POST", "/api/v1/batch"),
+    # 2026-10-26：SNAT44 优先级序列（顺序即 GET /natsnat 的返回顺序）
+    "fw_update_nat_snat_priority": ("POST", "/api/v1/snatidpriv"),
+    "fw_verify_nat_snat_idpriv": ("GET", "/api/v1/snatidpriv"),
+    # 2026-10-26 DNAT P2：DNAT44 迭代模型的优先级序列（顺序即 GET /iterate/natdnat 的返回顺序）
+    "fw_update_nat_dnat_priority": ("POST", "/api/v1/iterate/dnatidpriv"),
+    "fw_verify_nat_dnat_idpriv": ("GET", "/api/v1/iterate/dnatidpriv"),
+    # 2026-10-28 P4：服务器负载优先级序列走 legacy /api/v1/dnatidpriv；
+    # 静态NAT 优先级序列走 /api/v1/staticidpriv（真机探测确认）。
+    "fw_update_nat_serverload_priority": ("POST", "/api/v1/dnatidpriv"),
+    "fw_verify_nat_serverload_idpriv": ("GET", "/api/v1/dnatidpriv"),
+    "fw_update_nat_static_priority": ("POST", "/api/v1/staticidpriv"),
+    "fw_verify_nat_static_idpriv": ("GET", "/api/v1/staticidpriv"),
 }
 
-GET_OPS = frozenset({"fw_verify_nat_snat", "fw_verify_nat_dnat", "fw_verify_nat_static"})
-DELETE_OPS = frozenset({"fw_delete_nat_snat", "fw_delete_nat_dnat", "fw_delete_nat_static"})
-UPDATE_OPS = frozenset({"fw_update_nat_snat", "fw_update_nat_dnat", "fw_update_nat_static"})
-CONFIG_OPS = frozenset({"fw_config_nat_snat", "fw_config_nat_dnat", "fw_config_nat_static"})
+GET_OPS = frozenset({"fw_verify_nat_snat", "fw_verify_nat_dnat", "fw_verify_nat_static",
+                     "fw_verify_nat_serverload", "fw_verify_nat_snat_idpriv",
+                     "fw_verify_nat_dnat_idpriv", "fw_verify_nat_serverload_idpriv",
+                     "fw_verify_nat_static_idpriv"})
+DELETE_OPS = frozenset({"fw_delete_nat_snat", "fw_delete_nat_dnat", "fw_delete_nat_static",
+                        "fw_delete_nat_serverload"})
+UPDATE_OPS = frozenset({"fw_update_nat_snat", "fw_update_nat_dnat", "fw_update_nat_static",
+                        "fw_update_nat_serverload"})
+CONFIG_OPS = frozenset({"fw_config_nat_snat", "fw_config_nat_dnat", "fw_config_nat_static",
+                        "fw_config_nat_serverload"})
 BATCH_OPS = frozenset({"fw_delete_batch_nat"})
 HITCOUNT_OP = "fw_update_nat_hitcount"
+# 2026-10-26：SNAT44 优先级移动。targetsite 枚举由设备错误消息给出：
+# first / last / before / after；before/after 必须同时给 targetid。
+PRIORITY_OP = "fw_update_nat_snat_priority"
+PRIORITY_OPS = frozenset({PRIORITY_OP, "fw_update_nat_dnat_priority",
+                          "fw_update_nat_serverload_priority",
+                          "fw_update_nat_static_priority"})
+IDPRIV_GET_OP = "fw_verify_nat_snat_idpriv"
+IDPRIV_GET_OPS = frozenset({IDPRIV_GET_OP, "fw_verify_nat_dnat_idpriv",
+                            "fw_verify_nat_serverload_idpriv",
+                            "fw_verify_nat_static_idpriv"})
+TARGET_SITES = ("first", "last", "before", "after")
 
 # GET 与三个删除操作都不带 body：删除把规则 id 放在 ``?id=<string>`` 查询参数里，
 # 与 iptun / interface 同形（2026-09-21 真机实测修正 —— 原 body 形态被设备判为
@@ -70,6 +109,8 @@ NAT_FAMILIES: dict[str, str] = {
     "snat": "/api/v1/natsnat",
     "dnat": "/api/v1/iterate/natdnat",
     "static": "/api/v1/natstatic",
+    # 服务器负载对象模型（st_mappings）；批量删除 resource 用同一端点。
+    "serverload": "/api/v1/natdnat",
 }
 
 # 网络协议预留位：设备当前只暴露 nat44。新增 nat66 / nat46 / nat64 时只改这一处
@@ -81,7 +122,19 @@ DEFAULT_NAT_TYPE = "nat44"
 NAT_TYPE_IS_IPV6: dict[str, bool] = {"nat44": False}
 
 # nathitcount 的 ``val.type`` 取值，与转换族同名但取值集合固定为这三个。
-HITCOUNT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static")
+HITCOUNT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static", "serverload")
+# nathitcount 的 val.type 与转换族并非一一同名：DNAT44 迭代模型在设备侧叫
+# ``iterate``（2026-10-26 真机实测；传 dnat 时 rule_ids 报 "id not exists"，
+# 传 iterate 时单条/多条/全部清空均生效）。对外仍保留 nat_family=dnat 的语义。
+# 服务器负载（/api/v1/natdnat 的 st_mappings 模型）清空计数实测走 ``dnat``：
+# 传 serverload 返回 200 空响应但不生效；传 dnat 时单条/多条/全部均清零
+# （2026-10-26 真机探测）。
+HITCOUNT_DEVICE_TYPES: dict[str, str] = {
+    "snat": "snat",
+    "dnat": "iterate",
+    "static": "static",
+    "serverload": "dnat",
+}
 HITCOUNT_ID = 0
 
 BATCH_METHOD = "DELETE"
@@ -156,7 +209,7 @@ def build_nat_hitcount_payload(
         )
     resolved_type = _validate_nat_type(nat_type)
     val: dict[str, Any] = {
-        "type": family,
+        "type": HITCOUNT_DEVICE_TYPES[family],
         "is_ipv6": NAT_TYPE_IS_IPV6[resolved_type],
     }
     if rule_ids:
@@ -164,6 +217,40 @@ def build_nat_hitcount_payload(
     payload = {"id": HITCOUNT_ID, "val": val}
     validate_nat_payload(payload, op_id=HITCOUNT_OP)
     return payload
+
+
+def build_nat_priority_payload(
+    *,
+    move_id: str | None,
+    target_site: str | None,
+    target_id: str | None = None,
+) -> dict[str, Any]:
+    """组装 SNAT44 / DNAT44 优先级移动 body。
+
+    设备实测（2026-10-26）：
+    - targetsite 枚举：first / last / before / after；
+    - moveid 必须是**字符串**（整数 → 400 eRequestParam "Invalid type"）；
+    - first/last 只需 moveid；before/after 还必须给 targetid；
+    - SNAT 响应 {"msg":"success"}，DNAT 响应 201 {"data":"success"}；
+      随后 GET 对应列表的顺序立即变化。
+    """
+    move_id = _coerce_string_id("moveid", move_id)
+    site = str(target_site or "")
+    if site not in TARGET_SITES:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "NAT priority target_site is unsupported.",
+            {"field": "target_site", "actual": target_site, "allowed": list(TARGET_SITES)},
+        )
+    val: dict[str, Any] = {"moveid": move_id, "targetsite": site}
+    if site in ("before", "after"):
+        val["id"] = 0
+        val["targetid"] = _coerce_string_id("targetid", target_id)
+    elif target_id not in (None, ""):
+        # first/last 下设备容忍多余 targetid（实测 200），但契约不依赖它；
+        # 不静默丢弃调用方显式传入的值，保持原样回显。
+        val["targetid"] = str(target_id)
+    return {"val": val}
 
 
 def build_nat_batch_delete_payload(*, family: str, entry_ids: list[str] | None) -> dict[str, Any]:
@@ -204,6 +291,25 @@ def validate_nat_payload(payload: dict[str, Any] | None, *, op_id: str) -> dict[
         return _validate_batch_payload(payload)
     if op_id == HITCOUNT_OP:
         return _validate_hitcount_payload(payload)
+    if op_id in PRIORITY_OPS:
+        val = (payload or {}).get("val")
+        if not isinstance(val, dict):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "NAT priority payload val object is required.",
+                {"field": "val", "op_id": op_id},
+            )
+        _coerce_string_id("moveid", val.get("moveid"))
+        site = val.get("targetsite")
+        if site not in TARGET_SITES:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "NAT priority targetsite is unsupported.",
+                {"field": "val.targetsite", "actual": site, "allowed": list(TARGET_SITES)},
+            )
+        if site in ("before", "after"):
+            _coerce_string_id("targetid", val.get("targetid"))
+        return payload
     if op_id in DELETE_OPS:
         _coerce_string_id("id", (payload or {}).get("id"))
         return payload
@@ -247,6 +353,10 @@ def build_nat_dry_run(
     page: int | None = None,
     size: int | None = None,
     nat_type: str = DEFAULT_NAT_TYPE,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
+    rule_id: str | None = None,
+    expect_order: list[str] | None = None,
 ) -> dict[str, Any]:
     method, _path = _method_path(op_id)
     query = _query_params(
@@ -268,6 +378,10 @@ def build_nat_dry_run(
             "query": dict(query) if query else None,
             "payload": None if op_id in NO_BODY_OPS else payload,
         },
+        "expect_substring": expect_substring,
+        "expect_absent_substring": expect_absent_substring,
+        "rule_id": rule_id,
+        "expect_order": expect_order,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -286,6 +400,10 @@ def execute_nat(
     page: int | None = None,
     size: int | None = None,
     nat_type: str = DEFAULT_NAT_TYPE,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
+    rule_id: str | None = None,
+    expect_order: list[str] | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     query = _query_params(
@@ -347,9 +465,60 @@ def execute_nat(
         },
         "response": response_payload,
     }
+    if op_id in GET_OPS and rule_id and isinstance(response_payload, dict):
+        # 客户端按 rule_id 收敛（设备 GET 无 id 过滤参数），使 hitcount 等
+        # 单条断言不受同页其他规则干扰。
+        vals = response_payload.get("vals")
+        if isinstance(vals, list):
+            filtered = [
+                item for item in vals
+                if isinstance(item, dict) and str(item.get("id")) == str(rule_id)
+            ]
+            response_payload = dict(response_payload)
+            response_payload["vals"] = filtered
+            response_payload["count"] = len(filtered)
     # 兑现 atom returns.data 里声明的 nat_rule_id / count（对照
     # runner/policy_route.py::_extract_policy_route_summary 的同一做法）。
     result.update(_extract_nat_summary(op_id, payload, response_payload))
+    if op_id in IDPRIV_GET_OPS:
+        vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
+        order = [str(item) for item in vals] if isinstance(vals, list) else []
+        result["order"] = order
+        if expect_order:
+            expected = [str(item) for item in expect_order]
+            if order != expected:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "NAT priority sequence does not match the expected order.",
+                    {"op_id": op_id, "expected": expected, "actual": order},
+                )
+            result["expect_order"] = expected
+            result["matched"] = True
+    if op_id in GET_OPS and (expect_substring or expect_absent_substring):
+        haystack = json.dumps(response_payload, ensure_ascii=False)
+        if expect_substring and expect_substring not in haystack:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "NAT verify response does not contain the expected substring.",
+                {
+                    "op_id": op_id,
+                    "expect_substring": expect_substring,
+                    "response_excerpt": haystack[:2000],
+                },
+            )
+        if expect_absent_substring and expect_absent_substring in haystack:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "NAT verify response contains the substring that was expected to be absent.",
+                {
+                    "op_id": op_id,
+                    "expect_absent_substring": expect_absent_substring,
+                    "response_excerpt": haystack[:2000],
+                },
+            )
+        result["expect_substring"] = expect_substring
+        result["expect_absent_substring"] = expect_absent_substring
+        result["matched"] = True
     return result
 
 
@@ -382,6 +551,13 @@ def _extract_nat_summary(
         entry_id = (payload or {}).get("id")
         if entry_id not in (None, ""):
             summary["nat_rule_id"] = entry_id
+    elif op_id in IDPRIV_GET_OPS:
+        vals = response.get("vals")
+        if isinstance(vals, list):
+            # snatidpriv/dnatidpriv 的 vals 是**有序 id 字符串数组**，顺序即策略优先级。
+            summary["order"] = [str(item) for item in vals]
+        if "count" in response:
+            summary["count"] = response.get("count")
     elif op_id in GET_OPS:
         if "count" in response:
             summary["count"] = response.get("count")
@@ -476,11 +652,12 @@ def _validate_hitcount_payload(payload: dict[str, Any] | None) -> dict[str, Any]
             {"field": "val"},
         )
     family = val.get("type")
-    if family not in HITCOUNT_FAMILIES:
+    allowed_types = set(HITCOUNT_FAMILIES) | set(HITCOUNT_DEVICE_TYPES.values())
+    if family not in allowed_types:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
             "NAT hit counter val.type is unsupported.",
-            {"field": "val.type", "actual": family, "allowed": list(HITCOUNT_FAMILIES)},
+            {"field": "val.type", "actual": family, "allowed": sorted(allowed_types)},
         )
     if not isinstance(val.get("is_ipv6"), bool):
         raise RunnerError(
