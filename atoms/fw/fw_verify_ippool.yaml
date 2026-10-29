@@ -1,0 +1,86 @@
+schema_version: "1.1"
+op_id: fw_verify_ippool
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_ippool
+description: Query NAT IPv4 address pools through /api/v1/ippool?type=NAT with pagination.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be ippool for this operation.
+  page:
+    type: int
+    required: false
+    description: Positive page number for the NAT address-pool query.
+  size:
+    type: int
+    required: false
+    description: Positive page size for the NAT address-pool query.
+  name:
+    type: string
+    required: false
+    description: Optional pool name; the runner keeps only the matching entry so single-pool assertions (e.g. refcnt) are unambiguous.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the JSON-serialized query response; mismatch raises STATE_MISMATCH.
+  params:
+    type: json
+    required: true
+    description: NAT address-pool query envelope; GET sends no JSON body and returns count and vals.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: ippool
+  page: 1
+  size: 40
+  name: ""
+  expect_substring: ""
+  params: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<ippool-state-ref>"
+    full_config_ref: "<ippool-full-config-ref>"
+    vals_ref: "<ippool-vals-ref>"
+    count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: ippool_query_returns_nat_pools
+      input_ref: "<ippool-query-result-ref>"
+      expected_result: the device returns count and vals with name, desc, type=5, ranges, blackHoleRouter and refcnt fields.
+  summary_ref: "<ippool-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Query result and diagnostic references are available to the caller.
+  - Any failed check is reported for manual handling.
+tags:
+  - firewall
+  - capacity
+  - ippool
+  - nat
+  - verification
+aliases:
+  - nat-address-pool
+  - ippool
+since_version: "1.9.0"

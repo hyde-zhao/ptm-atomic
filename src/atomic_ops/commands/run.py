@@ -123,6 +123,13 @@ IPPOOL_GROUP_OPS = (
     "fw_delete_batch_ippool_group",
     "fw_verify_ippool_group",
 )
+IPPOOL_OPS = (
+    "fw_config_ippool",
+    "fw_update_ippool",
+    "fw_delete_ippool",
+    "fw_delete_batch_ippool",
+    "fw_verify_ippool",
+)
 IP6POOL_GROUP_OPS = (
     "fw_config_ip6pool_group",
     "fw_update_ip6pool_group",
@@ -250,6 +257,7 @@ SUPPORTED_OPS = (
     *CUSTOMAPPOBJTAG_OPS,
     *SERVICEPOOL_OPS,
     *IPPOOL_GROUP_OPS,
+    *IPPOOL_OPS,
     *IP6POOL_GROUP_OPS,
     *TIMEOBJECT_OPS,
     *NEIGHBOR_OPS,
@@ -428,6 +436,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_customappobjtag as run_customappobjtag
     from atomic_ops.commands import run_servicepool as run_servicepool
     from atomic_ops.commands import run_ippool_group as run_ippool_group
+    from atomic_ops.commands import run_ippool as run_ippool
     from atomic_ops.commands import run_ip6pool_group as run_ip6pool_group
     from atomic_ops.commands import run_timeobject as run_timeobject
     from atomic_ops.commands import run_policy_route as run_policy_route
@@ -506,6 +515,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             help="IPv4 address group operations.",
             description="IPv4 address group configuration, update, delete, batch-delete, and verify operations.",
             children=run_ippool_group.build_subtree(),
+        ),
+        CommandGroup(
+            name="ippool",
+            help="NAT IPv4 address pool operations.",
+            description="NAT IPv4 address pool (type=5) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_ippool.build_subtree(),
         ),
         CommandGroup(
             name="ip6pool-group",

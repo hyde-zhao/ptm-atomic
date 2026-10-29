@@ -34,6 +34,14 @@ operations:
   - fw_verify_nat_snat
   - fw_verify_nat_dnat
   - fw_verify_nat_static
+  - fw_verify_nat_snat_etcd
+  - fw_verify_nat_snat_vpp
+  - fw_verify_nat_snat_idpriv
+  - fw_verify_nat_dnat_idpriv
+  - fw_verify_nat_serverload_idpriv
+  - fw_verify_nat_static_idpriv
+  - fw_verify_nat_dnat_etcd
+  - fw_verify_nat_static_etcd
   - fw_verify_ipsec_policy
   - fw_verify_ipsec_port
   - fw_verify_ipsec_ikesa
@@ -49,6 +57,9 @@ operations:
   - fw_verify_servicepool_preset
   - fw_verify_servicepool_group
   - fw_verify_ippool_group
+  - fw_verify_ippool
+  - fw_verify_ippool_etcd
+  - fw_verify_ippool_vpp
   - fw_verify_ip6pool_group
   - fw_verify_timeobject
   - fw_verify_macpool

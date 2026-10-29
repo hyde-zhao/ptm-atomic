@@ -28,12 +28,22 @@ parameters:
     type: int
     required: false
     description: Unix-second end timestamp; required when timetype is custom.
+  expect_substring:
+    type: string
+    required: false
+    description: Fail with STATE_MISMATCH unless at least one entry message contains this substring.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Fail with STATE_MISMATCH if any entry message contains this substring.
 inputs:
   session_ref: "<session-ref>"
   config_domain: operation_log
   page: 1
   size: 10
   timetype: 1h
+  expect_substring: ""
+  expect_absent_substring: ""
 side_effect: observation
 returns:
   status: success

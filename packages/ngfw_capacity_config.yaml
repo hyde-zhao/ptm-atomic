@@ -93,6 +93,10 @@ operations:
   - fw_update_nat_static
   - fw_delete_nat_static
   - fw_update_nat_hitcount
+  - fw_update_nat_snat_priority
+  - fw_update_nat_dnat_priority
+  - fw_update_nat_serverload_priority
+  - fw_update_nat_static_priority
   - fw_config_ipsec_policy
   - fw_delete_ipsec_policy
   - fw_update_ipsec_port
@@ -116,6 +120,10 @@ operations:
   - fw_update_ippool_group
   - fw_delete_ippool_group
   - fw_delete_batch_ippool_group
+  - fw_config_ippool
+  - fw_update_ippool
+  - fw_delete_ippool
+  - fw_delete_batch_ippool
   - fw_config_ip6pool_group
   - fw_update_ip6pool_group
   - fw_delete_ip6pool_group

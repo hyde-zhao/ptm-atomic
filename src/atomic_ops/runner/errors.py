@@ -172,6 +172,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # CLEANUP_FAILED 假阳性（策略配置 run-20260921-174814 实测 4 条）。
     "fw_delete_nat_snat": frozenset({"RESOURCE_NOT_FOUND"}),
     "fw_delete_nat_dnat": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 服务器负载删除（2026-10-23 探针，见 NAT44 工作区 api-contract-serverload.md）：
+    # 删除不存在 id 答 400 eRequestParam「Couldn't found <id> from DB」，与 snat/dnat
+    # 同码同文案（通用码 + 全局 marker），故与两者同登记。
+    "fw_delete_nat_serverload": frozenset({"RESOURCE_NOT_FOUND"}),
+    # NAT 地址池（2026-10-22 探针，见 api-contract-ippool.md）：删除不存在 id 与
+    # 删除空 id 均答 400 eObjGetNoExist，属明确集合（非通用参数码），无需文案佐证。
+    "fw_delete_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
     # 修改类（2026-09-21 实测）：回滚 restore_snapshot 恢复配置时对象已不存在
     # （400 ePolicyRouteIdNotExist「修改ipv4策略路由N失败，策略路由不存在」）——
     # 对象既已不在，无物可恢复即无需恢复，不构成残留。执行期负例不受影响：

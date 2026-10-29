@@ -20,7 +20,12 @@ from atomic_ops.runner.session import resolve_session_file
 
 
 # 转换族与动作的笛卡尔积；族不同即端点不同，因此每族是独立的原子操作。
-_NAT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static")
+# serverload：/api/v1/natdnat 的 st_mappings 服务器负载模型（与 dnat 的
+# iterate/natdnat 模型是不同对象）。
+_NAT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static", "serverload")
+# nathitcount 承载 snat/dnat/static 三类计数器；服务器负载（st_mappings 模型）
+# 实测同样经 type=dnat 清空（2026-10-26 真机探测）。
+_HITCOUNT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static", "serverload")
 
 
 def build_subtree() -> tuple[CommandGroup, ...]:
@@ -79,6 +84,82 @@ def build_subtree() -> tuple[CommandGroup, ...]:
             description="Batch-delete NAT rules of one family inside a single device.",
             handler=_make_handler("fw_delete_batch_nat"),
             add_args=_add_nat_batch_args,
+        )
+    )
+    # 2026-10-26：SNAT44 优先级序列（POST /api/v1/snatidpriv）
+    children.append(
+        CommandSpec(
+            name="update-snat-priority",
+            help="Move a SNAT44 rule in the priority sequence.",
+            description="Move a SNAT rule to first/last, or before/after another rule id.",
+            handler=_make_handler("fw_update_nat_snat_priority"),
+            add_args=_add_nat_priority_args,
+        )
+    )
+    children.append(
+        CommandSpec(
+            name="verify-snat-idpriv",
+            help="Query the SNAT44 priority id sequence.",
+            description="Query /api/v1/snatidpriv; vals is the ordered rule-id list used by GET /natsnat.",
+            handler=_make_handler("fw_verify_nat_snat_idpriv"),
+            add_args=_add_nat_idpriv_verify_args,
+        )
+    )
+    # 2026-10-26 DNAT P2：DNAT44 迭代模型优先级序列（POST/GET /api/v1/iterate/dnatidpriv）
+    children.append(
+        CommandSpec(
+            name="update-dnat-priority",
+            help="Move a DNAT44 rule in the priority sequence.",
+            description="Move a DNAT rule to first/last, or before/after another rule id.",
+            handler=_make_handler("fw_update_nat_dnat_priority"),
+            add_args=_add_nat_priority_args,
+        )
+    )
+    children.append(
+        CommandSpec(
+            name="verify-dnat-idpriv",
+            help="Query the DNAT44 priority id sequence.",
+            description="Query /api/v1/iterate/dnatidpriv; vals is the ordered rule-id list used by GET /iterate/natdnat.",
+            handler=_make_handler("fw_verify_nat_dnat_idpriv"),
+            add_args=_add_nat_idpriv_verify_args,
+        )
+    )
+    # 2026-10-28 P4：服务器负载优先级序列（legacy /api/v1/dnatidpriv）
+    children.append(
+        CommandSpec(
+            name="update-serverload-priority",
+            help="Move a server-load rule in the priority sequence.",
+            description="Move a server-load rule to first/last, or before/after another rule id.",
+            handler=_make_handler("fw_update_nat_serverload_priority"),
+            add_args=_add_nat_priority_args,
+        )
+    )
+    children.append(
+        CommandSpec(
+            name="verify-serverload-idpriv",
+            help="Query the server-load priority id sequence.",
+            description="Query /api/v1/dnatidpriv; vals is the ordered rule-id list used by GET /natdnat.",
+            handler=_make_handler("fw_verify_nat_serverload_idpriv"),
+            add_args=_add_nat_idpriv_verify_args,
+        )
+    )
+    # 2026-10-28 P4：静态NAT 优先级序列（/api/v1/staticidpriv）
+    children.append(
+        CommandSpec(
+            name="update-static-priority",
+            help="Move a static NAT rule in the priority sequence.",
+            description="Move a static NAT rule to first/last, or before/after another rule id.",
+            handler=_make_handler("fw_update_nat_static_priority"),
+            add_args=_add_nat_priority_args,
+        )
+    )
+    children.append(
+        CommandSpec(
+            name="verify-static-idpriv",
+            help="Query the static NAT priority id sequence.",
+            description="Query /api/v1/staticidpriv; vals is the ordered rule-id list used by GET /natstatic.",
+            handler=_make_handler("fw_verify_nat_static_idpriv"),
+            add_args=_add_nat_idpriv_verify_args,
         )
     )
     return (
@@ -140,11 +221,23 @@ def _add_nat_delete_args(parser: argparse.ArgumentParser) -> None:
 def _add_nat_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--page", type=int, default=1, help="Page number (default 1).")
     parser.add_argument("--size", type=int, default=10, help="Page size (default 10).")
+    parser.add_argument(
+        "--id",
+        help="Optional rule id; the runner keeps only the matching vals entry so single-rule assertions (e.g. hitcount) are unambiguous.",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the JSON-serialized query response; mismatch raises STATE_MISMATCH.",
+    )
+    parser.add_argument(
+        "--expect-absent-substring",
+        help="Optional substring that must NOT appear in the JSON-serialized query response; presence raises STATE_MISMATCH.",
+    )
     _add_nat_type_arg(parser)
 
 
 def _add_nat_hitcount_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--nat-family", choices=_NAT_FAMILIES, required=True, help="NAT family whose counters are cleared.")
+    parser.add_argument("--nat-family", choices=_HITCOUNT_FAMILIES, required=True, help="NAT family whose counters are cleared.")
     _add_nat_type_arg(parser)
     parser.add_argument("--rule-id", action="append", default=[], help="Rule id to narrow the clear. May be repeated.")
     parser.add_argument("--payload-file", help="Path to a complete JSON request payload.")
@@ -158,6 +251,32 @@ def _add_nat_batch_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--payload-json", help="Complete JSON request payload.")
 
 
+def _add_nat_priority_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--move-id", required=True, help="SNAT rule id to move (string).")
+    parser.add_argument(
+        "--target-site",
+        required=True,
+        choices=("first", "last", "before", "after"),
+        help="Destination position: first/last need only --move-id; before/after also require --target-id.",
+    )
+    parser.add_argument("--target-id", help="Reference SNAT rule id for before/after.")
+    _add_nat_type_arg(parser)
+    parser.add_argument("--payload-file", help="Path to a complete JSON request payload.")
+    parser.add_argument("--payload-json", help="Complete JSON request payload.")
+
+
+def _add_nat_idpriv_verify_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--page", type=int, default=1, help="Page number (default 1).")
+    parser.add_argument("--size", type=int, default=300, help="Page size (default 300).")
+    parser.add_argument(
+        "--expect-order",
+        action="append",
+        default=[],
+        help="Expected full ordered rule-id list (repeat once per id); mismatch raises STATE_MISMATCH.",
+    )
+    _add_nat_type_arg(parser)
+
+
 def _run_nat(args: argparse.Namespace, op_id: str) -> int:
     from atomic_ops.runner._payload import load_json_payload
     from atomic_ops.runner.nat import (
@@ -166,11 +285,15 @@ def _run_nat(args: argparse.Namespace, op_id: str) -> int:
         DELETE_OPS,
         GET_OPS,
         HITCOUNT_OP,
+        IDPRIV_GET_OP,
+        IDPRIV_GET_OPS,
+        PRIORITY_OPS,
         UPDATE_OPS,
         build_nat_batch_delete_payload,
         build_nat_delete_payload,
         build_nat_dry_run,
         build_nat_hitcount_payload,
+        build_nat_priority_payload,
         build_nat_rule_payload,
         execute_nat,
         validate_nat_payload,
@@ -233,6 +356,13 @@ def _run_nat(args: argparse.Namespace, op_id: str) -> int:
                 entry_ids=_arg_list(args, "id"),
             )
             payload = validate_nat_payload(payload, op_id=op_id)
+        elif op_id in PRIORITY_OPS:
+            payload = raw_payload or build_nat_priority_payload(
+                move_id=_single_arg(args, "move_id"),
+                target_site=_single_arg(args, "target_site"),
+                target_id=_single_arg(args, "target_id") if getattr(args, "target_id", None) else None,
+            )
+            payload = validate_nat_payload(payload, op_id=op_id)
         elif op_id in GET_OPS:
             payload = None
 
@@ -247,6 +377,10 @@ def _run_nat(args: argparse.Namespace, op_id: str) -> int:
             "page": int(getattr(args, "page")) if op_id in GET_OPS else None,
             "size": int(getattr(args, "size")) if op_id in GET_OPS else None,
             "nat_type": nat_type,
+            "expect_substring": getattr(args, "expect_substring", None) if op_id in GET_OPS else None,
+            "expect_absent_substring": getattr(args, "expect_absent_substring", None) if op_id in GET_OPS else None,
+            "rule_id": getattr(args, "id", None) if op_id in GET_OPS else None,
+            "expect_order": list(getattr(args, "expect_order") or []) if op_id in IDPRIV_GET_OPS else None,
         }
         if not ctx.get("execute"):
             result = build_nat_dry_run(**runner_kwargs)
