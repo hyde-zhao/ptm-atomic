@@ -560,6 +560,30 @@ operations:
         - trex-api uses a single POST /api/v1/ops/{op_id} endpoint; success is determined by the response envelope status and error_type, not the HTTP status code.
         - 'Idempotent stop: when no stateful stream is running for the user_id, trex-api answers error_type=RESOURCE_NOT_FOUND ("no running stateful stream"); the runner normalizes it to success with data.idempotent=true (target state already reached).'
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_verify_health:
+    atom_ref: atoms/tg/tg_verify_health.yaml
+    intent: Query the trex-api health snapshot (ASTF instance RPC probes, port link, running streams, restore summary).
+    request:
+      method: GET
+      path: /api/v1/health/detail
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-verify-health-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Read-only GET endpoint (not an OperationEnvelope): HTTP 2xx = request succeeded; the semantic judgement (status must be ok unless require_ok=false) is done locally by the runner.'
+        - The probe calls ASTFClient.get_port_info (no acquire, no stop) and never modifies engine runtime state.
+        - A degraded/down status means the ASTF engine is partially or fully unreachable (t-rex process down, RPC hung); check the trex-astf-<inst> systemd unit on the TG machine.
+        - ptm-atomic run can execute this request only when --execute is explicit.
   tg_delete_stateful_template:
     atom_ref: atoms/tg/tg_delete_stateful_template.yaml
     intent: Build an ASTF profile unload request.

@@ -113,6 +113,18 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_verify_ownership_args,
                         ),
                         CommandSpec(
+                            name="verify-health",
+                            help="Query trex-api health snapshot and verify engine reachability.",
+                            description=(
+                                "Composite-status health check: ASTF instance RPC probes, port "
+                                "link/status, running stateful streams and the runtime-state "
+                                "restore summary. Fails locally (STATE_INVALID style) unless "
+                                "status == 'ok'; use --allow-degraded to only read the snapshot."
+                            ),
+                            handler=_run_verify_health,
+                            add_args=_add_verify_health_args,
+                        ),
+                        CommandSpec(
                             name="config-stateful-interface",
                             help="Configure ASTF interfaces and learn gateway MACs.",
                             description="Configure ASTF IPv4 or IPv6 interfaces (set_l3_mode) and learn gateway MAC addresses via ARP.",
@@ -426,6 +438,18 @@ def _add_verify_ownership_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_verify_health_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help=(
+            "Only read the health snapshot; do not fail when status is "
+            "degraded/down (default: require status == 'ok')."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_query_port_status_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -642,6 +666,10 @@ def _run_query_port_status(args: argparse.Namespace) -> int:
 
 def _run_verify_ownership(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_verify_ownership")
+
+
+def _run_verify_health(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_health")
 
 
 def _run_config_stateful_interface(args: argparse.Namespace) -> int:
@@ -984,6 +1012,8 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         if port_max_loss is not None:
             params["port_max_loss"] = port_max_loss
         return params
+    if op_id == "tg_verify_health":
+        return {"require_ok": not getattr(args, "allow_degraded", False)}
     if op_id in {"tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         return {"user_id": getattr(args, "user_id", "default")}
     return {}

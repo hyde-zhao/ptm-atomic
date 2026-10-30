@@ -7,7 +7,7 @@ description: >-
   stateful application traffic (http/dns/ftp/mixed), custom L7 attack traffic,
   pcap replay, profile switching with drain wait, multi-user port ownership,
   and ownership query.
-version: "1.5.0"
+version: "1.6.0"
 operations:
   - tg_acquire_ports
   - tg_config_interface
@@ -24,6 +24,7 @@ operations:
   - tg_start_custom_l7_stream
   - tg_start_pcap_stream
   - tg_switch_stateful_profile
+  - tg_verify_health
   - tg_verify_stateful_metrics
   - tg_stop_stateful_stream
   - tg_delete_stateful_template

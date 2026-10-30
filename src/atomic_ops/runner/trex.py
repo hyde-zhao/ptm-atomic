@@ -83,6 +83,9 @@ TREX_OPS: dict[str, tuple[str, str]] = {
 }
 # ownership 走独立 GET 端点，非 /api/v1/ops/{op_id} 调度
 TREX_OPS["tg_verify_ownership"] = ("GET", "/api/v1/ownership")
+# 2026-10-30：主动健康快照（ASTF 实例 RPC 探测 + 端口 link + 运行中的流 +
+# 持久化恢复摘要）。同样走 GET 裸端点，语义判定在本地做（require_ok）。
+TREX_OPS["tg_verify_health"] = ("GET", "/api/v1/health/detail")
 # Stateful (ASTF) operations
 TREX_OPS.update({
     op_id: ("POST", f"/api/v1/ops/{op_id}")
@@ -299,6 +302,9 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         payload = {}
     elif op_id == "tg_delete_stateful_template":
         payload = {}
+    elif op_id == "tg_verify_health":
+        # GET 无请求体；require_ok 是 runner 本地判定开关，不下发给服务端。
+        payload = {"require_ok": params.get("require_ok", True)}
     elif op_id == "tg_verify_ownership":
         # GET 查询无请求体
         payload: dict[str, Any] = {}
@@ -702,6 +708,15 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                         {"field": "port_max_loss", "actual": value},
                     )
                 payload["port_max_loss"] = float(value)
+    elif op_id == "tg_verify_health":
+        require_ok = payload.get("require_ok", True)
+        if not isinstance(require_ok, bool):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "require_ok must be a boolean.",
+                {"field": "require_ok", "actual": require_ok},
+            )
+        payload["require_ok"] = require_ok
     elif op_id == "tg_verify_ownership":
         # GET 查询无请求体，无需校验
         pass
@@ -885,7 +900,8 @@ def execute_trex(
         )
     method, path = _method_path(op_id)
     if method == "GET":
-        # ownership 查询：GET 端点，无请求体，响应是裸 {count, ownerships} 对象非 OperationEnvelope
+        # GET 端点（ownership 查询 / 健康快照）：无请求体，响应是裸对象而非
+        # OperationEnvelope —— HTTP 2xx 即请求成功，语义判定在本地做。
         status_code, response_payload, _text = request_json(
             "GET",
             _request_url(base_url, op_id),
@@ -904,6 +920,7 @@ def execute_trex(
                     "response_keys": sorted(response_payload.keys()),
                 },
             )
+        _verify_health_snapshot(op_id, payload or {}, response_payload)
         return {
             "op_id": op_id,
             "status": "success",
@@ -1184,6 +1201,29 @@ def _execute_composite_stateful(
         },
         "response": data,
     }
+
+
+def _verify_health_snapshot(
+    op_id: str, payload: dict[str, Any], data: dict[str, Any]
+) -> None:
+    """``tg_verify_health`` 的语义判定：require_ok=true 时 status 必须为 ok。
+
+    trex-api 的 `/api/v1/health/detail` 返回 ``status``（ok / degraded / down）：
+    - down：全部 ASTF 实例 RPC 不可达（引擎进程可能已崩溃）；
+    - degraded：部分实例不可达（多实例部署下的单引擎故障）。
+    ``require_ok=false`` 时只读取快照不判定（用于「先看健康再决定」的诊断场景）。
+    """
+    if op_id != "tg_verify_health":
+        return
+    if not payload.get("require_ok", True):
+        return
+    status = str(data.get("status") or "")
+    if status != "ok":
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"TG health status is {status!r}, expected 'ok'.",
+            {"op_id": op_id, "health_status": status, "health": data},
+        )
 
 
 def _verify_capture_checks_echoed(op_id: str, payload: dict[str, Any], data: dict[str, Any]) -> None:
