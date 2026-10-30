@@ -156,6 +156,20 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_start_pcap_stream_args,
                         ),
                         CommandSpec(
+                            name="switch-stateful-profile",
+                            help="Switch the ASTF profile and (re)start traffic.",
+                            description=(
+                                "Composite operation: idempotent stop, drain wait "
+                                "(settle-ms), apply any deployed ASTF template with "
+                                "tunables, then start stateful traffic. Use it to switch "
+                                "between templates (e.g. udp-dnat <-> http-simple) or to "
+                                "restart the same profile without a Transmitting-state "
+                                "apply failure. Apply failure aborts before start."
+                            ),
+                            handler=_run_switch_stateful_profile,
+                            add_args=_add_switch_stateful_profile_args,
+                        ),
+                        CommandSpec(
                             name="verify-stateful-metrics",
                             help="Verify ASTF stateful metrics.",
                             description="Query real-time ASTF statistics and optionally verify loss ratio.",
@@ -517,6 +531,44 @@ def _add_start_pcap_stream_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_switch_stateful_profile_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--template",
+        required=False,
+        default=None,
+        help=(
+            "Any ASTF template registered on trex-api (e.g. udp-dnat, http-simple, "
+            "mixed-services). Required unless --payload-json/--payload-file is given."
+        ),
+    )
+    parser.add_argument(
+        "--tunables",
+        default=None,
+        help=(
+            "JSON object of template-specific tunables, passed unchanged to "
+            "tg_apply_stateful_template (e.g. '{\"client_ip\":\"83.0.0.2\"}')."
+        ),
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=1500,
+        help=(
+            "Drain wait in milliseconds between the idempotent stop and apply "
+            "(0-10000, default 1500)."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -599,6 +651,10 @@ def _run_start_custom_l7_stream(args: argparse.Namespace) -> int:
 
 def _run_start_pcap_stream(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_start_pcap_stream")
+
+
+def _run_switch_stateful_profile(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_switch_stateful_profile")
 
 
 def _run_verify_stateful_metrics(args: argparse.Namespace) -> int:
@@ -896,6 +952,18 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "client_ip": getattr(args, "client_ip", None),
             "server_ip": getattr(args, "server_ip", None),
         }
+    if op_id == "tg_switch_stateful_profile":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "template": getattr(args, "template", None),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+            "settle_ms": getattr(args, "settle_ms", 1500),
+        }
+        tunables_str = getattr(args, "tunables", None)
+        if tunables_str:
+            params["tunables"] = _parse_json_object("tunables", tunables_str)
+        return params
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}
         max_loss = getattr(args, "max_loss", None)

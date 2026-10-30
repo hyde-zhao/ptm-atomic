@@ -483,6 +483,34 @@ operations:
         - Apply failure aborts the composite op and no start request is sent; the error details carry composite_step=apply and start_skipped=true.
         - pcap accepts a basename only (no path separators or ".."); the TG resolves it under the avl directory.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_switch_stateful_profile:
+    atom_ref: atoms/tg/tg_switch_stateful_profile.yaml
+    intent: Build a composite ASTF request that idempotently stops the current profile, waits a drain interval, applies any template and then starts stateful traffic.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_apply_stateful_template
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        template: "{{ params.template }}"
+        tunables: "{{ params.tunables }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-switch-stateful-profile-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'This atom is a composite op. The request block documents the apply step; before it the runner sends an idempotent POST /api/v1/ops/tg_stop_stateful_stream (RESOURCE_NOT_FOUND = already stopped = success) and waits settle_ms locally, and after apply succeeds it sends POST /api/v1/ops/tg_start_stateful_stream with {"user_id": ..., "mult": ..., "duration": ...}.'
+        - Apply failure aborts the composite op and no start request is sent; the error details carry composite_step=apply and start_skipped=true.
+        - 'An apply rejected with "Invalid state: Transmitting" is retried once after another settle_ms drain wait (the ASTF engine may still be tearing the previous profile down).'
+        - The template is not whitelisted in the runner; any template registered on trex-api (e.g. udp-dnat, http-simple) is accepted and an unknown name fails at apply.
+        - ptm-atomic run can execute this request only when --execute is explicit.
   tg_verify_stateful_metrics:
     atom_ref: atoms/tg/tg_verify_stateful_metrics.yaml
     intent: Build an ASTF metrics verification request against an optional max loss ratio.
@@ -529,6 +557,7 @@ operations:
       runner_required: true
       notes:
         - trex-api uses a single POST /api/v1/ops/{op_id} endpoint; success is determined by the response envelope status and error_type, not the HTTP status code.
+        - 'Idempotent stop: when no stateful stream is running for the user_id, trex-api answers error_type=RESOURCE_NOT_FOUND ("no running stateful stream"); the runner normalizes it to success with data.idempotent=true (target state already reached).'
         - ptm-atomic run can execute this request only when --execute is explicit.
   tg_delete_stateful_template:
     atom_ref: atoms/tg/tg_delete_stateful_template.yaml

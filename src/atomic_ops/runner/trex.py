@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from ipaddress import AddressValueError, ip_address
 from pathlib import Path
 from typing import Any
@@ -43,14 +44,23 @@ TREX_STATEFUL_OPS = {
 
 # 组合 op：一次 CLI 调用内先 apply 模板、成功后再 start 流；两者本身仍是
 # trex-api 的独立 op，组合逻辑只存在于本 runner（不改 TG 服务）。
+# 2026-10-30 增 tg_switch_stateful_profile：任意模板的「切换」组合——stop ->
+# 等待引擎把旧 profile 卸干净（settle_ms）-> apply -> start。换模板时若旧流仍在
+# Transmitting，apply 会报 Invalid state（见 _execute_composite_stateful 注释）。
 COMPOSITE_STATEFUL_OPS = {
     "tg_start_custom_l7_stream",
     "tg_start_pcap_stream",
+    "tg_switch_stateful_profile",
 }
 # 自定义 L7 只开放攻击载体模板：http-attack（HTTP 注入/爆破/下载）
 # 与 ftp-auth（FTP 认证爆破）。
 CUSTOM_L7_TEMPLATES = ("http-attack", "ftp-auth")
 P2P_REPLAY_TEMPLATE = "p2p-replay"
+# 切换组合 op 的 drain 等待（毫秒）：stop 后等 ASTF 引擎把旧 profile 完全卸下。
+# 2026-10-30 实测 stop 后立刻 apply 仍偶发 Transmitting；1.5s 足够（引擎 stop 是
+# 阻塞调用，返回后多数场景已可立即 apply，留余量给异步清理）。
+DEFAULT_SWITCH_SETTLE_MS = 1500
+MAX_SETTLE_MS = 10000
 # pcap 只允许 basename（防止 ../ 路径穿越读取 TG 主机任意文件）。
 PCAP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -264,6 +274,16 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "duration": params.get("duration", 30),
             "client_ip": params.get("client_ip"),
             "server_ip": params.get("server_ip"),
+        }
+    elif op_id == "tg_switch_stateful_profile":
+        # 切换组合 op：template/tunables 走 apply，mult/duration 走 start，
+        # settle_ms 是 stop 之后、apply 之前的 drain 等待（runner 本地消费）。
+        payload = {
+            "template": params.get("template"),
+            "tunables": params.get("tunables") if params.get("tunables") is not None else {},
+            "mult": params.get("mult", 1),
+            "duration": params.get("duration", 30),
+            "settle_ms": params.get("settle_ms", DEFAULT_SWITCH_SETTLE_MS),
         }
     elif op_id == "tg_verify_stateful_metrics":
         payload = {}
@@ -549,6 +569,39 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 {"field": "cps", "actual": cps},
             )
         _validate_composite_stream_params(payload)
+    elif op_id == "tg_switch_stateful_profile":
+        # 泛化切换：任意已部署模板（不设白名单，模板清单由 trex-api 注册表决定，
+        # 清单漂移由 apply 步骤的 RESOURCE_NOT_FOUND 暴露，不在 runner 侧复制）。
+        template = payload.get("template")
+        if not isinstance(template, str) or not TEMPLATE_RE.fullmatch(template):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "template is required and must match ^[a-z0-9_-]+$.",
+                {"field": "template", "actual": template},
+            )
+        tunables = payload.get("tunables")
+        if tunables is None:
+            tunables = {}
+        if not isinstance(tunables, dict):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "tunables must be a JSON object.",
+                {"field": "tunables", "type": type(tunables).__name__},
+            )
+        payload["tunables"] = tunables
+        settle_ms = payload.get("settle_ms", DEFAULT_SWITCH_SETTLE_MS)
+        if (
+            isinstance(settle_ms, bool)
+            or not isinstance(settle_ms, int)
+            or not 0 <= settle_ms <= MAX_SETTLE_MS
+        ):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                f"settle_ms must be an integer between 0 and {MAX_SETTLE_MS}.",
+                {"field": "settle_ms", "actual": settle_ms},
+            )
+        payload["settle_ms"] = settle_ms
+        _validate_composite_stream_params(payload)
     elif op_id in {"tg_start_capture", "tg_stop_capture"}:
         ports = payload.get("ports")
         if not isinstance(ports, list) or not ports:
@@ -657,7 +710,8 @@ def build_composite_stateful_payloads(
     """把组合 op 的逻辑载荷拆成 apply 与 start 两个 trex-api 请求载荷。
 
     ``tg_start_custom_l7_stream`` -> apply ``http-attack``/``ftp-auth``；
-    ``tg_start_pcap_stream`` -> apply ``p2p-replay``（pcap/cps 作为 tunables）。
+    ``tg_start_pcap_stream`` -> apply ``p2p-replay``（pcap/cps 作为 tunables）；
+    ``tg_switch_stateful_profile`` -> apply 任意模板（template/tunables 原样透传）。
     user_id 非 default 时同时下发给两个底层请求（多用户占用模式）。
     """
     if op_id not in COMPOSITE_STATEFUL_OPS:
@@ -669,6 +723,11 @@ def build_composite_stateful_payloads(
     if op_id == "tg_start_custom_l7_stream":
         apply_payload: dict[str, Any] = {
             "template": payload.get("template") or "http-attack",
+            "tunables": payload.get("tunables") or {},
+        }
+    elif op_id == "tg_switch_stateful_profile":
+        apply_payload = {
+            "template": payload.get("template"),
             "tunables": payload.get("tunables") or {},
         }
     else:
@@ -733,9 +792,31 @@ def _build_composite_dry_run(
     verify_tls: bool,
     timeout: float,
 ) -> dict[str, Any]:
-    """组合 op 的 dry-run：完整展示 apply -> start 两个请求，不发起 HTTP。"""
+    """组合 op 的 dry-run：完整展示请求链，不发起 HTTP。
+
+    常规组合 op 展示 apply -> start 两个请求；``tg_switch_stateful_profile``
+    在前面多两步：幂等 stop（目标不存在也视为成功）与本地 drain 等待
+    （settle_ms，不发 HTTP，故以 ``wait`` 子对象表达）。
+    """
     apply_payload, start_payload = build_composite_stateful_payloads(op_id, payload)
     steps: list[dict[str, Any]] = []
+    if op_id == "tg_switch_stateful_profile":
+        stop_op = "tg_stop_stateful_stream"
+        method, _path = _method_path(stop_op)
+        steps.append(
+            {
+                "op_id": stop_op,
+                "request": {
+                    "method": method,
+                    "url": _request_url(base_url, stop_op),
+                    "auth": {"name": "(none)", "value": "<trex-no-auth>"},
+                    "content_type": "application/json",
+                    "payload": _stop_stateful_payload(payload),
+                },
+                "idempotent": True,
+            }
+        )
+        steps.append({"wait": {"settle_ms": payload.get("settle_ms", DEFAULT_SWITCH_SETTLE_MS)}})
     for step_op, step_payload in (
         ("tg_apply_stateful_template", apply_payload),
         ("tg_start_stateful_stream", start_payload),
@@ -873,15 +954,13 @@ def _post_trex_operation(
     # 2026-10-23：停流目标不存在 = 目标状态已达成（atom 声明 idempotent：
     # tg_stop_traffic_stream/RESOURCE_NOT_FOUND）→ 归一为 success，避免清理/前置
     # 停流步被判 FAIL（用例侧 tg_stop_traffic_stream 幂等失败）。
-    if op_id == "tg_stop_traffic_stream" and error_type == "RESOURCE_NOT_FOUND":
+    # 2026-10-30：改为按幂等登记表判定，tg_stop_stateful_stream 同口径接入 ——
+    # trex-api 在无运行流时答 RESOURCE_NOT_FOUND「no running stateful stream」，
+    # 语义同为「目标状态已达成」（原子停流步与组合 op 的前置 stop 都会碰到）。
+    if error_type in IDEMPOTENT_ERROR_TYPES.get(op_id, frozenset()):
         data = dict(response_payload.get("data") or {})
-        data.update(
-            {
-                "idempotent": True,
-                "idempotent_source": "atoms/tg/tg_stop_traffic_stream.yaml#idempotent",
-                "idempotent_note": "停流目标不存在，按目标状态已达成归一为成功",
-            }
-        )
+        data.update(idempotent_error_details(op_id, error_type))
+        data["idempotent_note"] = "停流目标不存在，按目标状态已达成归一为成功"
         return method, path, status_code, data
     raise RunnerError(
         error_code,
@@ -889,6 +968,24 @@ def _post_trex_operation(
         details,
         retryable=retryable,
     )
+
+
+def _stop_stateful_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """前置 stop 的请求体：仅非 default 的 user_id 需要下发（其余走 trex-api 默认）。"""
+    user_id = payload.get("user_id")
+    if user_id and user_id != "default":
+        return {"user_id": user_id}
+    return {}
+
+
+def _is_profile_state_error(exc: RunnerError) -> bool:
+    """trex-api 的 profile 状态类拒绝（旧 profile 尚未卸干净时可重试）。
+
+    2026-10-22 真机原文：``Could not load profile, error: Invalid state:
+    Transmitting``；stop 返回后引擎仍可能处于 Transmitting 的收尾窗口。
+    """
+    blob = f"{exc.message} {json.dumps(exc.details, ensure_ascii=False, default=str)}"
+    return "Invalid state" in blob or "Transmitting" in blob
 
 
 def _execute_composite_stateful(
@@ -899,37 +996,78 @@ def _execute_composite_stateful(
     verify_tls: bool,
     timeout: float,
 ) -> dict[str, Any]:
-    """组合 op：先 apply 模板，成功后再 start；apply 失败时不发 start。"""
+    """组合 op：幂等 stop ->（切换类 drain 等待）-> apply 模板 -> start 流。
+
+    apply 失败时不发 start；``tg_switch_stateful_profile`` 在 stop 之后按
+    ``settle_ms`` 等待 ASTF 引擎卸下旧 profile 再 apply，且 apply 命中
+    profile 状态错误（Transmitting / Invalid state）时再等一轮重试一次。
+    其余组合 op 同样只在该状态错误上重试一次（其它错误不重试，逐键语义不变）。
+    """
     apply_op = "tg_apply_stateful_template"
     start_op = "tg_start_stateful_stream"
     apply_payload, start_payload = build_composite_stateful_payloads(op_id, payload)
+    settle_ms = (
+        int(payload.get("settle_ms") or 0)
+        if op_id == "tg_switch_stateful_profile"
+        else 0
+    )
 
     # 2026-10-22：trex-api 的 apply（load profile）与 start 都只接受 Idle/Loaded
     # profile 状态；上一条用例/上一步的流（duration 未到）仍在 Transmitting 时
     # apply 会以「Could not load profile, error: Invalid state: Transmitting」失败。
     # 因此幂等 stop 必须前置到 apply 之前（无流可停时 trex-api 返回 stopped=true，
     # stop 自身失败不阻断后续流程）。
+    stop_result: dict[str, Any]
     try:
-        _post_trex_operation(
+        _m, _p, stop_status, stop_data = _post_trex_operation(
             op_id="tg_stop_stateful_stream",
             base_url=base_url,
-            payload={"user_id": payload["user_id"]} if payload.get("user_id") else {},
+            payload=_stop_stateful_payload(payload),
             verify_tls=verify_tls,
             timeout=timeout,
         )
-    except RunnerError:
-        pass
-
-    try:
-        _method, apply_path, apply_status, apply_data = _post_trex_operation(
-            op_id=apply_op,
-            base_url=base_url,
-            payload=apply_payload,
-            verify_tls=verify_tls,
-            timeout=timeout,
-        )
+        stop_result = {
+            "op_id": "tg_stop_stateful_stream",
+            "status": "success",
+            "status_code": stop_status,
+            "response": stop_data,
+        }
     except RunnerError as exc:
-        details = dict(exc.details)
+        # stop 失败不阻断后续（apply/start 是否可行由它们自己判定），但保留证据
+        stop_result = {
+            "op_id": "tg_stop_stateful_stream",
+            "status": "error",
+            "error_code": exc.error_code,
+            "error": exc.message,
+            "details": exc.details,
+        }
+    if settle_ms:
+        time.sleep(settle_ms / 1000)
+
+    apply_error: RunnerError | None = None
+    apply_path = ""
+    apply_status = 0
+    apply_data: dict[str, Any] = {}
+    # 最多两次：首次 + 一次状态错误重试（重试前等一轮 drain）
+    for attempt in (1, 2):
+        try:
+            _method, apply_path, apply_status, apply_data = _post_trex_operation(
+                op_id=apply_op,
+                base_url=base_url,
+                payload=apply_payload,
+                verify_tls=verify_tls,
+                timeout=timeout,
+            )
+            apply_error = None
+            break
+        except RunnerError as exc:
+            apply_error = exc
+            if attempt == 1 and _is_profile_state_error(exc):
+                time.sleep((settle_ms or DEFAULT_SWITCH_SETTLE_MS) / 1000)
+                continue
+            break
+    if apply_error is not None:
+        details = dict(apply_error.details)
         details.update(
             {
                 "composite_op_id": op_id,
@@ -938,12 +1076,12 @@ def _execute_composite_stateful(
             }
         )
         raise RunnerError(
-            exc.error_code,
-            exc.message,
+            apply_error.error_code,
+            apply_error.message,
             details,
-            retryable=exc.retryable,
-            suggestion=exc.suggestion,
-        ) from exc
+            retryable=apply_error.retryable,
+            suggestion=apply_error.suggestion,
+        ) from apply_error
 
     apply_result = {
         "op_id": apply_op,
@@ -989,12 +1127,30 @@ def _execute_composite_stateful(
         "tunables": apply_payload["tunables"],
         "mult": payload.get("mult", 1),
         "duration": payload.get("duration", 30),
+        "stop": stop_result,
         "apply": apply_result,
         "start": start_result,
     }
     if op_id == "tg_start_pcap_stream":
         data["pcap"] = payload.get("pcap")
         data["cps"] = payload.get("cps", 10)
+    if op_id == "tg_switch_stateful_profile":
+        data["settle_ms"] = settle_ms
+    steps = [
+        {
+            "op_id": "tg_stop_stateful_stream",
+            "path": _method_path("tg_stop_stateful_stream")[1],
+            "payload": _stop_stateful_payload(payload),
+        },
+    ]
+    if op_id == "tg_switch_stateful_profile":
+        steps.append({"wait": {"settle_ms": settle_ms}})
+    steps.extend(
+        [
+            {"op_id": apply_op, "path": apply_path, "payload": apply_payload},
+            {"op_id": start_op, "path": start_path, "payload": start_payload},
+        ]
+    )
     return {
         "op_id": op_id,
         "status": "success",
@@ -1002,10 +1158,7 @@ def _execute_composite_stateful(
         "request": {
             "method": "POST",
             "auth": {"name": "(none)"},
-            "steps": [
-                {"op_id": apply_op, "path": apply_path, "payload": apply_payload},
-                {"op_id": start_op, "path": start_path, "payload": start_payload},
-            ],
+            "steps": steps,
         },
         "response": data,
     }
