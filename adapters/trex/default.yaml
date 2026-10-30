@@ -513,7 +513,7 @@ operations:
         - ptm-atomic run can execute this request only when --execute is explicit.
   tg_verify_stateful_metrics:
     atom_ref: atoms/tg/tg_verify_stateful_metrics.yaml
-    intent: Build an ASTF metrics verification request against an optional max loss ratio.
+    intent: Build an ASTF metrics verification request against optional L7 and port-level max loss ratios.
     request:
       method: POST
       path: /api/v1/ops/tg_verify_stateful_metrics
@@ -525,6 +525,7 @@ operations:
       payload_template:
         user_id: "{{ params.user_id }}"
         max_loss: "{{ params.max_loss }}"
+        port_max_loss: "{{ params.port_max_loss }}"
     response:
       success_status:
         - 200

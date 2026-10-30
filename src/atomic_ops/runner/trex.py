@@ -290,6 +290,11 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         max_loss = params.get("max_loss")
         if max_loss is not None:
             payload["max_loss"] = max_loss
+        # 2026-10-30：端口级丢包阈值（百分比，0-100），trex-api 侧按端口
+        # 双向对账判定；不传则只返回诊断段（port_loss），不做端口判定。
+        port_max_loss = params.get("port_max_loss")
+        if port_max_loss is not None:
+            payload["port_max_loss"] = port_max_loss
     elif op_id == "tg_stop_stateful_stream":
         payload = {}
     elif op_id == "tg_delete_stateful_template":
@@ -680,7 +685,23 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 {"field": "check_eth_dst"},
             )
     elif op_id in {"tg_verify_stateful_metrics", "tg_stop_stateful_stream", "tg_delete_stateful_template"}:
-        pass  # no required fields beyond optional user_id
+        if op_id == "tg_verify_stateful_metrics":
+            # 2026-10-30：端口级丢包阈值 —— 百分比 0-100，本地数值门（服务端
+            # schema 同口径；旧服务端会静默忽略未知字段，请求回显由
+            # _verify_stateful_port_loss_echoed 兜底）。max_loss 维持原样透传。
+            value = payload.get("port_max_loss")
+            if value is not None:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not 0 <= float(value) <= 100
+                ):
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "port_max_loss must be a number between 0 and 100 (percent).",
+                        {"field": "port_max_loss", "actual": value},
+                    )
+                payload["port_max_loss"] = float(value)
     elif op_id == "tg_verify_ownership":
         # GET 查询无请求体，无需校验
         pass
@@ -939,6 +960,7 @@ def _post_trex_operation(
     if envelope_status == "success":
         data = response_payload.get("data") or {}
         _verify_capture_checks_echoed(op_id, payload or {}, data)
+        _verify_stateful_port_loss_echoed(op_id, payload or {}, data)
         return method, path, status_code, data
     error_type = str(response_payload.get("error_type") or "INTERNAL_ERROR")
     error_code, retryable = ERROR_TYPE_MAP.get(error_type, ("RUNNER_RESPONSE_INVALID", False))
@@ -1197,6 +1219,37 @@ def _verify_capture_checks_echoed(op_id: str, payload: dict[str, Any], data: dic
                 "echoed_checks": sorted(echoed),
                 "hint": "在 TG 主机升级/重启 trex-api 后重试（旧版会静默忽略未知 check 字段，"
                         "导致断言空过、用例假绿）",
+            },
+        )
+
+
+def _verify_stateful_port_loss_echoed(
+    op_id: str, payload: dict[str, Any], data: dict[str, Any]
+) -> None:
+    """防「静默空过」：请求了 port_max_loss 但响应没有 port_loss 判定面 → 报部署不匹配。
+
+    背景（2026-10-30）：trex-api 的 pydantic 对**未知字段静默忽略**，把
+    `port_max_loss` 发给尚未部署端口级判定的旧服务端时会被丢弃 —— 服务端只做
+    L7 吞吐判定、返回 success 且没有 port_loss 段，用例会误判为「端口零丢包」。
+    与 :func:`_verify_capture_checks_echoed` 同构。未请求阈值时不校验（旧服务端
+    仍可只做诊断输出，保持向后兼容）。
+    """
+    if op_id != "tg_verify_stateful_metrics":
+        return
+    if payload.get("port_max_loss") is None:
+        return
+    port_loss = data.get("port_loss")
+    if not isinstance(port_loss, dict) or data.get("port_max_loss") is None:
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "trex-api did not evaluate port_max_loss; the deployed service "
+            "likely predates the port-level loss check.",
+            {
+                "op_id": op_id,
+                "requested_port_max_loss": payload.get("port_max_loss"),
+                "response_keys": sorted(data),
+                "hint": "在 TG 主机升级/重启 trex-api 后重试（旧版静默忽略未知字段，"
+                        "会让端口级判定假绿）",
             },
         )
 

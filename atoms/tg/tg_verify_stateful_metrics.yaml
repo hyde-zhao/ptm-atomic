@@ -16,6 +16,18 @@ parameters:
       window. If omitted, only returns stats without pass/fail. Verification
       also fails with STATE_MISMATCH on zero transmitted traffic or when the
       opened flow count is below the template nflows expectation.
+  port_max_loss:
+    type: float
+    required: false
+    description: >-
+      Maximum allowed PORT-level loss as a percentage (0-100), judged by
+      two-way per-port reconciliation (port0 tx vs port1 rx, and port1 tx vs
+      port0 rx; each direction counts max(local tx - peer rx, 0)). Independent
+      of max_loss (L7 throughput). If omitted, the port_loss diagnostic
+      section is still returned but not judged. Requires a trex-api that
+      implements the check (older services silently ignore unknown fields; the
+      runner rejects a response without the port_loss section when the
+      threshold was requested).
 returns:
   status: success
   data:
@@ -31,6 +43,15 @@ returns:
         rx_bytes: 2224434
         tx_bps: 0
         rx_bps: 0
+      ports:
+        port0_tx_bytes: 2224434
+        port0_rx_bytes: 1200000
+        port1_tx_bytes: 1200000
+        port1_rx_bytes: 2224434
+        port0_tx_packets: 18090
+        port0_rx_packets: 9800
+        port1_tx_packets: 9800
+        port1_rx_packets: 18090
       global:
         active_flows: 0
         open_flows: 10
@@ -40,6 +61,17 @@ returns:
     loss_ratio: 0.0
     max_loss: 0.01
     passed: true
+    port_loss:
+      port0_tx_bytes: 2224434
+      port0_rx_bytes: 1200000
+      port1_tx_bytes: 1200000
+      port1_rx_bytes: 2224434
+      loss_bytes_0to1: 0
+      loss_bytes_1to0: 0
+      loss_bytes: 0
+      loss_ratio: 0.0
+    port_max_loss: 0.0
+    port_passed: true
   error_type: STATE_MISMATCH
   diag_snapshot_ref: ""
 idempotent: true

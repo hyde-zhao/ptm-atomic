@@ -577,6 +577,17 @@ def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Maximum allowed loss ratio. If omitted, only returns stats.",
     )
+    parser.add_argument(
+        "--port-max-loss",
+        type=float,
+        default=None,
+        help=(
+            "Maximum allowed PORT-level loss as a percentage (0-100), judged by "
+            "two-way per-port reconciliation (port0 tx vs port1 rx and vice "
+            "versa). Independent of --max-loss (L7 throughput). If omitted, the "
+            "port_loss diagnostic section is still returned but not judged."
+        ),
+    )
     _add_payload_args(parser)
 
 
@@ -969,6 +980,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         max_loss = getattr(args, "max_loss", None)
         if max_loss is not None:
             params["max_loss"] = max_loss
+        port_max_loss = getattr(args, "port_max_loss", None)
+        if port_max_loss is not None:
+            params["port_max_loss"] = port_max_loss
         return params
     if op_id in {"tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         return {"user_id": getattr(args, "user_id", "default")}
