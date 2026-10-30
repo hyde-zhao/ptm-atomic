@@ -6824,7 +6824,7 @@ operations:
       stores_sensitive_data: false
       runner_required: true
       notes:
-        - DELETE /api/v1/natdnat carries the rule id as ?id=<id> and sends no JSON body.
+        - DELETE /api/v1/natdnat carries the rule id as ?id=<id> and sends no JSON body; the device also accepts the UI form {"id":"<id>"} (2026-10-30 live check: both succeed, response {"msg":"success"}).
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_nat_serverload:
     atom_ref: atoms/fw/fw_verify_nat_serverload.yaml
@@ -6851,6 +6851,7 @@ operations:
       runner_required: true
       notes:
         - GET /api/v1/natdnat returns {"count":n,"page":n,"size":n,"vals":[...]} with st_mappings per entry.
+        - The UI sends {"page":"1","size":"10","natType":"nat44"} as a JSON body; the device also accepts the same values as query parameters (2026-10-30 live check).
         - Each vals entry carries an integer id used as the update and delete selector.
   fw_config_nat_static:
     atom_ref: atoms/fw/fw_config_nat_static.yaml
@@ -7013,7 +7014,8 @@ operations:
       runner_required: true
       notes:
         - Batch body contains only DELETE items; each item names the target NAT endpoint in resource and carries body.id as a non-empty list of string ids.
-        - resource is one of /api/v1/natsnat, /api/v1/iterate/natdnat, or /api/v1/natstatic.
+        - resource is one of /api/v1/natsnat, /api/v1/iterate/natdnat, /api/v1/natdnat (server load), or /api/v1/natstatic; NAT_FAMILIES in runner/nat.py is the single source.
+        - 2026-10-30 live check: batching DELETE /api/v1/natdnat (server load) returns {"BatchResult":[{"msg":"success"}]}.
         - The response is {"BatchResult":[{"msg":"success"},...]} in request order.
         - This op batches operations inside one device; multi-device orchestration is a separate contract.
         - ptm-atomic run can execute this request only when --execute is explicit.
