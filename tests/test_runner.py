@@ -6686,8 +6686,9 @@ class NatPayloadTests(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "RUNNER_VALIDATION_FAILED")
         self.assertEqual(ctx.exception.details["allowed"], list(SUPPORTED_NAT_TYPES))
 
-    def test_nat44_is_the_only_registered_protocol(self) -> None:
-        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44"])
+    def test_registered_nat_protocols(self) -> None:
+        # 2026-10-30：nat66 真机确认（设备 /api/v1/natdnat 存在 natType=nat66 规则）
+        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44", "nat66"])
 
     def test_hitcount_payload_shape(self) -> None:
         payload = build_nat_hitcount_payload(family="snat", rule_ids=["1", "2"])
@@ -8560,6 +8561,33 @@ class Nat44P2P4CliDryRunTests(unittest.TestCase):
         self.assertEqual(request["method"], "DELETE")
         self.assertEqual(request["url"], f"{self.BASE}/api/v1/natdnat?id=7")
         self.assertIsNone(request["payload"])
+
+    def test_serverload_nat66_injects_relate_is_ipv6(self) -> None:
+        # nat66 契约：val.relate.isIpv6 必须为 true（2026-10-30 设备抓包）
+        payload = self._dry_run(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"st_mappings":[{"external_ip":"2001::1","local_ips":[{"local_ip":"2002::1"}]}]}'],
+            group="nat",
+        )
+        val = payload["data"]["request"]["payload"]["val"]
+        self.assertEqual(val["natType"], "nat66")
+        self.assertEqual(val["relate"], {"isIpv6": True, "VRRPId": 0, "VRRPIntf": "", "enabled": False})
+
+    def test_serverload_nat66_rejects_explicit_is_ipv6_false(self) -> None:
+        error = self._dry_run_error(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"relate":{"isIpv6":false},"st_mappings":[{"external_ip":"2001::1"}]}'],
+            group="nat",
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_verify_serverload_nat66_query(self) -> None:
+        payload = self._dry_run(["verify-serverload", "--nat-type", "nat66", "--page", "1", "--size", "10"], group="nat")
+        self.assertEqual(payload["data"]["request"]["query"], {"natType": "nat66", "page": "1", "size": "10"})
+
+    def test_hitcount_serverload_nat66_sets_is_ipv6(self) -> None:
+        payload = self._dry_run(["update-hitcount", "--nat-family", "serverload", "--nat-type", "nat66"], group="nat")
+        self.assertEqual(payload["data"]["request"]["payload"], {"id": 0, "val": {"type": "dnat", "is_ipv6": True}})
 
     # ── 优先级 idpriv（first/last/before/after）─────────────────────────
 

@@ -180,11 +180,11 @@ def _make_handler(op_id: str):
 
 
 def _add_nat_type_arg(parser: argparse.ArgumentParser) -> None:
-    # 协议是参数而非 op：当前设备只暴露 nat44，新增 nat66/nat46/nat64 时仅扩展 runner 白名单。
+    # 协议是参数而非 op：nat44 / nat66 已支持，nat46/nat64 为预留位（扩展 runner 白名单即可）。
     parser.add_argument(
         "--nat-type",
         default="nat44",
-        help="NAT protocol type. nat44 is the only value the captured device contract exposes.",
+        help="NAT protocol type: nat44 (IPv4) or nat66 (IPv6).",
     )
 
 

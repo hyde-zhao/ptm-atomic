@@ -6550,7 +6550,7 @@ operations:
       runner_required: true
       notes:
         - POST /api/v1/natsnat creates a source NAT rule; the response body is {"id":"1","msg":"success"} with a string id.
-        - val.natType carries the address family and translation variant; nat44 is the only value this device exposes today.
+        - val.natType carries the address family and translation variant; nat44 (IPv4) and nat66 (IPv6) are supported today (nat66 live-verified 2026-10-30); nat46/nat64 are reserved.
         - The read-back record from GET /api/v1/natsnat returns the same rule with an integer id and extra read-only fields (config_source, effect_type, enable_status, hitcount, auto_disable).
         - The create payload uses relate.isIpv6 while the read-back record uses relate.is_ipv6; keep the captured spelling on each side.
         - ptm-atomic run can execute this request only when --execute is explicit.
