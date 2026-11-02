@@ -7,7 +7,7 @@ NAT 规则按两个正交维度组织：
   - `dnat` 是 iterate/natdnat 的 DNAT44 策略模型（dstIp/transParm）；
   - `serverload` 是 /api/v1/natdnat 的服务器负载模型（val.st_mappings[]，local_ips 列表），
     与 dnat 共用业务场景但不是同一对象，故拆成独立族。
-- **网络协议**（当前仅 nat44；nat66 / nat46 / nat64 为预留位）不改变端点与方法，
+- **网络协议**（nat44 / nat66；nat46 / nat64 为预留位）不改变端点与方法，
   只改变 payload 的 ``natType`` 字段与 GET 的查询值，因此协议是同一操作的参数。
 
 设备契约存在若干**不可归一化**的不对称，全部按抓包原样保留：
@@ -113,13 +113,15 @@ NAT_FAMILIES: dict[str, str] = {
     "serverload": "/api/v1/natdnat",
 }
 
-# 网络协议预留位：设备当前只暴露 nat44。新增 nat66 / nat46 / nat64 时只改这一处
-# （外加 NAT_TYPE_IS_IPV6），op_id、端点、adapter 模板都无需改动。
-SUPPORTED_NAT_TYPES: tuple[str, ...] = ("nat44",)
+# 网络协议：设备同一端点用 natType 区分地址族。nat44（IPv4）与 nat66（IPv6）均已
+# 真机确认（nat66 于 2026-10-30 由设备侧既有服务器负载规则与 GET ?natType=nat66 证实）；
+# nat46 / nat64 仍是预留位。新增协议时只改这一处（外加 NAT_TYPE_IS_IPV6），op_id、端点、
+# adapter 模板都无需改动。
+SUPPORTED_NAT_TYPES: tuple[str, ...] = ("nat44", "nat66")
 DEFAULT_NAT_TYPE = "nat44"
 
-# 协议到 nathitcount 的 ``val.is_ipv6`` 的映射；nat44 是双栈唯一可执行值。
-NAT_TYPE_IS_IPV6: dict[str, bool] = {"nat44": False}
+# 协议到 nathitcount 的 ``val.is_ipv6`` 的映射，同时用于 nat66 的 relate.isIpv6 注入。
+NAT_TYPE_IS_IPV6: dict[str, bool] = {"nat44": False, "nat66": True}
 
 # nathitcount 的 ``val.type`` 取值，与转换族同名但取值集合固定为这三个。
 HITCOUNT_FAMILIES: tuple[str, ...] = ("snat", "dnat", "static", "serverload")
@@ -628,7 +630,11 @@ def _validate_nat_type(nat_type: str) -> str:
 
 
 def _apply_nat_type(val: dict[str, Any], nat_type: str) -> dict[str, Any]:
-    """把协议参数写入 ``val.natType``；与入参内已有值冲突时拒绝，不静默覆盖。"""
+    """把协议参数写入 ``val.natType``；与入参内已有值冲突时拒绝，不静默覆盖。
+
+    nat66（IPv6）还要求 ``val.relate.isIpv6=true``（设备契约，2026-10-30 真机抓包）：
+    未给 relate / isIpv6 时补默认值；显式 false 视为与协议冲突，拒绝下发。
+    """
     resolved = _validate_nat_type(nat_type)
     existing = val.get("natType")
     if existing is not None and existing != resolved:
@@ -639,6 +645,20 @@ def _apply_nat_type(val: dict[str, Any], nat_type: str) -> dict[str, Any]:
         )
     merged = dict(val)
     merged["natType"] = resolved
+    if NAT_TYPE_IS_IPV6.get(resolved, False):
+        relate = merged.get("relate")
+        if not isinstance(relate, dict):
+            merged["relate"] = {"isIpv6": True, "VRRPId": 0, "VRRPIntf": "", "enabled": False}
+        else:
+            flag = relate.get("isIpv6")
+            if flag is None:
+                merged["relate"] = {**relate, "isIpv6": True}
+            elif flag is not True:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "NAT66 payload relate.isIpv6 must be true.",
+                    {"field": "relate.isIpv6", "actual": flag},
+                )
     return merged
 
 

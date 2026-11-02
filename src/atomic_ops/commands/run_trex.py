@@ -113,6 +113,18 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_verify_ownership_args,
                         ),
                         CommandSpec(
+                            name="verify-health",
+                            help="Query trex-api health snapshot and verify engine reachability.",
+                            description=(
+                                "Composite-status health check: ASTF instance RPC probes, port "
+                                "link/status, running stateful streams and the runtime-state "
+                                "restore summary. Fails locally (STATE_INVALID style) unless "
+                                "status == 'ok'; use --allow-degraded to only read the snapshot."
+                            ),
+                            handler=_run_verify_health,
+                            add_args=_add_verify_health_args,
+                        ),
+                        CommandSpec(
                             name="config-stateful-interface",
                             help="Configure ASTF interfaces and learn gateway MACs.",
                             description="Configure ASTF IPv4 or IPv6 interfaces (set_l3_mode) and learn gateway MAC addresses via ARP.",
@@ -154,6 +166,20 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             ),
                             handler=_run_start_pcap_stream,
                             add_args=_add_start_pcap_stream_args,
+                        ),
+                        CommandSpec(
+                            name="switch-stateful-profile",
+                            help="Switch the ASTF profile and (re)start traffic.",
+                            description=(
+                                "Composite operation: idempotent stop, drain wait "
+                                "(settle-ms), apply any deployed ASTF template with "
+                                "tunables, then start stateful traffic. Use it to switch "
+                                "between templates (e.g. udp-dnat <-> http-simple) or to "
+                                "restart the same profile without a Transmitting-state "
+                                "apply failure. Apply failure aborts before start."
+                            ),
+                            handler=_run_switch_stateful_profile,
+                            add_args=_add_switch_stateful_profile_args,
                         ),
                         CommandSpec(
                             name="verify-stateful-metrics",
@@ -412,6 +438,18 @@ def _add_verify_ownership_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_verify_health_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help=(
+            "Only read the health snapshot; do not fail when status is "
+            "degraded/down (default: require status == 'ok')."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_query_port_status_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -517,6 +555,44 @@ def _add_start_pcap_stream_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_switch_stateful_profile_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--template",
+        required=False,
+        default=None,
+        help=(
+            "Any ASTF template registered on trex-api (e.g. udp-dnat, http-simple, "
+            "mixed-services). Required unless --payload-json/--payload-file is given."
+        ),
+    )
+    parser.add_argument(
+        "--tunables",
+        default=None,
+        help=(
+            "JSON object of template-specific tunables, passed unchanged to "
+            "tg_apply_stateful_template (e.g. '{\"client_ip\":\"83.0.0.2\"}')."
+        ),
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=1500,
+        help=(
+            "Drain wait in milliseconds between the idempotent stop and apply "
+            "(0-10000, default 1500)."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -524,6 +600,17 @@ def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Maximum allowed loss ratio. If omitted, only returns stats.",
+    )
+    parser.add_argument(
+        "--port-max-loss",
+        type=float,
+        default=None,
+        help=(
+            "Maximum allowed PORT-level loss as a percentage (0-100), judged by "
+            "two-way per-port reconciliation (port0 tx vs port1 rx and vice "
+            "versa). Independent of --max-loss (L7 throughput). If omitted, the "
+            "port_loss diagnostic section is still returned but not judged."
+        ),
     )
     _add_payload_args(parser)
 
@@ -581,6 +668,10 @@ def _run_verify_ownership(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_verify_ownership")
 
 
+def _run_verify_health(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_health")
+
+
 def _run_config_stateful_interface(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_config_stateful_interface")
 
@@ -599,6 +690,10 @@ def _run_start_custom_l7_stream(args: argparse.Namespace) -> int:
 
 def _run_start_pcap_stream(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_start_pcap_stream")
+
+
+def _run_switch_stateful_profile(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_switch_stateful_profile")
 
 
 def _run_verify_stateful_metrics(args: argparse.Namespace) -> int:
@@ -896,12 +991,29 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "client_ip": getattr(args, "client_ip", None),
             "server_ip": getattr(args, "server_ip", None),
         }
+    if op_id == "tg_switch_stateful_profile":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "template": getattr(args, "template", None),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+            "settle_ms": getattr(args, "settle_ms", 1500),
+        }
+        tunables_str = getattr(args, "tunables", None)
+        if tunables_str:
+            params["tunables"] = _parse_json_object("tunables", tunables_str)
+        return params
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}
         max_loss = getattr(args, "max_loss", None)
         if max_loss is not None:
             params["max_loss"] = max_loss
+        port_max_loss = getattr(args, "port_max_loss", None)
+        if port_max_loss is not None:
+            params["port_max_loss"] = port_max_loss
         return params
+    if op_id == "tg_verify_health":
+        return {"require_ok": not getattr(args, "allow_degraded", False)}
     if op_id in {"tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         return {"user_id": getattr(args, "user_id", "default")}
     return {}

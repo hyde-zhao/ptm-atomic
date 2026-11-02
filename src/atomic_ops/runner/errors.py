@@ -161,6 +161,10 @@ def raise_if_device_session_rejected(
 # 2026-09-20 自 trex.py 迁出到本模块（FW 族也要用；trex.py 再导出保持兼容）。
 IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     "tg_stop_traffic_stream": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 2026-10-30：ASTF 停流同构 —— trex-api 在无运行流时答 RESOURCE_NOT_FOUND
+    # 「no running stateful stream for user <id>」；跨用例重复停流、组合 op 的
+    # 前置 stop 都会碰到，语义同为「目标状态已达成」。
+    "tg_stop_stateful_stream": frozenset({"RESOURCE_NOT_FOUND"}),
     # FW 删除族：创建步回滚与用例清理步重复删除同一对象时设备报「不存在」
     # （2026-09-20 实测三类 err_code，见 RESOURCE_NOT_FOUND_ERR_CODES 段）
     "fw_delete_policy_route": frozenset({"RESOURCE_NOT_FOUND"}),

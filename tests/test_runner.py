@@ -291,26 +291,36 @@ class StopStreamIdempotentContractTests(unittest.TestCase):
                 )
         return ctx.exception
 
-    # ── UT-RB-08a：停流失败信封暴露统一键 ─────────────────────────────────
+    # ── UT-RB-08a：停流「目标不存在」归一为成功（统一键落在成功 data）──────
     def test_ut_rb_08a_stop_failure_envelope_exposes_unified_key(self) -> None:
-        error = self._execute_failure(self.STOP_OP, self.NOT_FOUND)
+        """2026-10-23 起 stop+RESOURCE_NOT_FOUND 不再抛错，而是归一为 success。
 
-        # error_code / retryable 与改动前一致（NFR-01：不改映射、不新增退出码）
-        self.assertEqual(error.error_code, "RUNNER_VALIDATION_FAILED")
-        self.assertFalse(error.retryable)
-        # 既有键保持原样 + 新增幂等标记（追加而非替换）
-        self.assertEqual(error.details["error_type"], self.NOT_FOUND)
-        self.assertEqual(error.details["op_id"], self.STOP_OP)
-        self.assertIs(error.details["idempotent"], True)
-        self.assertEqual(error.details["idempotent_source"], self.SOURCE_REF)
-        # 消费方判定式（双条件同时成立才判「幂等成功」）
-        self.assertTrue(
-            error.details.get("error_type") == self.NOT_FOUND
-            and error.details.get("idempotent") is True
+        统一键（idempotent / idempotent_source）从失败信封 details 移到了
+        成功响应 data；失败信封基线（error_type/op_id/err_code…）不再适用。
+        """
+        envelope = (
+            200,
+            {"status": "error", "error_type": self.NOT_FOUND, "data": {"name": "demo"}},
+            "",
         )
-        self.assertEqual(
-            sorted(set(error.details) - {"idempotent", "idempotent_source"}),
-            self.BASELINE_DETAIL_KEYS,
+        with patch("atomic_ops.runner.trex.request_json", return_value=envelope):
+            result = execute_trex(
+                op_id=self.STOP_OP,
+                base_url="http://trex.example",
+                payload={},
+                verify_tls=False,
+                timeout=1.0,
+            )
+
+        self.assertEqual(result["status"], "success")
+        data = result["response"]
+        # 设备原 data 键保留 + 追加幂等标记（追加而非替换）
+        self.assertEqual(data["name"], "demo")
+        self.assertIs(data["idempotent"], True)
+        self.assertEqual(data["idempotent_source"], self.SOURCE_REF)
+        # 消费方判定式（成功 + 幂等标记同时成立才判「幂等成功」）
+        self.assertTrue(
+            result["status"] == "success" and data.get("idempotent") is True
         )
 
     # ── UT-RB-08c：非命中路径逐键回归（反例）─────────────────────────────
@@ -411,14 +421,29 @@ class StopStreamIdempotentContractTests(unittest.TestCase):
     def test_ut_rb_07_contract_side_decision_rule(self) -> None:
         """契约侧可证：命中统一键 → 判「幂等成功」；未命中 → 维持真残留信号。
 
+        2026-10-23 起 stop+RESOURCE_NOT_FOUND 在 runner 内归一为 success
+        （统一键落在成功 data），未命中错误类型（如 TIMEOUT）仍抛错且无标记。
+
         框架侧断言（`case_runner._normalize_rollback_envelope` 逆序回滚不判
         `cleanup_failed`）**不在本 Story 所有权内**，按设计分层 deferred 至
         `STORY-REM-03-01`（消费方采纳）—— 本用例不冒充该最终结论。
         """
-        hit = self._execute_failure(self.STOP_OP, self.NOT_FOUND)
+        envelope = (
+            200,
+            {"status": "error", "error_type": self.NOT_FOUND, "data": {}},
+            "",
+        )
+        with patch("atomic_ops.runner.trex.request_json", return_value=envelope):
+            hit = execute_trex(
+                op_id=self.STOP_OP,
+                base_url="http://trex.example",
+                payload={},
+                verify_tls=False,
+                timeout=1.0,
+            )
         self.assertTrue(
-            hit.details.get("error_type") == self.NOT_FOUND
-            and hit.details.get("idempotent") is True
+            hit["status"] == "success"
+            and hit["response"].get("idempotent") is True
         )
 
         miss = self._execute_failure(self.STOP_OP, "TIMEOUT")
@@ -6686,8 +6711,9 @@ class NatPayloadTests(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "RUNNER_VALIDATION_FAILED")
         self.assertEqual(ctx.exception.details["allowed"], list(SUPPORTED_NAT_TYPES))
 
-    def test_nat44_is_the_only_registered_protocol(self) -> None:
-        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44"])
+    def test_registered_nat_protocols(self) -> None:
+        # 2026-10-30：nat66 真机确认（设备 /api/v1/natdnat 存在 natType=nat66 规则）
+        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44", "nat66"])
 
     def test_hitcount_payload_shape(self) -> None:
         payload = build_nat_hitcount_payload(family="snat", rule_ids=["1", "2"])
@@ -8560,6 +8586,33 @@ class Nat44P2P4CliDryRunTests(unittest.TestCase):
         self.assertEqual(request["method"], "DELETE")
         self.assertEqual(request["url"], f"{self.BASE}/api/v1/natdnat?id=7")
         self.assertIsNone(request["payload"])
+
+    def test_serverload_nat66_injects_relate_is_ipv6(self) -> None:
+        # nat66 契约：val.relate.isIpv6 必须为 true（2026-10-30 设备抓包）
+        payload = self._dry_run(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"st_mappings":[{"external_ip":"2001::1","local_ips":[{"local_ip":"2002::1"}]}]}'],
+            group="nat",
+        )
+        val = payload["data"]["request"]["payload"]["val"]
+        self.assertEqual(val["natType"], "nat66")
+        self.assertEqual(val["relate"], {"isIpv6": True, "VRRPId": 0, "VRRPIntf": "", "enabled": False})
+
+    def test_serverload_nat66_rejects_explicit_is_ipv6_false(self) -> None:
+        error = self._dry_run_error(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"relate":{"isIpv6":false},"st_mappings":[{"external_ip":"2001::1"}]}'],
+            group="nat",
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_verify_serverload_nat66_query(self) -> None:
+        payload = self._dry_run(["verify-serverload", "--nat-type", "nat66", "--page", "1", "--size", "10"], group="nat")
+        self.assertEqual(payload["data"]["request"]["query"], {"natType": "nat66", "page": "1", "size": "10"})
+
+    def test_hitcount_serverload_nat66_sets_is_ipv6(self) -> None:
+        payload = self._dry_run(["update-hitcount", "--nat-family", "serverload", "--nat-type", "nat66"], group="nat")
+        self.assertEqual(payload["data"]["request"]["payload"], {"id": 0, "val": {"type": "dnat", "is_ipv6": True}})
 
     # ── 优先级 idpriv（first/last/before/after）─────────────────────────
 
