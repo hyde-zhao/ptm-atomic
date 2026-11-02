@@ -1,0 +1,35 @@
+schema_version: "1.1"
+op_id: tg_config_stateful_virtual_interfaces
+device_type: tg
+description: Create ASTF Linux namespace virtual interfaces (one node per MAC/IP/VLAN).
+adapter_contract_ref: adapters/trex/default.yaml#/operations/tg_config_stateful_virtual_interfaces
+parameters:
+  user_id:
+    type: string
+    required: false
+    description: TRex multi-user owner id (default "default").
+  interfaces:
+    type: list
+    required: true
+    description: >-
+      Virtual interface objects: port, mac, optional ip+gateway and/or ipv6+gwv6,
+      optional vlan (0..4094) and mtu. One namespace node is created per entry.
+returns:
+  status: success
+  data:
+    interfaces: []
+    status: configured
+  error_type: STATE_MISMATCH
+  diag_snapshot_ref: ""
+idempotent: true
+side_effect: state_mutation
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 60000
+error_types: [INVALID_PARAM, STATE_MISMATCH, DEVICE_UNREACHABLE, TIMEOUT, INTERNAL_ERROR]
+preconditions:
+  - TRex ASTF instance is reachable and the port is in service mode capable stack (linux_based).
+postconditions:
+  - Each entry exists as a Linux namespace node with the requested MAC/IP/VLAN.
+tags: [traffic, trex, stateful, interface, namespace]
+since_version: "1.7.0"

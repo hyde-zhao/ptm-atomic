@@ -40,6 +40,10 @@ TREX_STATEFUL_OPS = {
     "tg_verify_stateful_metrics",
     "tg_stop_stateful_stream",
     "tg_delete_stateful_template",
+    "tg_config_stateful_virtual_interfaces",
+    "tg_delete_stateful_virtual_interfaces",
+    "tg_verify_stateful_virtual_interfaces",
+    "tg_resolve_stateful_gateway",
 }
 
 # 组合 op：一次 CLI 调用内先 apply 模板、成功后再 start 流；两者本身仍是
@@ -254,6 +258,20 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
                 {"field": "interfaces"},
             )
         payload: dict[str, Any] = {"interfaces": interfaces}
+    elif op_id in {
+        "tg_config_stateful_virtual_interfaces",
+        "tg_delete_stateful_virtual_interfaces",
+        "tg_verify_stateful_virtual_interfaces",
+        "tg_resolve_stateful_gateway",
+    }:
+        payload = {"user_id": params.get("user_id", "default")}
+        if op_id in {"tg_config_stateful_virtual_interfaces", "tg_delete_stateful_virtual_interfaces"}:
+            payload["interfaces"] = params.get("interfaces")
+        elif op_id == "tg_verify_stateful_virtual_interfaces":
+            if params.get("ports") is not None:
+                payload["ports"] = params.get("ports")
+        else:
+            payload["targets"] = params.get("targets")
     elif op_id == "tg_start_stateful_stream":
         payload = {
             "mult": params.get("mult", 1),
@@ -517,6 +535,38 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 "interfaces must be a non-empty list.",
                 {"field": "interfaces"},
             )
+    elif op_id == "tg_config_stateful_virtual_interfaces":
+        interfaces = payload.get("interfaces")
+        if not isinstance(interfaces, list) or not interfaces:
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "interfaces must be a non-empty list.", {"field": "interfaces"})
+        for item in interfaces:
+            if not isinstance(item, dict):
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "interfaces[] must be objects.", {"field": "interfaces"})
+            if not item.get("port") or not item.get("mac"):
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "virtual interface requires port and mac.", {"field": "interfaces", "item": item})
+            if not item.get("ip") and not item.get("ipv6"):
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "virtual interface requires ip or ipv6.", {"field": "interfaces", "item": item})
+    elif op_id == "tg_delete_stateful_virtual_interfaces":
+        interfaces = payload.get("interfaces")
+        if not isinstance(interfaces, list) or not interfaces:
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "interfaces must be a non-empty list.", {"field": "interfaces"})
+        for item in interfaces:
+            if not isinstance(item, dict) or not item.get("port") or not item.get("mac"):
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "delete requires port and mac.", {"field": "interfaces", "item": item})
+    elif op_id == "tg_verify_stateful_virtual_interfaces":
+        ports = payload.get("ports")
+        if ports is not None and (not isinstance(ports, list) or not ports):
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "ports must be a non-empty list or omitted.", {"field": "ports"})
+    elif op_id == "tg_resolve_stateful_gateway":
+        targets = payload.get("targets")
+        if not isinstance(targets, list) or not targets:
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "targets must be a non-empty list.", {"field": "targets"})
+        for target in targets:
+            if not isinstance(target, dict) or target.get("family") not in ("ipv4", "ipv6"):
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "target requires family ipv4/ipv6.", {"field": "targets", "target": target})
+            for key in ("port", "src_ip", "gateway"):
+                if not target.get(key):
+                    raise RunnerError("RUNNER_VALIDATION_FAILED", f"target requires {key}.", {"field": "targets", "target": target})
     elif op_id == "tg_start_stateful_stream":
         mult = payload.get("mult", 1)
         if not isinstance(mult, int) or mult < 1:
