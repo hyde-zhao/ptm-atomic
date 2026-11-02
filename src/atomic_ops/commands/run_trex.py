@@ -132,6 +132,40 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_config_stateful_interface_args,
                         ),
                         CommandSpec(
+                            name="config-stateful-virtual-interfaces",
+                            help="Create ASTF namespace virtual interfaces.",
+                            description=(
+                                "Create Linux namespace nodes (virtual interfaces) on ASTF ports. "
+                                "Service mode is enabled for the batch and restored afterwards."
+                            ),
+                            handler=_run_config_stateful_virtual_interfaces,
+                            add_args=_add_config_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="delete-stateful-virtual-interfaces",
+                            help="Delete ASTF namespace virtual interfaces.",
+                            description="Delete namespace nodes by port+mac (targeted remove_node).",
+                            handler=_run_delete_stateful_virtual_interfaces,
+                            add_args=_add_delete_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="verify-stateful-virtual-interfaces",
+                            help="Query ASTF namespace virtual interfaces.",
+                            description="Read namespace nodes and their IP/VLAN/MAC information.",
+                            handler=_run_verify_stateful_virtual_interfaces,
+                            add_args=_add_verify_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="resolve-stateful-gateway",
+                            help="Resolve ASTF gateways via ARP/ND.",
+                            description=(
+                                "Resolve explicit gateway targets via ARP (IPv4) or ND (IPv6) "
+                                "and return the DMAC for each target."
+                            ),
+                            handler=_run_resolve_stateful_gateway,
+                            add_args=_add_resolve_stateful_gateway_args,
+                        ),
+                        CommandSpec(
                             name="apply-stateful-template",
                             help="Load a pre-defined ASTF template.",
                             description="Load an ASTF profile template onto the TRex ASTF instance.",
@@ -470,6 +504,34 @@ def _add_config_stateful_interface_args(parser: argparse.ArgumentParser) -> None
     _add_payload_args(parser)
 
 
+def _add_config_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interfaces: port, mac, ip/gateway, ipv6/gwv6, vlan.")
+    _add_payload_args(parser)
+
+
+def _add_delete_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interface keys: port, mac.")
+    _add_payload_args(parser)
+
+
+def _add_verify_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", default=None,
+                        help="Comma-separated logical port names to query (default: TE2_1,TE2_3).")
+    _add_payload_args(parser)
+
+
+def _add_resolve_stateful_gateway_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--targets", required=True,
+                        help="JSON array of targets: family, port, src_ip, gateway, vlan, src_mac, refresh.")
+    _add_payload_args(parser)
+
+
 def _add_apply_stateful_template_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -674,6 +736,22 @@ def _run_verify_health(args: argparse.Namespace) -> int:
 
 def _run_config_stateful_interface(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_config_stateful_interface")
+
+
+def _run_config_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_config_stateful_virtual_interfaces")
+
+
+def _run_delete_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_delete_stateful_virtual_interfaces")
+
+
+def _run_verify_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_stateful_virtual_interfaces")
+
+
+def _run_resolve_stateful_gateway(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_resolve_stateful_gateway")
 
 
 def _run_apply_stateful_template(args: argparse.Namespace) -> int:
@@ -955,6 +1033,27 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "user_id": getattr(args, "user_id", "default"),
             "interfaces": _parse_interfaces(getattr(args, "interfaces", "")),
         }
+    if op_id == "tg_config_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_delete_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_verify_stateful_virtual_interfaces":
+        params = {"user_id": getattr(args, "user_id", "default")}
+        ports_str = getattr(args, "ports", None)
+        if ports_str:
+            params["ports"] = _parse_ports(ports_str)
+        return params
+    if op_id == "tg_resolve_stateful_gateway":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "targets": _parse_json_list("targets", getattr(args, "targets", "")),
+        }
     if op_id == "tg_apply_stateful_template":
         params: dict[str, Any] = {
             "user_id": getattr(args, "user_id", "default"),
@@ -1079,6 +1178,24 @@ def _parse_json_object(field: str, value: str) -> dict[str, Any]:
             "RUNNER_VALIDATION_FAILED",
             f"{field} must be a JSON object.",
             {"field": field, "type": type(parsed).__name__},
+        )
+    return parsed
+
+
+def _parse_json_list(field: str, value: str) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array.",
+            {"field": field, "reason": exc.msg},
+        ) from exc
+    if not isinstance(parsed, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array of objects.",
+            {"field": field},
         )
     return parsed
 

@@ -607,3 +607,96 @@ operations:
       notes:
         - trex-api uses a single POST /api/v1/ops/{op_id} endpoint; success is determined by the response envelope status and error_type, not the HTTP status code.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_config_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_config_stateful_virtual_interfaces.yaml
+    intent: Create ASTF Linux namespace virtual interfaces (port/mac/ip/vlan).
+    request:
+      method: POST
+      path: /api/v1/ops/tg_config_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        interfaces: "{{ params.interfaces }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-config-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Requires stack: linux_based and a live ASTF instance.
+        - Service mode is enabled only for the namespace batch and restored afterwards.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_delete_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_delete_stateful_virtual_interfaces.yaml
+    intent: Delete ASTF Linux namespace virtual interfaces by port and MAC.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_delete_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        interfaces: "{{ params.interfaces }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-delete-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Delete is targeted by MAC; never use remove_all on shared ports.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_verify_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_verify_stateful_virtual_interfaces.yaml
+    intent: Query ASTF Linux namespace virtual interfaces.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_verify_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        ports: "{{ params.ports }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-verify-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; no namespace changes.
+  tg_resolve_stateful_gateway:
+    atom_ref: atoms/tg/tg_resolve_stateful_gateway.yaml
+    intent: Resolve ASTF gateway targets via ARP/ND and return DMACs.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_resolve_stateful_gateway
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        targets: "{{ params.targets }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-resolve-stateful-gateway-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Must run after all ports/interfaces are configured (transparent mode included).
+        - IPv6 ND requires stack: linux_based.
+        - ptm-atomic run can execute this request only when --execute is explicit.

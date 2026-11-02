@@ -1,0 +1,36 @@
+schema_version: "1.1"
+op_id: tg_resolve_stateful_gateway
+device_type: tg
+description: Resolve ASTF gateway targets via ARP (IPv4) or ND (IPv6) and return DMACs.
+adapter_contract_ref: adapters/trex/default.yaml#/operations/tg_resolve_stateful_gateway
+parameters:
+  user_id:
+    type: string
+    required: false
+    description: TRex multi-user owner id (default "default").
+  targets:
+    type: list
+    required: true
+    description: >-
+      Targets: family (ipv4/ipv6), port, src_ip, gateway, optional vlan/src_mac/refresh.
+      Must be invoked after all ports are configured.
+returns:
+  status: success
+  data:
+    targets: []
+    status: resolved
+  error_type: STATE_MISMATCH
+  diag_snapshot_ref: ""
+idempotent: true
+side_effect: observation
+dry_run_supported: true
+risk_level: low
+timeout_ms: 60000
+error_types: [INVALID_PARAM, STATE_MISMATCH, DEVICE_UNREACHABLE, TIMEOUT, INTERNAL_ERROR]
+preconditions:
+  - All involved ports/interfaces are configured (transparent mode included).
+  - Port stack is linux_based when IPv6 ND is requested.
+postconditions:
+  - Each target has a resolved DMAC or a STATE_MISMATCH with failed targets.
+tags: [traffic, trex, stateful, arp, nd, gateway]
+since_version: "1.7.0"
