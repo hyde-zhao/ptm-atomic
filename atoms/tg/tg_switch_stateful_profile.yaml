@@ -23,6 +23,12 @@ parameters:
     description: >-
       Template-specific tunables JSON object, passed unchanged to
       tg_apply_stateful_template.
+  scenario:
+    type: json
+    required: false
+    description: >-
+      Scenario plan JSON object (mode=routed|nat; nat.vip/backend/ports).
+      Kept separate from template tunables. transparent is reserved for STL.
   mult:
     type: int
     required: false

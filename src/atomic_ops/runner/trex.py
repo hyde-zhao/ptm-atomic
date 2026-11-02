@@ -249,6 +249,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         tunables = params.get("tunables")
         if tunables is not None:
             payload["tunables"] = tunables
+        if params.get("scenario") is not None:
+            payload["scenario"] = params["scenario"]
     elif op_id == "tg_config_stateful_interface":
         interfaces = params.get("interfaces")
         if not isinstance(interfaces, list) or not interfaces:
@@ -286,6 +288,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "mult": params.get("mult", 1),
             "duration": params.get("duration", 30),
         }
+        if params.get("scenario") is not None:
+            payload["scenario"] = params["scenario"]
     elif op_id == "tg_start_pcap_stream":
         # pcap/cps 由 runner 组装成 p2p-replay 的 tunables 后再 apply。
         payload = {
@@ -306,6 +310,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "duration": params.get("duration", 30),
             "settle_ms": params.get("settle_ms", DEFAULT_SWITCH_SETTLE_MS),
         }
+        if params.get("scenario") is not None:
+            payload["scenario"] = params["scenario"]
     elif op_id == "tg_verify_stateful_metrics":
         payload = {}
         max_loss = params.get("max_loss")
@@ -527,6 +533,9 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
         _validate_template_name(payload.get("template"), field="template")
     elif op_id == "tg_apply_stateful_template":
         _validate_template_name(payload.get("template"), field="template")
+        scenario = _validate_scenario_payload(payload.get("scenario"))
+        if scenario is not None:
+            payload["scenario"] = scenario
     elif op_id == "tg_config_stateful_interface":
         interfaces = payload.get("interfaces")
         if not isinstance(interfaces, list) or not interfaces:
@@ -601,6 +610,9 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 {"field": "tunables", "type": type(tunables).__name__},
             )
         payload["tunables"] = tunables
+        scenario = _validate_scenario_payload(payload.get("scenario"))
+        if scenario is not None:
+            payload["scenario"] = scenario
         _validate_composite_stream_params(payload)
     elif op_id == "tg_start_pcap_stream":
         pcap = payload.get("pcap")
@@ -650,6 +662,9 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 {"field": "tunables", "type": type(tunables).__name__},
             )
         payload["tunables"] = tunables
+        scenario = _validate_scenario_payload(payload.get("scenario"))
+        if scenario is not None:
+            payload["scenario"] = scenario
         settle_ms = payload.get("settle_ms", DEFAULT_SWITCH_SETTLE_MS)
         if (
             isinstance(settle_ms, bool)
@@ -811,11 +826,15 @@ def build_composite_stateful_payloads(
             "template": payload.get("template") or "http-attack",
             "tunables": payload.get("tunables") or {},
         }
+        if payload.get("scenario") is not None:
+            apply_payload["scenario"] = payload["scenario"]
     elif op_id == "tg_switch_stateful_profile":
         apply_payload = {
             "template": payload.get("template"),
             "tunables": payload.get("tunables") or {},
         }
+        if payload.get("scenario") is not None:
+            apply_payload["scenario"] = payload["scenario"]
     else:
         apply_payload = {
             "template": P2P_REPLAY_TEMPLATE,
@@ -1433,6 +1452,47 @@ def _validate_template_name(value: Any, *, field: str) -> str:
             "RUNNER_VALIDATION_FAILED",
             f"{field} must match ^[a-z0-9_-]+$.",
             {"field": field, "actual": value},
+        )
+    return value
+
+
+def _validate_scenario_payload(value: Any) -> dict[str, Any] | None:
+    """场景计划本地校验：字段形状与 routed/nat/transparent 语义。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "scenario must be a JSON object.",
+            {"field": "scenario", "type": type(value).__name__},
+        )
+    mode = value.get("mode", "routed")
+    if mode not in ("routed", "nat", "transparent"):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "scenario.mode must be routed, nat or transparent.",
+            {"field": "scenario.mode", "actual": mode},
+        )
+    if mode == "nat":
+        nat = value.get("nat")
+        if not isinstance(nat, dict):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "scenario.mode=nat requires scenario.nat object.",
+                {"field": "scenario.nat"},
+            )
+        nat_type = nat.get("type", "dnat")
+        if nat_type not in ("dnat", "snat", "dnat+snat", "nat66"):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "scenario.nat.type must be dnat, snat, dnat+snat or nat66.",
+                {"field": "scenario.nat.type", "actual": nat_type},
+            )
+    elif value.get("nat") is not None:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "scenario.nat is only valid when scenario.mode=nat.",
+            {"field": "scenario.nat"},
         )
     return value
 

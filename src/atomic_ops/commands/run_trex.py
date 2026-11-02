@@ -537,12 +537,20 @@ def _add_apply_stateful_template_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--template",
         required=True,
-        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services).",
+        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services, udp-dnat).",
     )
     parser.add_argument(
         "--tunables",
         default=None,
         help="JSON string of template-specific tunables (e.g. '{\"fsize\": 500}').",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports). "
+            "Kept separate from template tunables."
+        ),
     )
     _add_payload_args(parser)
 
@@ -571,6 +579,11 @@ def _add_start_custom_l7_stream_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help="JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports).",
+    )
     parser.add_argument(
         "--duration",
         type=int,
@@ -642,6 +655,14 @@ def _add_switch_stateful_profile_args(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=30,
         help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports), "
+            "passed to the apply step."
+        ),
     )
     parser.add_argument(
         "--settle-ms",
@@ -1062,6 +1083,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = json.loads(tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_start_stateful_stream":
         return {
@@ -1079,6 +1103,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_start_pcap_stream":
         return {
@@ -1101,6 +1128,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}

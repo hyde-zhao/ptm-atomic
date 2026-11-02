@@ -391,6 +391,7 @@ operations:
         user_id: "{{ params.user_id }}"
         template: "{{ params.template }}"
         tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
     response:
       success_status:
         - 200
@@ -442,6 +443,7 @@ operations:
         user_id: "{{ params.user_id }}"
         template: "{{ params.template }}"
         tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
     response:
       success_status:
         - 200
@@ -498,6 +500,7 @@ operations:
         user_id: "{{ params.user_id }}"
         template: "{{ params.template }}"
         tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
     response:
       success_status:
         - 200
