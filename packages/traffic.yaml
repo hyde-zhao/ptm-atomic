@@ -4,10 +4,11 @@ package_id: traffic
 display_name: Traffic
 description: >-
   Traffic generator operations for TRex STL template/stream lifecycle, ASTF
-  stateful application traffic (http/dns/ftp/mixed), custom L7 attack traffic,
-  pcap replay, profile switching with drain wait, multi-user port ownership,
-  and ownership query.
-version: "1.7.0"
+  stateful application traffic (http/dns/ftp/mixed), routed/NAT scenario plans
+  with VIP/backend address adaptation, custom L7 attack traffic, pcap replay,
+  profile switching with drain wait, multi-user port ownership, and ownership
+  query.
+version: "1.8.0"
 operations:
   - tg_acquire_ports
   - tg_config_interface
