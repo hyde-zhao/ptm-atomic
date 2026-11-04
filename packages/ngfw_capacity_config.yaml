@@ -3,12 +3,15 @@
 package_id: ngfw_capacity_config
 display_name: NGFW Capacity Configuration
 description: Capacity configuration contract operations for NGFW domains.
-version: "1.5.0"
+version: "1.9.0"
 operations:
   - fw_config_interface
   - fw_update_interface
   - fw_delete_interface
   - fw_delete_batch_interface
+  - fw_config_interface_pair
+  - fw_update_interface_pair
+  - fw_delete_interface_pair
   - fw_config_object
   - fw_update_object
   - fw_delete_object
@@ -93,6 +96,10 @@ operations:
   - fw_update_nat_static
   - fw_delete_nat_static
   - fw_update_nat_hitcount
+  - fw_update_nat_snat_priority
+  - fw_update_nat_dnat_priority
+  - fw_update_nat_serverload_priority
+  - fw_update_nat_static_priority
   - fw_config_ipsec_policy
   - fw_delete_ipsec_policy
   - fw_update_ipsec_port
@@ -116,6 +123,10 @@ operations:
   - fw_update_ippool_group
   - fw_delete_ippool_group
   - fw_delete_batch_ippool_group
+  - fw_config_ippool
+  - fw_update_ippool
+  - fw_delete_ippool
+  - fw_delete_batch_ippool
   - fw_config_ip6pool_group
   - fw_update_ip6pool_group
   - fw_delete_ip6pool_group
@@ -169,3 +180,30 @@ operations:
   - fw_config_domain_object
   - fw_delete_domain_object
   - fw_verify_domain_object
+  - fw_config_keyword
+  - fw_update_keyword
+  - fw_delete_batch_keyword
+  - fw_config_crl
+  - fw_download_crl
+  - fw_delete_batch_crl
+  - fw_config_dhcp_server
+  - fw_update_dhcp_server
+  - fw_disable_dhcp_server
+  - fw_delete_dhcp_server
+  - fw_delete_batch_dhcp_static_ip
+  - fw_config_dhcpv6_server
+  - fw_update_dhcpv6_server
+  - fw_disable_dhcpv6_server
+  - fw_delete_dhcpv6_server
+  - fw_delete_dhcpv6_static_ip
+  - fw_config_ips_rule
+  - fw_update_ips_rule
+  - fw_delete_ips_rule
+  - fw_delete_batch_ips_rule
+  - fw_config_ips_profile
+  - fw_update_ips_profile
+  - fw_delete_ips_profile
+  - fw_delete_batch_ips_profile
+  - fw_config_log_cache_set
+  - fw_config_log_time_set
+  - fw_clear_ips_log

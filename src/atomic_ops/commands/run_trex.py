@@ -78,6 +78,20 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_verify_loss_args,
                         ),
                         CommandSpec(
+                            name="start-capture",
+                            help="Start packet capture on a TRex port.",
+                            description="Start rx (default) or tx packet capture on a TRex port; pair with stop-capture.",
+                            handler=_run_start_capture,
+                            add_args=_add_start_capture_args,
+                        ),
+                        CommandSpec(
+                            name="stop-capture",
+                            help="Stop packet capture and return parsed packets.",
+                            description="Stop capture, return parsed packets (incl. ARP fields) and evaluate check_* assertions.",
+                            handler=_run_stop_capture,
+                            add_args=_add_stop_capture_args,
+                        ),
+                        CommandSpec(
                             name="release-ports",
                             help="Release TRex ports previously acquired by a user.",
                             description="Release TRex ports held by a user_id (all or a subset).",
@@ -99,11 +113,57 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_verify_ownership_args,
                         ),
                         CommandSpec(
+                            name="verify-health",
+                            help="Query trex-api health snapshot and verify engine reachability.",
+                            description=(
+                                "Composite-status health check: ASTF instance RPC probes, port "
+                                "link/status, running stateful streams and the runtime-state "
+                                "restore summary. Fails locally (STATE_INVALID style) unless "
+                                "status == 'ok'; use --allow-degraded to only read the snapshot."
+                            ),
+                            handler=_run_verify_health,
+                            add_args=_add_verify_health_args,
+                        ),
+                        CommandSpec(
                             name="config-stateful-interface",
                             help="Configure ASTF interfaces and learn gateway MACs.",
                             description="Configure ASTF IPv4 or IPv6 interfaces (set_l3_mode) and learn gateway MAC addresses via ARP.",
                             handler=_run_config_stateful_interface,
                             add_args=_add_config_stateful_interface_args,
+                        ),
+                        CommandSpec(
+                            name="config-stateful-virtual-interfaces",
+                            help="Create ASTF namespace virtual interfaces.",
+                            description=(
+                                "Create Linux namespace nodes (virtual interfaces) on ASTF ports. "
+                                "Service mode is enabled for the batch and restored afterwards."
+                            ),
+                            handler=_run_config_stateful_virtual_interfaces,
+                            add_args=_add_config_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="delete-stateful-virtual-interfaces",
+                            help="Delete ASTF namespace virtual interfaces.",
+                            description="Delete namespace nodes by port+mac (targeted remove_node).",
+                            handler=_run_delete_stateful_virtual_interfaces,
+                            add_args=_add_delete_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="verify-stateful-virtual-interfaces",
+                            help="Query ASTF namespace virtual interfaces.",
+                            description="Read namespace nodes and their IP/VLAN/MAC information.",
+                            handler=_run_verify_stateful_virtual_interfaces,
+                            add_args=_add_verify_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="resolve-stateful-gateway",
+                            help="Resolve ASTF gateways via ARP/ND.",
+                            description=(
+                                "Resolve explicit gateway targets via ARP (IPv4) or ND (IPv6) "
+                                "and return the DMAC for each target."
+                            ),
+                            handler=_run_resolve_stateful_gateway,
+                            add_args=_add_resolve_stateful_gateway_args,
                         ),
                         CommandSpec(
                             name="apply-stateful-template",
@@ -118,6 +178,42 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             description="Start ASTF stateful traffic from a loaded profile.",
                             handler=_run_start_stateful_stream,
                             add_args=_add_start_stateful_stream_args,
+                        ),
+                        CommandSpec(
+                            name="start-custom-l7-stream",
+                            help="Apply a custom L7 ASTF template and start traffic.",
+                            description=(
+                                "Composite operation: apply a custom L7 ASTF template "
+                                "(http-attack or ftp-auth) with tunables, then start "
+                                "stateful traffic. Apply failure aborts before start."
+                            ),
+                            handler=_run_start_custom_l7_stream,
+                            add_args=_add_start_custom_l7_stream_args,
+                        ),
+                        CommandSpec(
+                            name="start-pcap-stream",
+                            help="Apply the p2p-replay ASTF template and start pcap replay.",
+                            description=(
+                                "Composite operation: apply the p2p-replay ASTF template "
+                                "with a pcap basename and cps, then start stateful traffic. "
+                                "Apply failure aborts before start."
+                            ),
+                            handler=_run_start_pcap_stream,
+                            add_args=_add_start_pcap_stream_args,
+                        ),
+                        CommandSpec(
+                            name="switch-stateful-profile",
+                            help="Switch the ASTF profile and (re)start traffic.",
+                            description=(
+                                "Composite operation: idempotent stop, drain wait "
+                                "(settle-ms), apply any deployed ASTF template with "
+                                "tunables, then start stateful traffic. Use it to switch "
+                                "between templates (e.g. udp-dnat <-> http-simple) or to "
+                                "restart the same profile without a Transmitting-state "
+                                "apply failure. Apply failure aborts before start."
+                            ),
+                            handler=_run_switch_stateful_profile,
+                            add_args=_add_switch_stateful_profile_args,
                         ),
                         CommandSpec(
                             name="verify-stateful-metrics",
@@ -300,7 +396,91 @@ def _add_verify_loss_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_capture_common_args(parser: argparse.ArgumentParser) -> None:
+    """start/stop capture 共用的定位参数（与已有 start/stop stream 同形）。"""
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", required=True, help="Comma-separated TRex port IDs occupied by this operation.")
+    parser.add_argument("--rxport", required=True, help="TRex port ID that receives traffic (default capture port).")
+    parser.add_argument("--txport", help="TRex port ID that transmits traffic (required when capturing tx).")
+    parser.add_argument(
+        "--capture-port",
+        choices=("rx", "tx"),
+        help="Which port to capture: rx (default) or tx. Must match between start and stop.",
+    )
+
+
+def _add_start_capture_args(parser: argparse.ArgumentParser) -> None:
+    _add_capture_common_args(parser)
+    _add_payload_args(parser)
+
+
+def _add_stop_capture_args(parser: argparse.ArgumentParser) -> None:
+    _add_capture_common_args(parser)
+    # check_* 传哪个验哪个；不传的项不参与判定（观测模式）。
+    # ⚠️ check 不通过时服务端返回失败 envelope（STATE_MISMATCH），断言才能驱动用例 PASS/FAIL。
+    parser.add_argument("--check-vlan", type=int, help="Every captured packet must carry this VLAN tag.")
+    no_vlan = parser.add_mutually_exclusive_group()
+    no_vlan.add_argument("--check-no-vlan", dest="check_no_vlan", action="store_true", default=None,
+                         help="Every captured packet must be untagged.")
+    no_vlan.add_argument("--check-vlan-present", dest="check_no_vlan", action="store_false",
+                         help="Captured packets must carry a VLAN tag (inverse of --check-no-vlan).")
+    fragment = parser.add_mutually_exclusive_group()
+    fragment.add_argument("--check-fragment", dest="check_fragment", action="store_true", default=None,
+                          help="Fragmented packets must be present.")
+    fragment.add_argument("--check-no-fragment", dest="check_fragment", action="store_false",
+                          help="Fragmented packets must be absent.")
+    parser.add_argument("--check-l4-protocol", choices=("tcp", "udp"), help="L4 protocol must be tcp or udp.")
+    parser.add_argument("--check-ip-version", type=int, choices=(4, 6), help="IP version must be 4 or 6.")
+    parser.add_argument("--check-min-packets", type=int, help="At least this many packets must be captured.")
+    parser.add_argument("--check-arp-opcode", type=int, choices=(1, 2),
+                        help="Every ARP packet must have this opcode (1=request, 2=reply) and at least one must exist.")
+    parser.add_argument("--check-arp-sender-ips",
+                        help="Comma-separated ARP sender IPs; each must appear at least once in the capture "
+                             "(asserts 'all interface addresses are sent' / Bug-226456 missing-IP regression).")
+    parser.add_argument("--check-eth-dst",
+                        help="At least one captured packet must have this destination MAC (case-insensitive). "
+                             "Used for static-ARP DMAC-rewrite assertions; requires the capture port to be "
+                             "acquired (promiscuous) or the frame to be broadcast.")
+    # 2026-10-26 DNAT P2：客户端本地断言（trex-api 不认这两个字段，故不下发，只在
+    # 拿到 packets[] 后本地判定；避免受 TG 部署版本影响）。
+    parser.add_argument("--check-no-arp", action="store_true", default=None,
+                        help="Client-side check: no ARP packets may be present in the capture.")
+    parser.add_argument("--check-arp-target-ips",
+                        help="Client-side check: comma-separated ARP target IPs; each must appear at least "
+                             "once among captured ARP packets.")
+    parser.add_argument("--check-dst-ip-min",
+                        help="Client-side check: comma-separated 'IP=MIN' entries; each destination IP "
+                             "must appear at least MIN times among captured packets (load-balance nodes).")
+    parser.add_argument("--check-dst-ip-max",
+                        help="Client-side check: comma-separated 'IP=MAX' entries; each destination IP "
+                             "must appear at most MAX times among captured packets (removed node = 0).")
+    parser.add_argument("--check-dst-ip-count", type=int,
+                        help="Client-side check: exactly this many distinct destination IPs must appear "
+                             "among captured packets (server-load hash pinning / multi-node spread).")
+    _add_payload_args(parser)
+
+
+def _run_start_capture(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_start_capture")
+
+
+def _run_stop_capture(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_stop_capture")
+
+
 def _add_verify_ownership_args(parser: argparse.ArgumentParser) -> None:
+    _add_payload_args(parser)
+
+
+def _add_verify_health_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help=(
+            "Only read the health snapshot; do not fail when status is "
+            "degraded/down (default: require status == 'ok')."
+        ),
+    )
     _add_payload_args(parser)
 
 
@@ -324,17 +504,53 @@ def _add_config_stateful_interface_args(parser: argparse.ArgumentParser) -> None
     _add_payload_args(parser)
 
 
+def _add_config_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interfaces: port, mac, ip/gateway, ipv6/gwv6, vlan.")
+    _add_payload_args(parser)
+
+
+def _add_delete_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interface keys: port, mac.")
+    _add_payload_args(parser)
+
+
+def _add_verify_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", default=None,
+                        help="Comma-separated logical port names to query (default: TE2_1,TE2_3).")
+    _add_payload_args(parser)
+
+
+def _add_resolve_stateful_gateway_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--targets", required=True,
+                        help="JSON array of targets: family, port, src_ip, gateway, vlan, src_mac, refresh.")
+    _add_payload_args(parser)
+
+
 def _add_apply_stateful_template_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
         "--template",
         required=True,
-        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services).",
+        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services, udp-dnat).",
     )
     parser.add_argument(
         "--tunables",
         default=None,
         help="JSON string of template-specific tunables (e.g. '{\"fsize\": 500}').",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports). "
+            "Kept separate from template tunables."
+        ),
     )
     _add_payload_args(parser)
 
@@ -346,6 +562,120 @@ def _add_start_stateful_stream_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_start_custom_l7_stream_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--template",
+        choices=("http-attack", "ftp-auth"),
+        default="http-attack",
+        help="Custom L7 ASTF template to apply and start (default http-attack).",
+    )
+    parser.add_argument(
+        "--tunables",
+        default=None,
+        help=(
+            "JSON object of template-specific tunables, passed unchanged to "
+            "tg_apply_stateful_template (e.g. '{\"method\":\"POST\",\"uri\":\"/login\"}')."
+        ),
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help="JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports).",
+    )
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    _add_payload_args(parser)
+
+
+def _add_start_pcap_stream_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--pcap",
+        required=False,
+        default=None,
+        help=(
+            "pcap basename under the TG avl directory (no path separators or '..'). "
+            "Required unless --payload-json/--payload-file is given."
+        ),
+    )
+    parser.add_argument(
+        "--cps",
+        type=float,
+        default=10,
+        help="Connections per second for pcap replay (default 10).",
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--client-ip",
+        default=None,
+        help="Client-side IP for the p2p-replay template (ASTF profile requires it).",
+    )
+    parser.add_argument(
+        "--server-ip",
+        default=None,
+        help="Server-side IP for the p2p-replay template (ASTF profile requires it).",
+    )
+    _add_payload_args(parser)
+
+
+def _add_switch_stateful_profile_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--template",
+        required=False,
+        default=None,
+        help=(
+            "Any ASTF template registered on trex-api (e.g. udp-dnat, http-simple, "
+            "mixed-services). Required unless --payload-json/--payload-file is given."
+        ),
+    )
+    parser.add_argument(
+        "--tunables",
+        default=None,
+        help=(
+            "JSON object of template-specific tunables, passed unchanged to "
+            "tg_apply_stateful_template (e.g. '{\"client_ip\":\"83.0.0.2\"}')."
+        ),
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports), "
+            "passed to the apply step."
+        ),
+    )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=1500,
+        help=(
+            "Drain wait in milliseconds between the idempotent stop and apply "
+            "(0-10000, default 1500)."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -353,6 +683,17 @@ def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Maximum allowed loss ratio. If omitted, only returns stats.",
+    )
+    parser.add_argument(
+        "--port-max-loss",
+        type=float,
+        default=None,
+        help=(
+            "Maximum allowed PORT-level loss as a percentage (0-100), judged by "
+            "two-way per-port reconciliation (port0 tx vs port1 rx and vice "
+            "versa). Independent of --max-loss (L7 throughput). If omitted, the "
+            "port_loss diagnostic section is still returned but not judged."
+        ),
     )
     _add_payload_args(parser)
 
@@ -410,8 +751,28 @@ def _run_verify_ownership(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_verify_ownership")
 
 
+def _run_verify_health(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_health")
+
+
 def _run_config_stateful_interface(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_config_stateful_interface")
+
+
+def _run_config_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_config_stateful_virtual_interfaces")
+
+
+def _run_delete_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_delete_stateful_virtual_interfaces")
+
+
+def _run_verify_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_stateful_virtual_interfaces")
+
+
+def _run_resolve_stateful_gateway(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_resolve_stateful_gateway")
 
 
 def _run_apply_stateful_template(args: argparse.Namespace) -> int:
@@ -420,6 +781,18 @@ def _run_apply_stateful_template(args: argparse.Namespace) -> int:
 
 def _run_start_stateful_stream(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_start_stateful_stream")
+
+
+def _run_start_custom_l7_stream(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_start_custom_l7_stream")
+
+
+def _run_start_pcap_stream(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_start_pcap_stream")
+
+
+def _run_switch_stateful_profile(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_switch_stateful_profile")
 
 
 def _run_verify_stateful_metrics(args: argparse.Namespace) -> int:
@@ -471,6 +844,7 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
             )
+            _apply_local_capture_checks(op_id, args, result)
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
@@ -478,6 +852,115 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: dict[str, Any]) -> None:
+    """在客户端评估 trex-api 未支持的 capture 断言（2026-10-26 DNAT P2）。
+
+    trex-api 的 check_* 由服务端评估并回显 checks[]；新增断言需要升级 TG 服务，
+    而现场部署存在漂移（见 [[tg-trexapi-deploy-drift]]）。这里利用响应中已有的
+    packets[]（含 is_arp / arp_target_ip）在 CLI 侧判定，不影响既有 check_* 通道。
+    """
+    if op_id != "tg_stop_capture":
+        return
+    no_arp = getattr(args, "check_no_arp", None)
+    target_ips = getattr(args, "check_arp_target_ips", None)
+    dst_min = getattr(args, "check_dst_ip_min", None)
+    dst_max = getattr(args, "check_dst_ip_max", None)
+    dst_count = getattr(args, "check_dst_ip_count", None)
+    if not no_arp and not target_ips and not dst_min and not dst_max and dst_count is None:
+        return
+    data = result.get("response") or {}
+    packets = data.get("packets") or []
+    arp_packets = [p for p in packets if isinstance(p, dict) and p.get("is_arp")]
+    local_checks: list[dict[str, Any]] = result.setdefault("local_checks", [])
+    if no_arp:
+        if arp_packets:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains ARP packets but none were expected.",
+                {"op_id": op_id, "arp_count": len(arp_packets),
+                 "arp_target_ips": [p.get("arp_target_ip") for p in arp_packets]},
+            )
+        local_checks.append({"name": "no_arp", "passed": True, "expected": 0, "actual": 0})
+    if target_ips:
+        wanted = [item.strip() for item in str(target_ips).split(",") if item.strip()]
+        actual = [p.get("arp_target_ip") for p in arp_packets]
+        missing = [item for item in wanted if item not in actual]
+        if missing:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP target IP(s).",
+                {"op_id": op_id, "expected": wanted, "actual": actual, "missing": missing},
+            )
+        local_checks.append({"name": "arp_target_ips", "passed": True,
+                             "expected": wanted, "actual": actual})
+    if dst_min or dst_max or dst_count is not None:
+        counts: dict[str, int] = {}
+        for p in packets:
+            if isinstance(p, dict):
+                ip = p.get("dst_ip")
+                if ip:
+                    counts[ip] = counts.get(ip, 0) + 1
+
+        def _parse_pairs(raw: str) -> list[tuple[str, int]]:
+            pairs: list[tuple[str, int]] = []
+            for item in str(raw).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if "=" not in item:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture checks must use IP=COUNT entries.",
+                        {"op_id": op_id, "entry": item},
+                    )
+                ip, _, count = item.partition("=")
+                try:
+                    pairs.append((ip.strip(), int(count)))
+                except ValueError as exc:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture check count is not an integer.",
+                        {"op_id": op_id, "entry": item},
+                    ) from exc
+            return pairs
+
+        if dst_min:
+            wanted_min = _parse_pairs(dst_min)
+            low = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_min
+                   if counts.get(ip, 0) < n]
+            if low:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture is missing expected destination-IP packets.",
+                    {"op_id": op_id, "expected_min": wanted_min, "actual": counts,
+                     "below_min": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in low]},
+                )
+            local_checks.append({"name": "dst_ip_min", "passed": True,
+                                 "expected": wanted_min, "actual": counts})
+        if dst_max:
+            wanted_max = _parse_pairs(dst_max)
+            high = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_max
+                    if counts.get(ip, 0) > n]
+            if high:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture has more packets than expected for a destination IP.",
+                    {"op_id": op_id, "expected_max": wanted_max, "actual": counts,
+                     "above_max": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in high]},
+                )
+            local_checks.append({"name": "dst_ip_max", "passed": True,
+                                 "expected": wanted_max, "actual": counts})
+        if dst_count is not None and len(counts) != dst_count:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture destination-IP distinct count does not match.",
+                {"op_id": op_id, "expected_count": dst_count, "actual": counts},
+            )
+        if dst_count is not None:
+            local_checks.append({"name": "dst_ip_count", "passed": True,
+                                 "expected": dst_count, "actual": len(counts)})
 
 
 def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
@@ -491,6 +974,28 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         return params
     if op_id == "tg_verify_ownership":
         return {}
+    if op_id in {"tg_start_capture", "tg_stop_capture"}:
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "ports": _parse_ports(getattr(args, "ports", "")),
+            "rxport": getattr(args, "rxport", None),
+        }
+        for key in ("txport", "capture_port"):
+            value = getattr(args, key, None)
+            if value is not None:
+                params[key] = value
+        if op_id == "tg_stop_capture":
+            # check_* 传哪个验哪个；None（未传）不进 payload，服务端不参与判定
+            for key in ("check_vlan", "check_no_vlan", "check_fragment", "check_l4_protocol",
+                        "check_ip_version", "check_min_packets", "check_arp_opcode",
+                        "check_eth_dst", "check_arp_sender_ips"):
+                value = getattr(args, key, None)
+                if value is not None:
+                    # check_arp_sender_ips 是列表语义，CLI 收逗号串 -> 拆成 list
+                    if key == "check_arp_sender_ips" and isinstance(value, str):
+                        value = [item.strip() for item in value.split(",") if item.strip()]
+                    params[key] = value
+        return params
     if op_id == "tg_query_port_status":
         params: dict[str, Any] = {"user_id": getattr(args, "user_id", "default")}
         ports_str = getattr(args, "ports", None)
@@ -549,6 +1054,27 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "user_id": getattr(args, "user_id", "default"),
             "interfaces": _parse_interfaces(getattr(args, "interfaces", "")),
         }
+    if op_id == "tg_config_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_delete_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_verify_stateful_virtual_interfaces":
+        params = {"user_id": getattr(args, "user_id", "default")}
+        ports_str = getattr(args, "ports", None)
+        if ports_str:
+            params["ports"] = _parse_ports(ports_str)
+        return params
+    if op_id == "tg_resolve_stateful_gateway":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "targets": _parse_json_list("targets", getattr(args, "targets", "")),
+        }
     if op_id == "tg_apply_stateful_template":
         params: dict[str, Any] = {
             "user_id": getattr(args, "user_id", "default"),
@@ -557,6 +1083,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = json.loads(tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_start_stateful_stream":
         return {
@@ -564,12 +1093,56 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "mult": getattr(args, "mult", 1),
             "duration": getattr(args, "duration", -1),
         }
+    if op_id == "tg_start_custom_l7_stream":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "template": getattr(args, "template", "http-attack"),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+        }
+        tunables_str = getattr(args, "tunables", None)
+        if tunables_str:
+            params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
+        return params
+    if op_id == "tg_start_pcap_stream":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "pcap": getattr(args, "pcap", None),
+            "cps": getattr(args, "cps", 10),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+            "client_ip": getattr(args, "client_ip", None),
+            "server_ip": getattr(args, "server_ip", None),
+        }
+    if op_id == "tg_switch_stateful_profile":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "template": getattr(args, "template", None),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+            "settle_ms": getattr(args, "settle_ms", 1500),
+        }
+        tunables_str = getattr(args, "tunables", None)
+        if tunables_str:
+            params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
+        return params
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}
         max_loss = getattr(args, "max_loss", None)
         if max_loss is not None:
             params["max_loss"] = max_loss
+        port_max_loss = getattr(args, "port_max_loss", None)
+        if port_max_loss is not None:
+            params["port_max_loss"] = port_max_loss
         return params
+    if op_id == "tg_verify_health":
+        return {"require_ok": not getattr(args, "allow_degraded", False)}
     if op_id in {"tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         return {"user_id": getattr(args, "user_id", "default")}
     return {}
@@ -616,6 +1189,43 @@ def _parse_expect_ports(value: str) -> list[dict[str, Any]]:
             "RUNNER_VALIDATION_FAILED",
             "expect-ports must be a JSON array of {port, ratio} objects.",
             {"field": "expect_ports"},
+        )
+    return parsed
+
+
+def _parse_json_object(field: str, value: str) -> dict[str, Any]:
+    """解析 JSON 对象参数（tunables 等）：拒绝非对象根节点。"""
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON object.",
+            {"field": field, "reason": exc.msg},
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON object.",
+            {"field": field, "type": type(parsed).__name__},
+        )
+    return parsed
+
+
+def _parse_json_list(field: str, value: str) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array.",
+            {"field": field, "reason": exc.msg},
+        ) from exc
+    if not isinstance(parsed, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array of objects.",
+            {"field": field},
         )
     return parsed
 

@@ -21,7 +21,8 @@ parameters:
     required: true
     description: >-
       Hit counter clear request. val.type selects the NAT family (snat, dnat,
-      or static) and val.is_ipv6 selects the address family. The captured
+      static, or dnat for the server-load model) and val.is_ipv6 selects the
+      address family. The captured
       requests always carried id 0; val.rule_ids optionally narrows the clear
       to specific rule ids.
   idempotency_key:

@@ -62,7 +62,12 @@ def build_acl_policy_payload(
     service_is_group: bool = False,
     src_dns: str | None = None,
     dst_dns: str | None = None,
-    entry_id: int | str = 0,
+    entry_id: int | str | None = 0,
+    sec_obj_data: list[dict[str, Any]] | None = None,
+    ips_enabled: bool | None = None,
+    ips_profile_id: int | str | None = None,
+    ips_profile_name: str | None = None,
+    full_val: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造控制策略 config/update 的请求 body。
 
@@ -71,12 +76,46 @@ def build_acl_policy_payload(
 
     src_dns/dst_dns 为域名对象名（domainpool 对象的 name），引用后策略按
     解析流量匹配；缺省 any 表示不按域名匹配。
+
+    full_val（2026-10-26，restore_snapshot 回滚通道）：提供时**整体替换** val，
+    不再由散字段构造（上游 atom 的 rollback_apply.input_from=pre_snapshot.full_config）。
+    此时 name 可省略，其余结构化 flag 被忽略。
+
+    IPS 集成（ips-api.md 抓包，/api/v1/ip4policy/fwaclconf 与
+    /api/v1/ip6policy/fwaclconf 的 POST body）：
+    - sec_obj_data 是设备原始安全配置引用列表，IPS 条目形如
+      {profile_id: 1003, profile_name: "所有1", model_name: "ips"}；
+    - ips_enabled/ips_profile_id/ips_profile_name 是编排便捷字段：
+      ips_enabled=true 时必须同时给出 profile id 与 name，runner 生成同形
+      的单条 IPS sec_obj_data；false 表示不引用 IPS；
+    - 四者全空时保持历史行为，发送空列表 []（向后兼容）。
     """
+    if full_val is not None:
+        if not isinstance(full_val, dict) or not full_val:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "full_val must be a non-empty object.",
+                {"field": "val"},
+            )
+        val: dict[str, Any] = dict(full_val)
+        if entry_id is not None:
+            entry_id = _validate_non_negative_int("id", entry_id)
+            return {"id": entry_id, "val": val}
+        return {"val": val}
     _validate_non_empty("name", name)
     _validate_policy_type(policy_type)
+    resolved_sec_obj_data = _resolve_sec_obj_data(
+        sec_obj_data=sec_obj_data,
+        ips_enabled=ips_enabled,
+        ips_profile_id=ips_profile_id,
+        ips_profile_name=ips_profile_name,
+    )
     val: dict[str, Any] = {
         "enable": enable,
-        "do_reset": False,
+        # do_reset：设备固件（DAS-TGFW-G3300-HU，2026-10-12 实测）以
+        # `unknown field "do_reset" in ligato.ip4policyproto.ip4_policy_conf` 拒绝该字段
+        # （exit=48 RUNNER_CONFIG_REJECTED）⇒ 不发送；历史 2026-09-23 该字段曾被接受，
+        # 属固件口径变更。若后续机型需要，改由 adapter 模板按型号条件注入。
         "session_switch": False,
         "action": action,
         "session_time": 0,
@@ -98,12 +137,127 @@ def build_acl_policy_payload(
         "applist": [],
         "userlist": [],
         "app_tag_name": [],
-        "sec_obj_data": [],
+        "sec_obj_data": resolved_sec_obj_data,
     }
     if entry_id is not None:
         entry_id = _validate_non_negative_int("id", entry_id)
         return {"id": entry_id, "val": val}
     return {"val": val}
+
+
+def _resolve_sec_obj_data(
+    *,
+    sec_obj_data: list[dict[str, Any]] | None,
+    ips_enabled: bool | None,
+    ips_profile_id: int | str | None,
+    ips_profile_name: str | None,
+) -> list[dict[str, Any]]:
+    """解析安全配置引用列表，兼容原始列表与 IPS 便捷字段。"""
+    has_ips_convenience = (
+        ips_enabled is not None or ips_profile_id is not None or ips_profile_name is not None
+    )
+    if sec_obj_data is not None and has_ips_convenience:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "sec_obj_data and the IPS convenience fields cannot be used together.",
+            {"fields": ["sec_obj_data", "ips_enabled", "ips_profile_id", "ips_profile_name"]},
+        )
+    if sec_obj_data is not None:
+        return _validate_sec_obj_data(sec_obj_data)
+    if not has_ips_convenience:
+        # 历史行为：不引用任何安全配置模板。
+        return []
+    if ips_enabled is False:
+        if ips_profile_id is not None or ips_profile_name is not None:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "ips_enabled=false cannot be combined with an IPS profile reference.",
+                {"fields": ["ips_enabled", "ips_profile_id", "ips_profile_name"]},
+            )
+        return []
+    if ips_profile_id is None or ips_profile_name is None:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Enabling IPS requires both ips_profile_id and ips_profile_name.",
+            {"fields": ["ips_profile_id", "ips_profile_name"]},
+        )
+    profile_id = _validate_ips_profile_id(ips_profile_id)
+    profile_name = str(ips_profile_name).strip()
+    if not profile_name:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ips_profile_name must be non-empty.",
+            {"field": "ips_profile_name"},
+        )
+    return [{"profile_id": profile_id, "profile_name": profile_name, "model_name": "ips"}]
+
+
+def _validate_sec_obj_data(sec_obj_data: Any) -> list[dict[str, Any]]:
+    if not isinstance(sec_obj_data, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "sec_obj_data must be a list of security-profile reference objects.",
+            {"field": "sec_obj_data", "received_type": type(sec_obj_data).__name__},
+        )
+    validated: list[dict[str, Any]] = []
+    for index, item in enumerate(sec_obj_data):
+        if not isinstance(item, dict):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Each sec_obj_data entry must be an object.",
+                {"field": "sec_obj_data", "index": index},
+            )
+        missing = [
+            key
+            for key in ("profile_id", "profile_name", "model_name")
+            if key not in item
+        ]
+        if missing:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Each sec_obj_data entry requires profile_id, profile_name and model_name.",
+                {"field": "sec_obj_data", "index": index, "missing": missing},
+            )
+        profile_name = str(item.get("profile_name")).strip()
+        model_name = str(item.get("model_name")).strip()
+        if not profile_name or not model_name:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "sec_obj_data profile_name and model_name must be non-empty.",
+                {"field": "sec_obj_data", "index": index},
+            )
+        validated.append(
+            {
+                "profile_id": _validate_ips_profile_id(item.get("profile_id")),
+                "profile_name": profile_name,
+                "model_name": model_name,
+            }
+        )
+    return validated
+
+
+def _validate_ips_profile_id(value: Any) -> int:
+    if isinstance(value, bool):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ips profile_id must be a positive integer.",
+            {"field": "profile_id", "value": value},
+        )
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ips profile_id must be a positive integer.",
+            {"field": "profile_id", "value": value},
+        ) from exc
+    if parsed < 1:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ips profile_id must be positive.",
+            {"field": "profile_id", "value": value},
+        )
+    return parsed
 
 
 def build_acl_policy_delete_payload(*, entry_id: int | str) -> dict[str, int]:
@@ -315,7 +469,69 @@ def execute_acl_policy(
         "response": response_payload,
     }
     result.update(_extract_acl_policy_summary(op_id, response_payload))
+    # 2026-10-22：设备 config/update 响应仅 {"msg":"success"}，不含策略 id。
+    # 创建/更新成功后按 name 回查一次，把 acl_policy_id 兑现在 data 里——用例
+    # ${STEP-N.acl_policy_id} 引用依赖该字段，缺失会让后续 update/delete 步
+    # 在命令下发前就被 VALIDATION_FAILED 拦下。
+    if op_id in ("fw_config_acl_policy", "fw_update_acl_policy") and "acl_policy_id" not in result:
+        effective_name = _extract_policy_name(payload, policy_name)
+        if effective_name:
+            try:
+                resolved_id = _query_acl_policy_id(
+                    base_url=base_url,
+                    policy_type=policy_type,
+                    policy_name=effective_name,
+                    headers=headers,
+                    verify_tls=verify_tls,
+                    timeout=timeout,
+                )
+            except Exception:  # noqa: BLE001 - 回查失败不得把创建成功改判为失败
+                resolved_id = None
+            if resolved_id is not None:
+                result["acl_policy_id"] = resolved_id
+                result["acl_policy_name"] = effective_name
     return result
+
+
+def _extract_policy_name(payload: Any, fallback: str = "") -> str:
+    """从创建/更新载荷里取策略名（val.name / payload.name / 顶层 name）。"""
+    if fallback:
+        return fallback
+    if not isinstance(payload, dict):
+        return ""
+    for container in ("val", "payload", "body", "data"):
+        inner = payload.get(container)
+        if isinstance(inner, dict) and isinstance(inner.get("name"), str) and inner["name"]:
+            return inner["name"]
+    name = payload.get("name")
+    return name if isinstance(name, str) else ""
+
+
+def _query_acl_policy_id(
+    *,
+    base_url: str,
+    policy_type: str,
+    policy_name: str,
+    headers: dict[str, str],
+    verify_tls: bool,
+    timeout: float,
+) -> Any:
+    """按 name 回查策略 id（config/update 响应不含 id 时的兜底）。"""
+    url = f"{normalize_base_url(base_url)}{_policy_resource(policy_type)}?" + urlencode(
+        {"page": 1, "size": 50, "policy_name": policy_name}
+    )
+    status_code, response_payload, _text = request_json(
+        "GET", url, headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls
+    )
+    if status_code not in GET_SUCCESS_STATUS or not isinstance(response_payload, dict):
+        return None
+    vals = response_payload.get("vals")
+    if not isinstance(vals, list):
+        return None
+    for item in vals:
+        if isinstance(item, dict) and item.get("name") == policy_name and item.get("id") is not None:
+            return item["id"]
+    return vals[0].get("id") if vals and isinstance(vals[0], dict) else None
 
 
 def _extract_acl_policy_summary(op_id: str, response_payload: Any) -> dict[str, Any]:

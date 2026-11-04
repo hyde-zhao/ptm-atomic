@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 from typing import Any
 
 from atomic_ops.commands import CommandSpec
@@ -43,7 +45,21 @@ def _add_policy_type(parser: argparse.ArgumentParser) -> None:
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     _add_policy_type(parser)
-    parser.add_argument("--name", required=True, help="Control-policy name.")
+    # 2026-10-26（exec-20261026-ips-fail22 / DFX-031）：--name 由 required 改为条件必填。
+    # 上游 atom 的 rollback_strategy=restore_snapshot(rollback_apply.input_from=
+    # pre_snapshot.full_config) 回放时只带 --id + --val-json，不带 --name；
+    # 静态 required 会让回滚命令在 argparse 阶段被杀（清理恒失败）。缺 name 的校验
+    # 下沉到 build_acl_policy_payload（非 val 回放路径仍强制非空）。
+    parser.add_argument("--name", required=False, help="Control-policy name (required unless --val-json is given).")
+    parser.add_argument(
+        "--val-json",
+        default=None,
+        help=(
+            "Complete val object (JSON) replayed verbatim; used by pre_snapshot "
+            "rollback (restore_snapshot). When given, structured flags are ignored "
+            "and --name may be omitted."
+        ),
+    )
     enable_group = parser.add_mutually_exclusive_group()
     enable_group.add_argument("--enable", dest="acl_policy_enable", action="store_true", default=True, help="Enable the control policy (default).")
     enable_group.add_argument("--disable", dest="acl_policy_enable", action="store_false", help="Disable the control policy.")
@@ -61,6 +77,32 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--service-is-group", action="store_true", help="Treat --service as a service-group name.")
     parser.add_argument("--src-dns", default="", help="Source domain-object (domainpool) name to match; empty means any.")
     parser.add_argument("--dst-dns", default="", help="Destination domain-object (domainpool) name to match; empty means any.")
+    # IPS 集成：ips-api.md 抓包中 fwaclconf 的 val.sec_obj_data 可携带
+    # {profile_id, profile_name, model_name:"ips"}。便捷字段与原始列表二选一。
+    ips_enable_group = parser.add_mutually_exclusive_group()
+    ips_enable_group.add_argument(
+        "--ips-enabled",
+        dest="acl_policy_ips_enabled",
+        action="store_true",
+        default=None,
+        help="Apply an IPS profile reference; requires --ips-profile-id and --ips-profile-name.",
+    )
+    ips_enable_group.add_argument(
+        "--no-ips",
+        dest="acl_policy_ips_enabled",
+        action="store_false",
+        help="Do not apply any IPS profile reference (empty sec_obj_data).",
+    )
+    parser.add_argument("--ips-profile-id", help="IPS protection-profile id to reference when IPS is enabled.")
+    parser.add_argument("--ips-profile-name", help="IPS protection-profile name to reference when IPS is enabled.")
+    parser.add_argument(
+        "--sec-obj-data-json",
+        help='Raw sec_obj_data JSON list, for example [{"profile_id":1003,"profile_name":"all","model_name":"ips"}].',
+    )
+    parser.add_argument(
+        "--sec-obj-data-file",
+        help="Path to a JSON file containing the raw sec_obj_data list.",
+    )
 
 
 def _add_update_args(parser: argparse.ArgumentParser) -> None:
@@ -134,6 +176,23 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
 
         if op_id in {"fw_config_acl_policy", "fw_update_acl_policy"}:
             entry_id = _single_arg(args, "id") if op_id == "fw_update_acl_policy" else None
+            full_val = None
+            raw_val = getattr(args, "val_json", None)
+            if raw_val:
+                try:
+                    full_val = json.loads(raw_val)
+                except json.JSONDecodeError as exc:
+                    raise RunnerError(
+                        "VALIDATION_FAILED",
+                        f"--val-json is not valid JSON: {exc}",
+                        {"field": "val_json"},
+                    ) from exc
+                if not isinstance(full_val, dict) or not full_val:
+                    raise RunnerError(
+                        "VALIDATION_FAILED",
+                        "--val-json must be a non-empty JSON object.",
+                        {"field": "val_json"},
+                    )
             payload = build_acl_policy_payload(
                 policy_type=policy_type,
                 name=getattr(args, "name"),
@@ -153,6 +212,11 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
                 src_dns=getattr(args, "src_dns", "") or None,
                 dst_dns=getattr(args, "dst_dns", "") or None,
                 entry_id=entry_id,
+                sec_obj_data=_load_sec_obj_data(args),
+                ips_enabled=getattr(args, "acl_policy_ips_enabled", None),
+                ips_profile_id=getattr(args, "ips_profile_id", None),
+                ips_profile_name=getattr(args, "ips_profile_name", None),
+                full_val=full_val,
             )
         elif op_id == "fw_delete_acl_policy":
             payload = build_acl_policy_delete_payload(entry_id=_single_arg(args, "id"))
@@ -196,3 +260,39 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _load_sec_obj_data(args: argparse.Namespace) -> list[dict[str, Any]] | None:
+    """加载原始 sec_obj_data JSON 列表；未提供时返回 None。"""
+    raw_json = getattr(args, "sec_obj_data_json", None)
+    raw_file = getattr(args, "sec_obj_data_file", None)
+    if raw_json and raw_file:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "--sec-obj-data-json and --sec-obj-data-file cannot be used together.",
+            {"fields": ["sec_obj_data_json", "sec_obj_data_file"]},
+        )
+    if not raw_json and not raw_file:
+        return None
+    try:
+        raw = Path(raw_file).read_text(encoding="utf-8") if raw_file else str(raw_json)
+        value = json.loads(raw)
+    except OSError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "sec_obj_data file cannot be read.",
+            {"path": raw_file, "reason": exc.__class__.__name__},
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "sec_obj_data must be valid JSON.",
+            {"reason": exc.msg},
+        ) from exc
+    if not isinstance(value, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "sec_obj_data JSON root must be a list.",
+            {"type": type(value).__name__},
+        )
+    return value

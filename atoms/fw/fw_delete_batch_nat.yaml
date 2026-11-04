@@ -17,8 +17,9 @@ parameters:
     required: true
     description: >-
       Batch delete request with DELETE items. Each item names the target NAT
-      endpoint in resource (/api/v1/natsnat, /api/v1/iterate/natdnat, or
-      /api/v1/natstatic) and carries body.id as a non-empty list.
+      endpoint in resource (/api/v1/natsnat, /api/v1/iterate/natdnat,
+      /api/v1/natdnat for server load, or /api/v1/natstatic) and carries
+      body.id as a non-empty list.
 inputs:
   session_ref: "<session-ref>"
   config_domain: nat

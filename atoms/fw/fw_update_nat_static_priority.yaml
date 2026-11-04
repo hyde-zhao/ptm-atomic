@@ -1,0 +1,83 @@
+schema_version: "1.1"
+op_id: fw_update_nat_static_priority
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_nat_static_priority
+description: Move a static NAT rule in the /api/v1/staticidpriv priority sequence.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be nat for this operation.
+  move_id:
+    type: string
+    required: true
+    description: Static NAT rule id to move. The device requires a string; an integer is rejected with eRequestParam.
+  target_site:
+    type: string
+    required: true
+    description: Destination position, one of first, last, before, after (device-validated enum).
+  target_id:
+    type: string
+    required: false
+    description: Reference rule id; required when target_site is before or after.
+  nat_type:
+    type: string
+    required: false
+    description: NAT protocol type; only nat44 is supported. Sent as the GET filter for the priority view, not in the POST body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: nat
+  move_id: "5"
+  target_site: first
+  target_id: ""
+  nat_type: nat44
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    moved_id: "5"
+    target_site: first
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: Priority moves change the ordering only; the original relative position is not returned by the device, so the move is not automatically reversible. Cases explicitly restore order and delete their temporary rules.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - STATE_MISMATCH
+  - UNKNOWN_ERROR
+verification:
+  kind: capacity_domain
+  rules:
+    - name: static_priority_move_applied
+      input_ref: "<nat-static-idpriv-order-ref>"
+      expected_result: GET /api/v1/staticidpriv reflects the requested position within one request.
+  summary_ref: "<nat-static-priority-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref.
+  - The move_id rule exists.
+postconditions:
+  - The Static NAT priority sequence is updated; GET /api/v1/natstatic returns vals in the new order.
+tags:
+  - firewall
+  - nat
+  - static
+  - priority
+aliases:
+  - nat-static-priority
+  - static-idpriv
+since_version: "1.8.1"
