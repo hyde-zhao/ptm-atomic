@@ -1,0 +1,66 @@
+schema_version: "1.1"
+op_id: fw_config_black_white_list_import
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_black_white_list_import
+description: Import black/white list entries from a CSV file through uploadfile + uploadfilehandle.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from the runner session file.
+  list_type:
+    type: string
+    required: true
+    description: black or white.
+  input_path:
+    type: string
+    required: true
+    description: Local CSV file to upload (UTF-8; template header optional).
+  poll_timeout_ms:
+    type: int
+    required: false
+    description: Import task poll timeout in milliseconds; default 5000.
+  poll_interval_ms:
+    type: int
+    required: false
+    description: Sleep between poll attempts in milliseconds; default 2000.
+inputs:
+  list_type: black
+  input_path: ./blackRule.csv
+  poll_timeout_ms: 5000
+  poll_interval_ms: 2000
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    list_type: black
+    moduletype: blackRule
+    input_file: "./blackRule.csv"
+    file_size: 2009
+    upload_task_id: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - CONFIG_REJECTED
+preconditions:
+  - A valid session reference exists.
+  - The CSV follows the device template (UTF-8; state column true/false).
+postconditions:
+  - The list contains the imported rows; row errors surface as batchResult failures.
+tags:
+  - firewall
+  - black_white_list
+  - import
+  - csv
+aliases:
+  - blacklist-import
+  - whitelist-import
+since_version: "1.11.0"
