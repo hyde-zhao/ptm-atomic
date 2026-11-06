@@ -291,26 +291,36 @@ class StopStreamIdempotentContractTests(unittest.TestCase):
                 )
         return ctx.exception
 
-    # ── UT-RB-08a：停流失败信封暴露统一键 ─────────────────────────────────
+    # ── UT-RB-08a：停流「目标不存在」归一为成功（统一键落在成功 data）──────
     def test_ut_rb_08a_stop_failure_envelope_exposes_unified_key(self) -> None:
-        error = self._execute_failure(self.STOP_OP, self.NOT_FOUND)
+        """2026-10-23 起 stop+RESOURCE_NOT_FOUND 不再抛错，而是归一为 success。
 
-        # error_code / retryable 与改动前一致（NFR-01：不改映射、不新增退出码）
-        self.assertEqual(error.error_code, "RUNNER_VALIDATION_FAILED")
-        self.assertFalse(error.retryable)
-        # 既有键保持原样 + 新增幂等标记（追加而非替换）
-        self.assertEqual(error.details["error_type"], self.NOT_FOUND)
-        self.assertEqual(error.details["op_id"], self.STOP_OP)
-        self.assertIs(error.details["idempotent"], True)
-        self.assertEqual(error.details["idempotent_source"], self.SOURCE_REF)
-        # 消费方判定式（双条件同时成立才判「幂等成功」）
-        self.assertTrue(
-            error.details.get("error_type") == self.NOT_FOUND
-            and error.details.get("idempotent") is True
+        统一键（idempotent / idempotent_source）从失败信封 details 移到了
+        成功响应 data；失败信封基线（error_type/op_id/err_code…）不再适用。
+        """
+        envelope = (
+            200,
+            {"status": "error", "error_type": self.NOT_FOUND, "data": {"name": "demo"}},
+            "",
         )
-        self.assertEqual(
-            sorted(set(error.details) - {"idempotent", "idempotent_source"}),
-            self.BASELINE_DETAIL_KEYS,
+        with patch("atomic_ops.runner.trex.request_json", return_value=envelope):
+            result = execute_trex(
+                op_id=self.STOP_OP,
+                base_url="http://trex.example",
+                payload={},
+                verify_tls=False,
+                timeout=1.0,
+            )
+
+        self.assertEqual(result["status"], "success")
+        data = result["response"]
+        # 设备原 data 键保留 + 追加幂等标记（追加而非替换）
+        self.assertEqual(data["name"], "demo")
+        self.assertIs(data["idempotent"], True)
+        self.assertEqual(data["idempotent_source"], self.SOURCE_REF)
+        # 消费方判定式（成功 + 幂等标记同时成立才判「幂等成功」）
+        self.assertTrue(
+            result["status"] == "success" and data.get("idempotent") is True
         )
 
     # ── UT-RB-08c：非命中路径逐键回归（反例）─────────────────────────────
@@ -411,14 +421,29 @@ class StopStreamIdempotentContractTests(unittest.TestCase):
     def test_ut_rb_07_contract_side_decision_rule(self) -> None:
         """契约侧可证：命中统一键 → 判「幂等成功」；未命中 → 维持真残留信号。
 
+        2026-10-23 起 stop+RESOURCE_NOT_FOUND 在 runner 内归一为 success
+        （统一键落在成功 data），未命中错误类型（如 TIMEOUT）仍抛错且无标记。
+
         框架侧断言（`case_runner._normalize_rollback_envelope` 逆序回滚不判
         `cleanup_failed`）**不在本 Story 所有权内**，按设计分层 deferred 至
         `STORY-REM-03-01`（消费方采纳）—— 本用例不冒充该最终结论。
         """
-        hit = self._execute_failure(self.STOP_OP, self.NOT_FOUND)
+        envelope = (
+            200,
+            {"status": "error", "error_type": self.NOT_FOUND, "data": {}},
+            "",
+        )
+        with patch("atomic_ops.runner.trex.request_json", return_value=envelope):
+            hit = execute_trex(
+                op_id=self.STOP_OP,
+                base_url="http://trex.example",
+                payload={},
+                verify_tls=False,
+                timeout=1.0,
+            )
         self.assertTrue(
-            hit.details.get("error_type") == self.NOT_FOUND
-            and hit.details.get("idempotent") is True
+            hit["status"] == "success"
+            and hit["response"].get("idempotent") is True
         )
 
         miss = self._execute_failure(self.STOP_OP, "TIMEOUT")
@@ -6686,8 +6711,9 @@ class NatPayloadTests(unittest.TestCase):
         self.assertEqual(ctx.exception.error_code, "RUNNER_VALIDATION_FAILED")
         self.assertEqual(ctx.exception.details["allowed"], list(SUPPORTED_NAT_TYPES))
 
-    def test_nat44_is_the_only_registered_protocol(self) -> None:
-        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44"])
+    def test_registered_nat_protocols(self) -> None:
+        # 2026-10-30：nat66 真机确认（设备 /api/v1/natdnat 存在 natType=nat66 规则）
+        self.assertEqual(list(SUPPORTED_NAT_TYPES), ["nat44", "nat66"])
 
     def test_hitcount_payload_shape(self) -> None:
         payload = build_nat_hitcount_payload(family="snat", rule_ids=["1", "2"])
@@ -6822,6 +6848,20 @@ class NatCliDryRunTests(unittest.TestCase):
         self.assertEqual(payload["op_id"], "fw_update_nat_hitcount")
         self.assertEqual(request["method"], "PUT")
         self.assertTrue(request["url"].endswith("/api/v1/nathitcount"))
+        # 2026-10-26 真机：DNAT44 迭代模型在设备侧叫 iterate（传 dnat 时 rule_ids
+        # 报 id not exists），对外仍保留 nat_family=dnat 的语义。
+        self.assertEqual(request["payload"], {"id": 0, "val": {"type": "iterate", "is_ipv6": False}})
+
+    def test_update_hitcount_snat_keeps_family_name(self) -> None:
+        payload = self._dry_run(["update-hitcount", "--nat-family", "snat"])
+        request = payload["data"]["request"]
+        self.assertEqual(request["payload"], {"id": 0, "val": {"type": "snat", "is_ipv6": False}})
+
+    def test_update_hitcount_serverload_maps_to_dnat(self) -> None:
+        # 2026-10-26 真机：serverload 传 serverload 返回 200 空响应但不生效；
+        # 传 dnat 时单条/多条/全部均清零。
+        payload = self._dry_run(["update-hitcount", "--nat-family", "serverload"])
+        request = payload["data"]["request"]
         self.assertEqual(request["payload"], {"id": 0, "val": {"type": "dnat", "is_ipv6": False}})
 
     def test_delete_batch_dry_run(self) -> None:
@@ -8449,6 +8489,182 @@ class Dhcpv6CliDryRunTests(unittest.TestCase):
         _add_disable_args(parser)
         declared = {action.dest for action in parser._actions}
         self.assertEqual(declared, {"id", "help"})
+
+
+class Nat44P2P4CliDryRunTests(unittest.TestCase):
+    """NAT44 P2~P4 新增原子操作：端点、载荷形态与本地校验（离线）。
+
+    覆盖 2026-10-22~28 为 NAT44 用例 TE 化新增的 17 个 API op 中的代表形态：
+    地址池 ippool 族、服务器负载 serverload 族、优先级 idpriv 族。
+    """
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str], *, group: str) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, group, *argv])
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str], *, group: str) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(["run", "--format", "json", "--base-url", self.BASE, group, *argv])
+        self.assertEqual(exit_code, 49)
+        return json.loads(stdout.getvalue()) if stdout.getvalue().strip() else json.loads(stderr.getvalue())
+
+    # ── 地址池 ippool（type=5，名字即 id）───────────────────────────────
+
+    def test_ippool_config_dry_run(self) -> None:
+        payload = self._dry_run(
+            ["config", "--name", "NAT44_TE_POOL", "--range", "33.1.1.1~33.1.1.10"], group="ippool"
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(payload["op_id"], "fw_config_ippool")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/ippool")
+        self.assertEqual(request["payload"]["val"]["name"], "NAT44_TE_POOL")
+        self.assertEqual(request["payload"]["val"]["type"], 5)
+        self.assertEqual(request["payload"]["val"]["networks"], [])
+        self.assertEqual(request["payload"]["val"]["ranges"], [{"start": "33.1.1.1", "end": "33.1.1.10"}])
+
+    def test_ippool_delete_uses_query_id_without_body(self) -> None:
+        payload = self._dry_run(["delete", "--id", "NAT44_TE_POOL"], group="ippool")
+        request = payload["data"]["request"]
+        self.assertEqual(payload["op_id"], "fw_delete_ippool")
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/ippool?id=NAT44_TE_POOL")
+        self.assertIsNone(request["payload"])
+
+    def test_ippool_delete_batch_uses_batch_endpoint(self) -> None:
+        payload = self._dry_run(["delete-batch", "--id", "POOL_A", "--id", "POOL_B"], group="ippool")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batch")
+        self.assertEqual(
+            request["payload"]["batch"],
+            [
+                {"method": "DELETE", "resource": "/api/v1/ippool", "body": {"id": ["POOL_A"]}},
+                {"method": "DELETE", "resource": "/api/v1/ippool", "body": {"id": ["POOL_B"]}},
+            ],
+        )
+
+    def test_ippool_verify_query_shape(self) -> None:
+        payload = self._dry_run(
+            ["verify", "--page", "2", "--size", "5", "--name", "NAT44_TE_POOL"], group="ippool"
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        url = request["url"]
+        self.assertTrue(url.startswith(f"{self.BASE}/api/v1/ippool?"))
+        self.assertIn("type=NAT", url)
+        self.assertIn("config_source=0%2C18", url)
+        self.assertIn("page=2", url)
+        self.assertIn("size=5", url)
+        self.assertIsNone(request["payload"])
+        self.assertEqual(payload["data"]["name"], "NAT44_TE_POOL")
+
+    # ── 服务器负载 serverload（/api/v1/natdnat，st_mappings 模型）────────
+
+    def test_serverload_config_dry_run(self) -> None:
+        payload = self._dry_run(
+            ["config-serverload", "--val-json", '{"st_mappings":[{"local_ips":["39.9.9.20"]}]}'],
+            group="nat",
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(payload["op_id"], "fw_config_nat_serverload")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/natdnat")
+        self.assertEqual(request["payload"]["val"]["st_mappings"][0]["local_ips"], ["39.9.9.20"])
+
+    def test_serverload_delete_uses_query_id(self) -> None:
+        payload = self._dry_run(["delete-serverload", "--id", "7"], group="nat")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/natdnat?id=7")
+        self.assertIsNone(request["payload"])
+
+    def test_serverload_nat66_injects_relate_is_ipv6(self) -> None:
+        # nat66 契约：val.relate.isIpv6 必须为 true（2026-10-30 设备抓包）
+        payload = self._dry_run(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"st_mappings":[{"external_ip":"2001::1","local_ips":[{"local_ip":"2002::1"}]}]}'],
+            group="nat",
+        )
+        val = payload["data"]["request"]["payload"]["val"]
+        self.assertEqual(val["natType"], "nat66")
+        self.assertEqual(val["relate"], {"isIpv6": True, "VRRPId": 0, "VRRPIntf": "", "enabled": False})
+
+    def test_serverload_nat66_rejects_explicit_is_ipv6_false(self) -> None:
+        error = self._dry_run_error(
+            ["config-serverload", "--nat-type", "nat66", "--val-json",
+             '{"relate":{"isIpv6":false},"st_mappings":[{"external_ip":"2001::1"}]}'],
+            group="nat",
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_verify_serverload_nat66_query(self) -> None:
+        payload = self._dry_run(["verify-serverload", "--nat-type", "nat66", "--page", "1", "--size", "10"], group="nat")
+        self.assertEqual(payload["data"]["request"]["query"], {"natType": "nat66", "page": "1", "size": "10"})
+
+    def test_hitcount_serverload_nat66_sets_is_ipv6(self) -> None:
+        payload = self._dry_run(["update-hitcount", "--nat-family", "serverload", "--nat-type", "nat66"], group="nat")
+        self.assertEqual(payload["data"]["request"]["payload"], {"id": 0, "val": {"type": "dnat", "is_ipv6": True}})
+
+    # ── 优先级 idpriv（first/last/before/after）─────────────────────────
+
+    def test_snat_priority_first_dry_run(self) -> None:
+        payload = self._dry_run(
+            ["update-snat-priority", "--move-id", "3", "--target-site", "first"], group="nat"
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(payload["op_id"], "fw_update_nat_snat_priority")
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/snatidpriv")
+        self.assertEqual(request["payload"], {"val": {"moveid": "3", "targetsite": "first"}})
+
+    def test_dnat_priority_before_requires_target_id(self) -> None:
+        error = self._dry_run_error(
+            ["update-dnat-priority", "--move-id", "3", "--target-site", "before"], group="nat"
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_dnat_priority_before_carries_target(self) -> None:
+        payload = self._dry_run(
+            ["update-dnat-priority", "--move-id", "3", "--target-site", "before", "--target-id", "1"],
+            group="nat",
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/iterate/dnatidpriv")
+        self.assertEqual(
+            request["payload"], {"val": {"moveid": "3", "targetsite": "before", "id": 0, "targetid": "1"}}
+        )
+
+    def test_idpriv_verify_expect_order_dry_run(self) -> None:
+        payload = self._dry_run(
+            ["verify-static-idpriv", "--expect-order", "1", "--expect-order", "2"], group="nat"
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(payload["op_id"], "fw_verify_nat_static_idpriv")
+        self.assertEqual(request["method"], "GET")
+        self.assertTrue(request["url"].startswith(f"{self.BASE}/api/v1/staticidpriv?"))
+        self.assertEqual(payload["data"]["expect_order"], ["1", "2"])
+
+    # ── 批量删除载荷单点锚点（委托 runner/batch.py）─────────────────────
+
+    def test_ippool_batch_payload_delegates_to_shared_helper(self) -> None:
+        from atomic_ops.runner.batch import build_batch_delete_payload
+        from atomic_ops.runner.ippool import build_ippool_batch_delete_payload
+
+        self.assertEqual(
+            build_ippool_batch_delete_payload(entry_ids=["POOL_A"]),
+            build_batch_delete_payload(
+                entry_ids=["POOL_A"], resource="/api/v1/ippool", carrier="per_id_item"
+            ),
+        )
 
 
 if __name__ == "__main__":

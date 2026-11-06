@@ -45,7 +45,21 @@ def _add_policy_type(parser: argparse.ArgumentParser) -> None:
 
 def _add_common_args(parser: argparse.ArgumentParser) -> None:
     _add_policy_type(parser)
-    parser.add_argument("--name", required=True, help="Control-policy name.")
+    # 2026-10-26（exec-20261026-ips-fail22 / DFX-031）：--name 由 required 改为条件必填。
+    # 上游 atom 的 rollback_strategy=restore_snapshot(rollback_apply.input_from=
+    # pre_snapshot.full_config) 回放时只带 --id + --val-json，不带 --name；
+    # 静态 required 会让回滚命令在 argparse 阶段被杀（清理恒失败）。缺 name 的校验
+    # 下沉到 build_acl_policy_payload（非 val 回放路径仍强制非空）。
+    parser.add_argument("--name", required=False, help="Control-policy name (required unless --val-json is given).")
+    parser.add_argument(
+        "--val-json",
+        default=None,
+        help=(
+            "Complete val object (JSON) replayed verbatim; used by pre_snapshot "
+            "rollback (restore_snapshot). When given, structured flags are ignored "
+            "and --name may be omitted."
+        ),
+    )
     enable_group = parser.add_mutually_exclusive_group()
     enable_group.add_argument("--enable", dest="acl_policy_enable", action="store_true", default=True, help="Enable the control policy (default).")
     enable_group.add_argument("--disable", dest="acl_policy_enable", action="store_false", help="Disable the control policy.")
@@ -160,6 +174,23 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
 
         if op_id in {"fw_config_acl_policy", "fw_update_acl_policy"}:
             entry_id = _single_arg(args, "id") if op_id == "fw_update_acl_policy" else None
+            full_val = None
+            raw_val = getattr(args, "val_json", None)
+            if raw_val:
+                try:
+                    full_val = json.loads(raw_val)
+                except json.JSONDecodeError as exc:
+                    raise RunnerError(
+                        "VALIDATION_FAILED",
+                        f"--val-json is not valid JSON: {exc}",
+                        {"field": "val_json"},
+                    ) from exc
+                if not isinstance(full_val, dict) or not full_val:
+                    raise RunnerError(
+                        "VALIDATION_FAILED",
+                        "--val-json must be a non-empty JSON object.",
+                        {"field": "val_json"},
+                    )
             payload = build_acl_policy_payload(
                 policy_type=policy_type,
                 name=getattr(args, "name"),
@@ -181,6 +212,7 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
                 ips_enabled=getattr(args, "acl_policy_ips_enabled", None),
                 ips_profile_id=getattr(args, "ips_profile_id", None),
                 ips_profile_name=getattr(args, "ips_profile_name", None),
+                full_val=full_val,
             )
         elif op_id == "fw_delete_acl_policy":
             payload = build_acl_policy_delete_payload(entry_id=_single_arg(args, "id"))

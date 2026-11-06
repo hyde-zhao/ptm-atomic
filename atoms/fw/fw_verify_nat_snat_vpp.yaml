@@ -1,0 +1,83 @@
+schema_version: "1.1"
+op_id: fw_verify_nat_snat_vpp
+device_type: fw
+transport: ssh
+description: Query an SNAT44-related VPP NAT table over SSH or Telnet via vppctl show nat44.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vppctl requires root privileges.
+  table:
+    type: string
+    required: false
+    description: VPP NAT table to read - acl-rule, static-mappings, interfaces, addresses, or sessions. Defaults to acl-rule.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the VPP output; mismatch raises STATE_MISMATCH.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Optional substring that must NOT appear in the VPP output; presence raises STATE_MISMATCH. Used to assert a deleted/disabled NAT static mapping is gone.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  table: acl-rule
+  expect_substring: ""
+  expect_absent_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    output_raw: "<nat-snat-vpp-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: vpp_table_read
+      input_ref: "<nat-snat-vpp-raw-ref>"
+      expected_result: The device returns the requested VPP NAT table content as session output.
+  summary_ref: "<nat-snat-vpp-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The vppctl binary is available on the device at /opt/dbappsecurity/bin/vppctl.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; VPP configuration is not modified.
+tags:
+  - firewall
+  - nat
+  - snat
+  - vpp
+  - verification
+  - cli
+aliases:
+  - nat-snat-vpp
+since_version: "1.7.0"

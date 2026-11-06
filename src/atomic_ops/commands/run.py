@@ -123,6 +123,13 @@ IPPOOL_GROUP_OPS = (
     "fw_delete_batch_ippool_group",
     "fw_verify_ippool_group",
 )
+IPPOOL_OPS = (
+    "fw_config_ippool",
+    "fw_update_ippool",
+    "fw_delete_ippool",
+    "fw_delete_batch_ippool",
+    "fw_verify_ippool",
+)
 IP6POOL_GROUP_OPS = (
     "fw_config_ip6pool_group",
     "fw_update_ip6pool_group",
@@ -279,6 +286,7 @@ SUPPORTED_OPS = (
     *CUSTOMAPPOBJTAG_OPS,
     *SERVICEPOOL_OPS,
     *IPPOOL_GROUP_OPS,
+    *IPPOOL_OPS,
     *IP6POOL_GROUP_OPS,
     *TIMEOBJECT_OPS,
     *NEIGHBOR_OPS,
@@ -382,6 +390,10 @@ DEPRECATED_OP_MAP: dict[str, tuple[str, ...]] = {
     "fw_config_arp_scan": ("arp-scan", "config"),
     "fw_trigger_arp_scan": ("arp-scan", "trigger"),
     "fw_config_garp_rate_limit": ("garp", "rate-limit"),
+    "fw_config_black_white_list": ("blacklist", "config"),
+    "fw_verify_black_white_list": ("blacklist", "verify"),
+    "fw_verify_black_white_list_hitcount": ("blacklist", "hitcount"),
+    "fw_config_batch_black_white_list": ("blacklist", "batch"),
 }
 
 # 共享参数名列表（子命令通过 getattr 从父解析器结果中读取）
@@ -463,6 +475,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_customappobjtag as run_customappobjtag
     from atomic_ops.commands import run_servicepool as run_servicepool
     from atomic_ops.commands import run_ippool_group as run_ippool_group
+    from atomic_ops.commands import run_ippool as run_ippool
     from atomic_ops.commands import run_ip6pool_group as run_ip6pool_group
     from atomic_ops.commands import run_timeobject as run_timeobject
     from atomic_ops.commands import run_policy_route as run_policy_route
@@ -485,6 +498,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ha as run_ha
     from atomic_ops.commands import run_trex as run_trex
     from atomic_ops.commands import run_dns as run_dns
+    from atomic_ops.commands import run_blacklist as run_blacklist
     from atomic_ops.commands import run_neighbor as run_neighbor
     from atomic_ops.commands import run_ues as run_ues
     from atomic_ops.commands import run_cli as run_cli
@@ -544,6 +558,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             help="IPv4 address group operations.",
             description="IPv4 address group configuration, update, delete, batch-delete, and verify operations.",
             children=run_ippool_group.build_subtree(),
+        ),
+        CommandGroup(
+            name="ippool",
+            help="NAT IPv4 address pool operations.",
+            description="NAT IPv4 address pool (type=5) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_ippool.build_subtree(),
         ),
         CommandGroup(
             name="ip6pool-group",
@@ -616,6 +636,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_reboot.build_subtree(),
         *run_ha.build_subtree(),
         *run_dns.build_subtree(),
+        *run_blacklist.build_subtree(),
         *run_trex.build_subtree(),
         *run_neighbor.build_subtree(),
         *run_arp_scan.build_subtree(),

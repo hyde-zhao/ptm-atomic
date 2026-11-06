@@ -15,7 +15,14 @@ returns:
     stopped: true
   error_type: INVALID_PARAM
   diag_snapshot_ref: ""
-idempotent: false
+# ── 幂等停流契约（与 tg_stop_traffic_stream 同口径）────────────────────────
+# `idempotent: true` + error_types 含 RESOURCE_NOT_FOUND 共同表达：
+#   「该 user 没有在跑的 ASTF 流 == 目标状态已达成」，不构成残留。
+# trex-api 原文：error_type=RESOURCE_NOT_FOUND, data.message
+#   "no running stateful stream for user <id>"。
+# runner 在 `_post_trex_operation` 归一为 success，data 追加
+#   idempotent=true / idempotent_source / idempotent_note。
+idempotent: true
 side_effect: traffic_runtime
 dry_run_supported: true
 risk_level: medium
@@ -27,7 +34,7 @@ error_types:
   - TIMEOUT
   - INTERNAL_ERROR
 preconditions:
-  - A stateful stream is running for the given user_id.
+  - The ASTF instance reachable for the user_id; a running stream is optional (no stream = idempotent success).
 postconditions:
   - The ASTF stateful traffic is stopped.
 tags:

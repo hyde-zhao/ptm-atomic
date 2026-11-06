@@ -21,6 +21,7 @@ item，每个 item 的 ``body.id`` 是单元素列表。该 helper 同时保证
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -296,6 +297,29 @@ def _ips_delete_query(op_id: str, payload: dict[str, Any] | None) -> dict[str, A
     return {"id": payload["id"]}
 
 
+def _profile_delete_retryable(status_code: int, response_payload: Any) -> bool:
+    """判断 profile 删除是否属于「引用未释放」的瞬时失败（可重试）。
+
+    设备在控制策略刚删除后未及时释放 profile 引用，batch item 返回
+    eConfigWrite「删除profile错误」；间隔约 1s 重发即成功。
+    """
+    if status_code not in SUCCESS_STATUS or not isinstance(response_payload, dict):
+        return False
+    try:
+        summary = summarize_batch_result(response_payload, requested_count=1)
+    except Exception:  # noqa: BLE001 - 结构异常时不重试，走原失败语义
+        return False
+    failed = summary.get("failed") or []
+    if not failed:
+        return False
+    return all(
+        isinstance(item, dict)
+        and str(item.get("error_code")) == "eConfigWrite"
+        and "删除profile错误" in str(item.get("message"))
+        for item in failed
+    )
+
+
 def _ips_profile_delete_batch_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     """单条 profile 删除改用 /api/v1/batch 的 per-id item。
 
@@ -397,15 +421,24 @@ def execute_ips(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
-    status_code, response_payload, _text = request_json(
-        method,
-        f"{normalize_base_url(base_url)}{path}",
-        headers=headers,
-        json_payload=request_payload,
-        params=query,
-        timeout=timeout,
-        verify_tls=verify_tls,
-    )
+    # 2026-10-22：profile 删除对「控制策略刚删、设备引用未释放」的窗口敏感——
+    # 同一 batch 请求间隔数秒后重发即成功（实测 014 清理步失败、30s 后手工同请求成功）。
+    # 仅对 eConfigWrite「删除profile错误」做短重试，其他失败保持原语义。
+    delete_attempts = 3 if op_id == "fw_delete_ips_profile" else 1
+    for attempt in range(1, delete_attempts + 1):
+        status_code, response_payload, _text = request_json(
+            method,
+            f"{normalize_base_url(base_url)}{path}",
+            headers=headers,
+            json_payload=request_payload,
+            params=query,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+        if attempt < delete_attempts and _profile_delete_retryable(status_code, response_payload):
+            time.sleep(1.0)
+            continue
+        break
     success_status = GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS
     if status_code not in success_status:
         raise_if_device_session_rejected(status_code, response_payload, op_id=op_id)
@@ -1164,7 +1197,21 @@ def execute_ips_log(
         "page": response_payload.get("page", query.get("page")),
         "size": response_size,
         "page_count": _page_count(count, page_size),
+        # 2026-10-23：返回首条非空 pcap_filename，供用例 ${STEP-N.pcap_filename} 引用
+        # （下载抓包步依赖；此前只在 response.vals 里，摘要层取不到）。
+        "pcap_filename": _first_pcap_filename(response_payload),
     }
+
+
+def _first_pcap_filename(response_payload: dict[str, Any]) -> str:
+    vals = response_payload.get("vals")
+    if isinstance(vals, list):
+        for item in vals:
+            if isinstance(item, dict):
+                value = item.get("pcap_filename")
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return ""
 
 
 def build_ips_evidence_query(*, meta_file: str) -> dict[str, str]:
