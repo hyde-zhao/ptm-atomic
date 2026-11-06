@@ -1655,6 +1655,43 @@ class AddressObjectPayloadTests(unittest.TestCase):
         self.assertEqual(payload["val"]["networks"][0]["mask"], "64")
         self.assertEqual(payload["val"]["exclnetworks"], [{"ipaddr": "2001::1", "mask": ""}])
 
+    def test_build_ipv6_payload_from_range(self) -> None:
+        payload = build_address_object_payload(
+            object_name="ipv6dizhi",
+            object_desc="",
+            ip_version=6,
+            ranges=[{
+                "start": "2001:db8:0:100::6400:19",
+                "end": "2001:db8:0:100::6400:1c",
+            }],
+        )
+        self.assertEqual(payload["val"]["type"], 5)
+        self.assertEqual(payload["val"]["networks"], [])
+        self.assertEqual(payload["val"]["ranges"], [{
+            "start": "2001:db8:0:100::6400:19",
+            "end": "2001:db8:0:100::6400:1c",
+        }])
+        self.assertEqual(payload["val"]["desc"], "")
+
+    def test_rejects_reversed_address_object_range(self) -> None:
+        with self.assertRaises(RunnerError) as context:
+            build_address_object_payload(
+                object_name="ipv6dizhi",
+                object_desc="",
+                ip_version=6,
+                ranges=[{"start": "2001::2", "end": "2001::1"}],
+            )
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_requires_network_or_range(self) -> None:
+        with self.assertRaises(RunnerError) as context:
+            build_address_object_payload(
+                object_name="ipv6dizhi",
+                object_desc="",
+                ip_version=6,
+            )
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
     def test_rejects_ipv6_mask_beyond_128(self) -> None:
         with self.assertRaises(RunnerError) as context:
             build_address_object_payload(
