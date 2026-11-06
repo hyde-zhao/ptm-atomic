@@ -647,6 +647,12 @@ def execute_config(*, op_id: str, base_url: str, session_file: Path, auth_header
     if entry_id is None:
         entry_id = ((payload.get("data") or {}).get("id") if isinstance(payload.get("data"), dict) else None)
     return {"op_id": op_id, "status": "success", "status_code": status,
+            # entry_id / entry_name 同时放顶层与 data 内：
+            #   - 顶层供 op_mapper.resolve_id（atom rollback_strategy.id_source=response,
+            #     id_field=entry_id）解析 ${STEP-N.id}；它只读 envelope.data.<id_field>，
+            #     嵌套在 data.data 下取不到 -> 用例后续步引用报"未解析"。
+            #   - data 内保留给既有消费方与人工排查。
+            "entry_id": entry_id, "entry_name": params.get("name"),
             "request": {"method": method, "path": path, "query": query},
             "data": {"entry_id": entry_id, "entry_name": params.get("name"),
                      "response": payload}}
