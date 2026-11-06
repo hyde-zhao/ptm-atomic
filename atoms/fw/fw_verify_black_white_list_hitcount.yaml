@@ -1,0 +1,111 @@
+schema_version: "1.1"
+op_id: fw_verify_black_white_list_hitcount
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_black_white_list_hitcount
+description: Query NGFW black/white/domain list entries and verify hitcount.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from the runner session file.
+  list_type:
+    type: string
+    required: true
+    description: black, white, or domain.
+  family:
+    type: string
+    required: false
+    description: ipv4, ipv6, mac, domain, or all.
+  view:
+    type: string
+    required: false
+    description: config (default) or record.
+  entry_id:
+    type: string
+    required: false
+    description: Numeric entry/record id for exact matching.
+  entry_name:
+    type: string
+    required: false
+    description: Whitelist name for exact matching.
+  src_addr:
+    type: string
+    required: false
+    description: Source address/name filter.
+  dst_addr:
+    type: string
+    required: false
+    description: Destination address/name filter.
+  domain_name:
+    type: string
+    required: false
+    description: DNS blacklist domain filter.
+  proto:
+    type: int
+    required: false
+    description: Protocol number filter.
+  desc:
+    type: string
+    required: false
+    description: Description filter.
+  mode:
+    type: string
+    required: false
+    description: at_least (default), exact, zero, or delta.
+  min_count:
+    type: int
+    required: false
+    description: Minimum hitcount for at_least mode.
+  expected_count:
+    type: int
+    required: false
+    description: Expected hitcount for exact mode.
+  expected_delta:
+    type: int
+    required: false
+    description: Expected delta for delta mode.
+  baseline_hitcount:
+    type: int
+    required: false
+    description: Baseline for delta mode.
+inputs:
+  list_type: black
+  family: ipv4
+  view: config
+  mode: at_least
+  min_count: 1
+side_effect: observation
+returns:
+  status: success
+  data:
+    matched_count: 1
+    hitcount: 5
+    mode: at_least
+    passed: true
+    entries_ref: "<blacklist-hitcount-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - NOT_FOUND
+  - MULTIPLE_MATCHES
+preconditions:
+  - A valid session reference exists.
+postconditions:
+  - Hitcount result and matched entries are available.
+tags:
+  - firewall
+  - black_white_list
+  - hitcount
+  - verification
+aliases:
+  - blacklist-hitcount
+  - whitelist-hitcount
+since_version: "1.10.0"

@@ -8832,3 +8832,183 @@ operations:
         - GET /api/v1/systime?id=systime sends no JSON body and is read-only; there is no modify-system-time operation in this runner.
         - The runner returns vals[0] name/enable/date/time/ntp and optional exact-match flags for expected_date and expected_time.
         - "date is compared as YYYY-MM-DD and time as HH:MM:SS; a mismatch sets matches_expected=false instead of changing the device clock."
+
+  fw_config_black_white_list:
+    atom_ref: atoms/fw/fw_config_black_white_list.yaml
+    intent: Create, update, delete, or globally toggle black/white/domain list entries.
+    request:
+      method: POST
+      path: /api/v1/blacklist
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.entry_id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <blacklist-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Action-dependent path/method is selected by the runner; blacklist -> /api/v1/blacklist, whitelist -> /api/v1/whitelist, domain -> /api/v1/domainBlackList.
+        - Whitelist delete uses ?id=<name>&is_ip6=<bool>; other deletes use ?id=<numeric-id>.
+        - DNS global switch uses PUT /api/v1/domainBlackListGlobal.
+        - PUT update resets hitcount and lifestart.
+  fw_verify_black_white_list:
+    atom_ref: atoms/fw/fw_verify_black_white_list.yaml
+    intent: Query current black/white/domain entries or history records.
+    request:
+      method: GET
+      path: /api/v1/blacklist
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <blacklist-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Action-independent path selected by list_type/view; records use /api/v1/monitor/blistrecord or domainBlackListRecord.
+        - family=all for records queries IPv4/IPv6/MAC separately and merges.
+  fw_verify_black_white_list_hitcount:
+    atom_ref: atoms/fw/fw_verify_black_white_list_hitcount.yaml
+    intent: Query list entries and verify hitcount in at_least/exact/zero/delta mode.
+    request:
+      method: GET
+      path: /api/v1/blacklist
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <blacklist-hitcount-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Uses the same query path as fw_verify_black_white_list and asserts the hitcount field.
+  fw_config_batch_black_white_list:
+    atom_ref: atoms/fw/fw_config_batch_black_white_list.yaml
+    intent: Batch-add IP/MAC or DNS blacklist entries.
+    request:
+      method: POST
+      path: /api/v1/batchblist
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: 1
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <blacklist-batch-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - IP/MAC uses /api/v1/batchblist; domain uses /api/v1/domainBlackListBatchAPI.
+        - Whitelist batch create and delete both use POST /api/v1/batch (generic proxy).
+        - Blacklist clear uses POST /api/v1/batch (batch delete by ID). Never use DELETE /api/v1/batchblist: 2026-11-05 testing showed it corrupts the device config DB, after which CSV imports fail with eConfigWrite.
+  fw_verify_black_white_list_log:
+    atom_ref: atoms/fw/fw_verify_black_white_list_log.yaml
+    intent: Query black/white hit logs or DNS blacklist logs.
+    request:
+      method: GET
+      path: /api/v1/monitor/wblistlog
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <blacklist-log-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Black and white share /api/v1/monitor/wblistlog; type=0 whitelist, type=1 blacklist.
+        - DNS logs use /api/v1/monitor/domainBlackListLog with gid (default 1).
+        - timetype defaults to 24h.
+  fw_config_black_white_list_export:
+    atom_ref: atoms/fw/fw_config_black_white_list_export.yaml
+    intent: Export black/white list entries to CSV.
+    request:
+      method: POST
+      path: /api/v1/downloadfilehandle
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          dataId: ["black", "IPv4"]
+          moduletype: blackRule
+          filetype: csv
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <blacklist-export-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Poll /api/v1/downloadfilehandle?id=<taskid>, then GET /api/v1/downloadfile?id=<filename>.
+        - moduletype blackRule/whiteRule; dataId [list_type, IPv4].
+        - Default poll timeout 5s.
+  fw_config_black_white_list_import:
+    atom_ref: atoms/fw/fw_config_black_white_list_import.yaml
+    intent: Import black/white list entries from CSV.
+    request:
+      method: POST
+      path: /api/v1/uploadfile
+      content_type: multipart/form-data
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        filename: "<csv-file>"
+        file_name: "<name>.csv"
+        chunkornot: "no"
+        filetype: csv
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <blacklist-import-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Upload alone does not import; POST /api/v1/uploadfilehandle with moduletype blackRule/whiteRule and operationtype=import, then poll ?id=<uploadtaskid>.
+        - batchResult row errors (eObjParse/eBlistConflict) mean the import did not apply those rows.
+        - Default poll timeout 5s.

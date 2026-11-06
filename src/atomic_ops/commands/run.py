@@ -390,6 +390,10 @@ DEPRECATED_OP_MAP: dict[str, tuple[str, ...]] = {
     "fw_config_arp_scan": ("arp-scan", "config"),
     "fw_trigger_arp_scan": ("arp-scan", "trigger"),
     "fw_config_garp_rate_limit": ("garp", "rate-limit"),
+    "fw_config_black_white_list": ("blacklist", "config"),
+    "fw_verify_black_white_list": ("blacklist", "verify"),
+    "fw_verify_black_white_list_hitcount": ("blacklist", "hitcount"),
+    "fw_config_batch_black_white_list": ("blacklist", "batch"),
 }
 
 # 共享参数名列表（子命令通过 getattr 从父解析器结果中读取）
@@ -494,6 +498,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ha as run_ha
     from atomic_ops.commands import run_trex as run_trex
     from atomic_ops.commands import run_dns as run_dns
+    from atomic_ops.commands import run_blacklist as run_blacklist
     from atomic_ops.commands import run_neighbor as run_neighbor
     from atomic_ops.commands import run_ues as run_ues
     from atomic_ops.commands import run_cli as run_cli
@@ -631,6 +636,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_reboot.build_subtree(),
         *run_ha.build_subtree(),
         *run_dns.build_subtree(),
+        *run_blacklist.build_subtree(),
         *run_trex.build_subtree(),
         *run_neighbor.build_subtree(),
         *run_arp_scan.build_subtree(),
