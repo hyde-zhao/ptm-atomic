@@ -41,3 +41,37 @@ patch /path/to/.claude/skills/case-op-execution/scripts/op_mapper.py \
 ```
 
 该补丁**已经过往返校验**：对改造前的 6597 行文件应用后，与工作区当前文件逐字节一致。
+
+## te-op_mapper-reconnect_session_username.patch
+
+**配套提交**：无（本补丁随 `fix(atomic): 控制台/VPP-CLI 登录加固与 BVI etcd 全路径查询` 一并提交，
+用于记录执行侧配套改动）
+
+**文件所有者**：ptm-team — `skills/case-op-execution/scripts/op_mapper.py`
+（TE 侧 `case-args → CLI` 翻译层，不是 ptm-atomic 的源码）
+
+**改动内容**（纯新增，33 行，无删除）：
+
+1. `_reconnect_and_retry()` 入口读取并记住 session 文件里的 `username`（`[0]`）；
+2. web 账号 `auth login` 重连成功后，把 `username` 字段恢复为重连前的值（`[1.5]`），
+   保留本次 login 新写入的 `session_value/created_at`。
+
+**为什么需要**：`case_runner._patch_session_username_for_cli` 会把 session username 从
+web 用户（admin）改写为 CLI 用户（root），cli 族 SSH/Telnet op 才能认证。但 op 返回
+session 失效（`STATE_INVALID`/`eTokenCheck`）时，`_reconnect_and_retry` 会用 web 账号
+重新 login，把文件重写回 `username=admin`；后续 cli op 变成 `admin + root 口令`，
+PAM 认证失败。现场表现（HA .32，`exec-20261105-bvi-ha`）：`PC-BVI-MGT-01-04`
+STEP-005 `fw_check_bridge_domain` 每条 telnet op 挂起 45s、连续 `EXEC_FAILED`，
+设备 `/var/log/auth.log` 记录 `FAILED LOGIN ... FOR 'admin'`。修复后该用例 PASS。
+
+**适用性限制**：行号基于**工作区安装副本**（`.claude/skills/case-op-execution/scripts/op_mapper.py`），
+不保证能直接 `git apply` 到 ptm-team 上游文件（上游行号/内容已漂移），按上下文人工同步。
+
+**应用方式**（仅针对工作区副本）：
+
+```bash
+patch /path/to/.claude/skills/case-op-execution/scripts/op_mapper.py \
+      < patches/te-op_mapper-reconnect_session_username.patch
+```
+
+该补丁**已经过往返校验**（`patch -R --dry-run` 对当前工作区文件通过）。

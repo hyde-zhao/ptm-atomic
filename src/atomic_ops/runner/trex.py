@@ -236,7 +236,7 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             payload["template"] = params.get("template")
         if op_id == "tg_verify_traffic_loss":
             payload["max_loss"] = params.get("max_loss")
-            for optional in ("expect_ports", "tolerance"):
+            for optional in ("expect_ports", "tolerance", "stats_source"):
                 value = params.get(optional)
                 if value is not None:
                     payload[optional] = value
@@ -529,6 +529,21 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                         {"field": "tolerance", "actual": tolerance},
                     )
                 payload["tolerance"] = float(tolerance)
+            stats_source = payload.get("stats_source")
+            if stats_source is not None:
+                if stats_source not in ("auto", "flow_capture", "port_stats"):
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "stats_source must be one of auto, flow_capture, port_stats.",
+                        {"field": "stats_source", "actual": stats_source},
+                    )
+                if stats_source == "port_stats" and payload.get("expect_ports") is not None:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "stats_source=port_stats has no per-port breakdown and cannot be "
+                        "combined with expect_ports.",
+                        {"field": "stats_source", "actual": stats_source},
+                    )
     elif op_id == "tg_delete_traffic_template":
         _validate_template_name(payload.get("template"), field="template")
     elif op_id == "tg_apply_stateful_template":
