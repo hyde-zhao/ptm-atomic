@@ -1,0 +1,50 @@
+--- a/skills/case-op-execution/scripts/op_mapper.py
++++ b/skills/case-op-execution/scripts/op_mapper.py
+@@ -4569,6 +4569,20 @@
+     Returns:
+         重试后的 envelope dict
+     """
++    # [0] 记录重连前的 session username（2026-11-05 HA BVI 事故）：
++    # case_runner 会把 session username 从 web 用户（admin）改写为 CLI 用户（root），
++    # cli 族 SSH/Telnet op 才能认证；但本函数用 web 账号重新 auth login 会把文件
++    # 重写回 username=admin，后续 cli op 变成 admin+root 口令 -> PAM 认证失败
++    # （现场表现：telnet op 挂起 45s，STEP-005 check-bridge-domain 连续 EXEC_FAILED）。
++    # 因此重连成功、写回新 JWT 后，把 username 恢复为重连前的值（仅 username，
++    # JWT 仍是本次 login 的有效凭据）。
++    prior_username = None
++    try:
++        with open(session_file, "r", encoding="utf-8") as handle:
++            prior_username = (json.load(handle) or {}).get("username")
++    except Exception:  # noqa: BLE001（读取失败不阻断重连，退化为旧行为）
++        prior_username = None
++
+     # [1] 重新 login
+     # --execute 是 run 组共享参数，必须放在 "auth login" 子命令之前（CR-036 A1）。
+     # 放子命令后会被嵌套 subparser 忽略 -> 静默返回 dry_run（2026-09-08 事故根因，
+@@ -4663,6 +4677,26 @@
+             "", "", "error", {"reason": "重连登录超时"}, "AUTH_FAILED", ""
+         )
+
++    # [1.5] 恢复重连前 username（见 [0]）：login 已把 session 文件重写为 web 用户，
++    # 这里只把 username 字段改回原值（如 root），保留新写入的 session_value/created_at。
++    if prior_username and prior_username != username:
++        try:
++            with open(session_file, "r", encoding="utf-8") as handle:
++                payload = json.load(handle)
++            payload["username"] = prior_username
++            with open(session_file, "w", encoding="utf-8") as handle:
++                json.dump(payload, handle, ensure_ascii=False, indent=2)
++            print(
++                f"[op_mapper] 重连后已恢复 session username={prior_username!r}"
++                "（保留新 JWT；cli 族 op 仍需 CLI 用户）",
++                file=sys.stderr,
++            )
++        except Exception as exc:  # noqa: BLE001（恢复失败不阻断，仅告警可追溯）
++            print(
++                f"[op_mapper] WARNING: 重连后恢复 session username 失败: {exc}",
++                file=sys.stderr,
++            )
++
+     # [2] 重试原命令
+     try:
+         proc = subprocess.run(
