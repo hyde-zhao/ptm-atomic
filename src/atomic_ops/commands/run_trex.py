@@ -334,6 +334,19 @@ def _add_verify_loss_args(parser: argparse.ArgumentParser) -> None:
             "(0 and 100 stay strict; omitted = 0)."
         ),
     )
+    parser.add_argument(
+        "--stats-source",
+        choices=("auto", "flow_capture", "port_stats"),
+        default=None,
+        help=(
+            "Statistics source for loss verification. auto (default): flow-filtered "
+            "counters when capture ran, otherwise TRex port counters. flow_capture: "
+            "require flow-filtered counters (fail if capture did not run). port_stats: "
+            "force port counters, e.g. BVI forwarding where the capture filter matches "
+            "no business packets; mixes background packets and yields no rx_by_port "
+            "breakdown (mutually exclusive with --expect-ports)."
+        ),
+    )
 
 
 def _add_capture_common_args(parser: argparse.ArgumentParser) -> None:
@@ -716,6 +729,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             tolerance = getattr(args, "tolerance", None)
             if tolerance is not None:
                 params["tolerance"] = tolerance
+            stats_source = getattr(args, "stats_source", None)
+            if stats_source is not None:
+                params["stats_source"] = stats_source
         return params
     if op_id == "tg_delete_traffic_template":
         return {"user_id": getattr(args, "user_id", "default"), "template": getattr(args, "template", None)}
