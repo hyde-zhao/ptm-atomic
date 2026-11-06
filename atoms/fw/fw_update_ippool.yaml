@@ -1,0 +1,102 @@
+schema_version: "1.1"
+op_id: fw_update_ippool
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_ippool
+description: Update an existing NAT IPv4 address pool (type=5) through /api/v1/ippool.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be ippool for this operation.
+  params:
+    type: json
+    required: true
+    description: NAT address-pool update with id (name) and a val envelope of mutable fields.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: ippool
+  params:
+    id: NAT44_TE_POOL
+    val:
+      name: NAT44_TE_POOL
+      desc: NAT44 address pool updated
+      type: 5
+      networks: []
+      ranges:
+        - start: 33.1.1.1
+          end: 33.1.1.20
+      blackHoleRouter: false
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: ippool
+      applied_ref: "<ippool-update-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+side_effect: state_mutation
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_delete_ippool
+  snapshot_required: false
+  required_inputs:
+    - name
+  id_source: args
+  id_field: name
+  notes: The NAT address-pool id is its name; rollback deletes via DELETE /api/v1/ippool?id=<name>.
+pre_snapshot:
+  op_id: fw_verify_ippool
+  capture_fields:
+    - name
+    - existence
+post_verify:
+  op_id: fw_verify_ippool
+  expected_state: present
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - capacity_domain
+gate:
+  required: true
+  reason: NAT address-pool updates can affect SNAT/DNAT translation and require review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The target NAT address-pool name exists on the device.
+postconditions:
+  - Update result and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - capacity
+  - ippool
+  - nat
+  - configuration
+aliases:
+  - nat-address-pool
+  - ippool
+since_version: "1.9.0"

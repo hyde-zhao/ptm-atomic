@@ -1,0 +1,78 @@
+schema_version: "1.1"
+op_id: fw_verify_nat_dnat44_etcd
+device_type: fw
+transport: ssh
+description: Query a server-load rule's backend etcd config over SSH or Telnet via etcdctl (dnat44/<id>).
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because etcdctl requires root privileges.
+  id:
+    type: string
+    required: true
+    description: Server-load rule id substituted into /vnf-agent/vpp1/config/vpp/nat/v2/dnat44/<id>.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  id: ""
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    config_raw: "<nat-dnat44-etcd-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: config_returned
+      input_ref: "<nat-dnat44-etcd-raw-ref>"
+      expected_result: The device returns the etcd value for the dnat44 server-load rule key as session output.
+  summary_ref: "<nat-dnat44-etcd-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The etcdctl binary is available on the device at /opt/dbappsecurity/bin/etcdctl.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo or etcd.
+tags:
+  - firewall
+  - nat
+  - serverload
+  - etcd
+  - verification
+  - cli
+aliases:
+  - nat-dnat44-etcd
+since_version: "1.10.0"

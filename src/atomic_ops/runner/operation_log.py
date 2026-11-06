@@ -29,6 +29,8 @@ def build_operation_log_dry_run(
     endtime: int | str | None,
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
 ) -> dict[str, Any]:
     method, _path = OPERATION_LOG_ENDPOINT
     return {
@@ -49,6 +51,8 @@ def build_operation_log_dry_run(
             "content_type": "application/json",
             "payload": None,
         },
+        "expect_substring": expect_substring,
+        "expect_absent_substring": expect_absent_substring,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -67,6 +71,8 @@ def execute_operation_log(
     endtime: int | str | None,
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
 ) -> dict[str, Any]:
     method, path = OPERATION_LOG_ENDPOINT
     session_payload = read_session_file(session_file, expect_base_url=base_url)
@@ -101,6 +107,31 @@ def execute_operation_log(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
+    entries = response_payload.get("vals") if isinstance(response_payload, dict) else None
+    if not isinstance(entries, list):
+        entries = []
+    matched = None
+    if expect_substring:
+        matched = [e for e in entries
+                   if isinstance(e, dict) and expect_substring in str(e.get("message", ""))]
+        if not matched:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Operation-log capture did not contain the expected substring.",
+                {"op_id": "fw_capture_operation_log", "expect_substring": expect_substring,
+                 "entries": len(entries)},
+            )
+    if expect_absent_substring:
+        present = [e for e in entries
+                   if isinstance(e, dict) and expect_absent_substring in str(e.get("message", ""))]
+        if present:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Operation-log capture unexpectedly contained the forbidden substring.",
+                {"op_id": "fw_capture_operation_log",
+                 "expect_absent_substring": expect_absent_substring,
+                 "matched_count": len(present)},
+            )
     return {
         "op_id": "fw_capture_operation_log",
         "status": "success",
@@ -111,6 +142,9 @@ def execute_operation_log(
             "auth": {"name": auth_header, "value": "<session-ref>"},
         },
         "response": response_payload,
+        "expect_substring": expect_substring,
+        "expect_absent_substring": expect_absent_substring,
+        "matched_count": len(matched) if matched is not None else None,
     }
 
 

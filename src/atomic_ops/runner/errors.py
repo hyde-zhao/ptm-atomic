@@ -161,6 +161,10 @@ def raise_if_device_session_rejected(
 # 2026-09-20 自 trex.py 迁出到本模块（FW 族也要用；trex.py 再导出保持兼容）。
 IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     "tg_stop_traffic_stream": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 2026-10-30：ASTF 停流同构 —— trex-api 在无运行流时答 RESOURCE_NOT_FOUND
+    # 「no running stateful stream for user <id>」；跨用例重复停流、组合 op 的
+    # 前置 stop 都会碰到，语义同为「目标状态已达成」。
+    "tg_stop_stateful_stream": frozenset({"RESOURCE_NOT_FOUND"}),
     # FW 删除族：创建步回滚与用例清理步重复删除同一对象时设备报「不存在」
     # （2026-09-20 实测三类 err_code，见 RESOURCE_NOT_FOUND_ERR_CODES 段）
     "fw_delete_policy_route": frozenset({"RESOURCE_NOT_FOUND"}),
@@ -172,6 +176,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # CLEANUP_FAILED 假阳性（策略配置 run-20260921-174814 实测 4 条）。
     "fw_delete_nat_snat": frozenset({"RESOURCE_NOT_FOUND"}),
     "fw_delete_nat_dnat": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 服务器负载删除（2026-10-23 探针，见 NAT44 工作区 api-contract-serverload.md）：
+    # 删除不存在 id 答 400 eRequestParam「Couldn't found <id> from DB」，与 snat/dnat
+    # 同码同文案（通用码 + 全局 marker），故与两者同登记。
+    "fw_delete_nat_serverload": frozenset({"RESOURCE_NOT_FOUND"}),
+    # NAT 地址池（2026-10-22 探针，见 api-contract-ippool.md）：删除不存在 id 与
+    # 删除空 id 均答 400 eObjGetNoExist，属明确集合（非通用参数码），无需文案佐证。
+    "fw_delete_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
     # 修改类（2026-09-21 实测）：回滚 restore_snapshot 恢复配置时对象已不存在
     # （400 ePolicyRouteIdNotExist「修改ipv4策略路由N失败，策略路由不存在」）——
     # 对象既已不在，无物可恢复即无需恢复，不构成残留。执行期负例不受影响：
@@ -232,6 +243,12 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # ⇒ 禁用的目标状态已达成。与删除族同构，故入表；判据由 runner 在**本地**给出
     # （读回是成功的空列表，无设备错误可引用），不走 is_resource_not_found。
     "fw_disable_dhcpv6_server": frozenset({"RESOURCE_NOT_FOUND"}),
+    # IPS 规则/防护模板删除（2026-10-19 用户补充的权威错误口径）：
+    #   规则重复删除 400 eConfigWrite「删除规则失败(C)」
+    #   模板重复删除 400 eConfigWrite「读取profile错误」
+    # eConfigWrite 是通用写入码，不能进码级明确集，故用 op 专属组合表。
+    "fw_delete_ips_rule": frozenset({"RESOURCE_NOT_FOUND"}),
+    "fw_delete_ips_profile": frozenset({"RESOURCE_NOT_FOUND"}),
 }
 
 _IDEMPOTENT_DECL_FIELD = "idempotent"
@@ -411,6 +428,10 @@ RESOURCE_NOT_FOUND_MESSAGE_MARKERS = ("Couldn't found", "不存在")
 RESOURCE_NOT_FOUND_OP_CODE_MARKERS: dict[str, tuple[str, tuple[str, ...]]] = {
     # 2026-10-16 在 10.113.55.52 实测五例对照，见 IDEMPOTENT_ERROR_TYPES 处注释。
     "fw_delete_dhcpv6_server": ("eRequestParam", ("http请求参数错误",)),
+    # IPS 删除（2026-10-19 用户补充）：规则与模板的重复删除都答通用写入码
+    # eConfigWrite，只能靠文案区分；两条文案互不重叠，作用域限定到各自 op。
+    "fw_delete_ips_rule": ("eConfigWrite", ("删除规则失败(C)",)),
+    "fw_delete_ips_profile": ("eConfigWrite", ("读取profile错误",)),
 }
 
 
@@ -434,18 +455,19 @@ def is_resource_not_found(
     err_code = response_payload.get("errCode")
     if not isinstance(err_code, str):
         return False
+    blob = " ".join(
+        str(response_payload.get(key) or "")
+        for key in ("errMsg", "errMessage", "message")
+    )
+    # op 专属「通用码 + 文案」组合优先判定：eConfigWrite 等写入码不在 generic 集合，
+    # 作用域仍由 IDEMPOTENT_ERROR_TYPES 登记表门控（validate_idempotent_registry 强制）。
+    scoped = RESOURCE_NOT_FOUND_OP_CODE_MARKERS.get(op_id or "")
+    if scoped and err_code == scoped[0]:
+        return any(marker in blob for marker in scoped[1])
     if err_code in RESOURCE_NOT_FOUND_ERR_CODES:
         return True
     if err_code in _RESOURCE_NOT_FOUND_GENERIC_ERR_CODES:
-        blob = " ".join(
-            str(response_payload.get(key) or "")
-            for key in ("errMsg", "errMessage", "message")
-        )
-        if any(marker in blob for marker in RESOURCE_NOT_FOUND_MESSAGE_MARKERS):
-            return True
-        scoped = RESOURCE_NOT_FOUND_OP_CODE_MARKERS.get(op_id or "")
-        if scoped and err_code == scoped[0]:
-            return any(marker in blob for marker in scoped[1])
+        return any(marker in blob for marker in RESOURCE_NOT_FOUND_MESSAGE_MARKERS)
     return False
 
 
