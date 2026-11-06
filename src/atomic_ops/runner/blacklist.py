@@ -243,6 +243,11 @@ def build_config_request(params: dict[str, Any]) -> tuple[str, str, dict[str, An
         body = {"id": 1 if list_type != "domain" else 0, "val": val}
         return "POST", path, body, {}
     entry_id = params.get("entry_id")
+    if entry_id is None and list_type == "white":
+        # 白名单以 name 为主键（DELETE 也按 name 下发，见上面 delete 分支）。
+        # 2026-11-06 真机：update/enable/disable 只给 name 时 id 传 None，
+        # 设备返回 400 eRequestBody；用 name 作为 id 才能定位到条目。
+        entry_id = params.get("name")
     if entry_id is None and list_type != "white":
         raise RunnerError("RUNNER_VALIDATION_FAILED", "update requires entry_id.", {"field": "entry_id"})
     body = {"id": int(entry_id) if str(entry_id).isdigit() else entry_id, "val": val}
