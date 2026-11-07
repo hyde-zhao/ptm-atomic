@@ -243,6 +243,11 @@ def build_config_request(params: dict[str, Any]) -> tuple[str, str, dict[str, An
         body = {"id": 1 if list_type != "domain" else 0, "val": val}
         return "POST", path, body, {}
     entry_id = params.get("entry_id")
+    if entry_id is None and list_type == "white":
+        # 白名单以 name 为主键（DELETE 也按 name 下发，见上面 delete 分支）。
+        # 2026-11-06 真机：update/enable/disable 只给 name 时 id 传 None，
+        # 设备返回 400 eRequestBody；用 name 作为 id 才能定位到条目。
+        entry_id = params.get("name")
     if entry_id is None and list_type != "white":
         raise RunnerError("RUNNER_VALIDATION_FAILED", "update requires entry_id.", {"field": "entry_id"})
     body = {"id": int(entry_id) if str(entry_id).isdigit() else entry_id, "val": val}
@@ -647,6 +652,12 @@ def execute_config(*, op_id: str, base_url: str, session_file: Path, auth_header
     if entry_id is None:
         entry_id = ((payload.get("data") or {}).get("id") if isinstance(payload.get("data"), dict) else None)
     return {"op_id": op_id, "status": "success", "status_code": status,
+            # entry_id / entry_name 同时放顶层与 data 内：
+            #   - 顶层供 op_mapper.resolve_id（atom rollback_strategy.id_source=response,
+            #     id_field=entry_id）解析 ${STEP-N.id}；它只读 envelope.data.<id_field>，
+            #     嵌套在 data.data 下取不到 -> 用例后续步引用报"未解析"。
+            #   - data 内保留给既有消费方与人工排查。
+            "entry_id": entry_id, "entry_name": params.get("name"),
             "request": {"method": method, "path": path, "query": query},
             "data": {"entry_id": entry_id, "entry_name": params.get("name"),
                      "response": payload}}
