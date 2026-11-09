@@ -20,6 +20,7 @@
 | v1.4 | 2026-10-20 | meta-dev | Add IPS log business filters (`rule_name`/`level`/`action`/`xff`) and the AO-002/AO-003/AO-004/AO-008 SSH process-restart, resource, capture-storage, and system-log observation operations. |
 | v1.5 | 2026-10-21 | meta-dev | Add the interface-pair family (`POST`/`GET`/`PUT`/`DELETE /api/v1/intf/pair`) and the read-only system-time query (`GET /api/v1/systime?id=systime`), including the L2 preparation order and client-side pair filters. |
 | v1.6 | 2026-11-09 | meta-dev | Add the DHCP lease monitor queries (`GET /api/v1/dhcpd/lease`, `GET /api/v1/dhcpdv6/lease`) and the shared lease-clear endpoint (`DELETE /api/v1/dhcpreleaseip?type=ipv4\|ipv6`), and document interface address-mode switching in `fw_update_interface` plus the physical-interface `ip6_nd`/`ip6_racfg` scope. |
+| v1.7 | 2026-11-09 | meta-dev | Add the interface status/lease query (`GET /api/v1/intf?intfStats=true`) and the physical-interface enable/disable pair (`PUT /api/v1/intf` read-modify-replay), including the flat row shape and the asynchronous DHCP/DHCPv6 re-acquisition timings measured on 10.113.55.110 GE0_9. |
 
 ## Purpose
 
@@ -276,6 +277,20 @@ The lease monitor is a separate pair of read-only endpoints from the DHCP server
 `fw_update_interface` (`PUT /api/v1/intf`, full replacement) carries the DHCP client switch for a physical interface in `val.ipv4_address_mode_config.address_mode` and `val.ipv6_address_mode_config.address_mode`: `0` static address, `1` DHCP client. The DHCP form carries an empty `dhcp_client_setting` object; the static form omits it for IPv4 and keeps it for IPv6, matching the device readback. CLI flags: `--ipv4-address-mode`, `--ipv6-address-mode` (`0`/`1`) and `--ipv6-install-default-route` / `--no-ipv6-install-default-route` for `val.ipv6_address_mode_config.install_default_route`. Switching modes does not itself clear `ip_addresses`; callers switching to DHCP pass no `--ip-address` so the DHCP-supplied address is the only one. The flags are rejected for `pppoe`, whose IPv4 `address_mode` is fixed at `2` by the dial configuration. Live round trip on 10.113.55.110 GE0_9 (2026-11-09): switching to static with `10.1.1.110/24` and `2111::4111/64` read back exactly, and switching back to DHCP produced fresh IPv4 and IPv6 leases that are now visible through the lease endpoints above.
 
 `ip6_nd` / `ip6_racfg` (`--ip6-nd-prefix`, `--ip6-racfg-suppress`) are accepted for `bvi`, `sub` and `physical` interfaces. The physical scope comes from the DHCP supplement API document's static-address example (§1.2) and the live GE0_9 readback, which carries both keys; the earlier bvi/sub-only restriction was too narrow.
+
+## Interface Status and Power Profile
+
+The DHCP supplement API document (§1.1 and §2.1/2.2) adds a runtime-status query and a physical-interface enable/disable pair. Probed on 2026-11-09 against 10.113.55.102 (server side) and 10.113.55.110 (client side), both GE0_9.
+
+| Operation | Method | Path | Query / body |
+|---|---|---|---|
+| `fw_verify_interface_status` | `GET` | `/api/v1/intf` | `intfStats=true` (fixed), optional `page`, `size` |
+| `fw_disable_interface` | `PUT` | `/api/v1/intf` | `{"id": <name>, "val": <live readback with enabled=false>}` |
+| `fw_enable_interface` | `PUT` | `/api/v1/intf` | same with `enabled=true` |
+
+**Rows are flat and `stat` is the payload.** `GET /api/v1/intf?intfStats=true` answers `{"count": N, "vals": [...]}`; each row is the interface object itself, identified by `name` — there is no `id`/`val` wrapper on this GET (unlike the DHCP server lists). Without `intfStats` the `stat` block is absent entirely, which is why the status operation fixes it to true instead of exposing a flag. `stat` carries `is_admin_state_up`, `is_link_state_up`, link speed/duplex/MTU, rx/tx counters and five lease objects: `dhcp_lease`, `dhcpv6_lease`, `ip6ra_lease`, `pppoe_lease`, `pppoev6_lease`. `dhcp_lease`/`dhcpv6_lease` are `{}` when the interface holds no client lease and otherwise carry `host_ip_address`/`lease_lifetime` (v4) or `address`/`validtime`/`preferredtime`/`duid` (v6). The runner adds `interface_count` (length of `vals`) and `client_lease_count` (interfaces with a non-empty `dhcp_lease` or `dhcpv6_lease`) without rewriting the response. Pagination works on this GET: without `page`/`size` every interface is returned (count 43 on .102, 42 on .110), and with them `count` stays the total.
+
+**Enable/disable is a read-modify-replay, not a partial update.** `PUT /api/v1/intf` replaces the whole entry, so the two power operations first `GET /api/v1/intf`, locate the row by `name`, strip the read-only `stat` block (and any `id` echo) and replay the remaining fields as `{"id": name, "val": {...}}` with only `enabled` changed. Live round-trip on 10.113.55.110 GE0_9: the no-op replay (enabled=true) answered `{"msg":"success"}`, proving the body shape is accepted; disabling answered success and within 3 s the row showed `enabled=false`, `stat.is_admin_state_up=false` and both lease objects empty; enabling answered success, the link came up in ~6 s, the IPv4 lease returned in ~15 s and the IPv6 lease in ~18 s. Re-acquisition is therefore asynchronous and success only confirms the PUT — `fw_verify_interface_status` is the confirmation. The operations refuse an empty id (`RUNNER_VALIDATION_FAILED`) and a repeated `--id`, and they accept no configuration flags: restating fields from the command line would risk the same IP-wipe class of failure that `--keep-ip` exists to prevent.
 
 ## OSPFv2 and Related Profiles
 

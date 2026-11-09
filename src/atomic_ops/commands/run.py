@@ -82,6 +82,14 @@ INTERFACE_OPS = (
     "fw_delete_interface",
     "fw_delete_batch_interface",
 )
+# 接口状态/启停（补充规范 1.1/2.1/2.2）。只走新子命令
+# （``run interface status|disable|enable``）；旧格式 ``run <op_id>`` 没有对应
+# 的遗留 handler，故不并入 INTERFACE_OPS，避免被误分发到建/改载荷流程。
+INTERFACE_STATUS_POWER_OPS = (
+    "fw_verify_interface_status",
+    "fw_disable_interface",
+    "fw_enable_interface",
+)
 SECURITY_ZONE_OPS = (
     "fw_config_security_zone",
     "fw_update_security_zone",
@@ -277,6 +285,7 @@ SUPPORTED_OPS = (
     *SESSION_OPS,
     *STATIC_ROUTE_OPS,
     *INTERFACE_OPS,
+    *INTERFACE_STATUS_POWER_OPS,
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",

@@ -23,7 +23,11 @@ from atomic_ops.runner.errors import RunnerError, raise_if_resource_not_found
 from atomic_ops.runner.interface import (
     build_interface_batch_delete_payload,
     build_interface_payload,
+    build_interface_status_query,
+    build_interface_toggle_body,
     execute_interface,
+    execute_interface_toggle,
+    find_interface_entry,
     validate_interface_payload,
 )
 from atomic_ops.runner.iptun import (
@@ -2957,6 +2961,243 @@ class InterfaceCliTests(unittest.TestCase):
             {"dhcp_client_setting": {}, "address_mode": 1, "install_default_route": False},
         )
         self.assertEqual(val["ip_addresses"], [])
+
+    def test_cli_interface_status_dry_run_fixes_intf_stats(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "status",
+                    "--page", "1",
+                    "--size", "40",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())["data"]
+        self.assertEqual(payload["request"]["method"], "GET")
+        self.assertTrue(
+            payload["request"]["url"].endswith("/api/v1/intf?intfStats=true&page=1&size=40")
+        )
+        self.assertEqual(
+            payload["request"]["query"], {"intfStats": "true", "page": 1, "size": 40}
+        )
+        self.assertIsNone(payload["request"]["payload"])
+
+    def test_cli_interface_status_dry_run_without_pagination(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "status",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())["data"]
+        self.assertTrue(payload["request"]["url"].endswith("/api/v1/intf?intfStats=true"))
+
+    def test_cli_interface_disable_dry_run_plans_read_then_put(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "disable", "--id", "GE0_9",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())["data"]
+        self.assertEqual(payload["request"]["method"], "PUT")
+        self.assertTrue(payload["request"]["url"].endswith("/api/v1/intf"))
+        self.assertEqual(payload["read_plan"]["method"], "GET")
+        self.assertEqual(payload["entry_id"], "GE0_9")
+        self.assertFalse(payload["enabled"])
+
+    def test_cli_interface_enable_dry_run_sets_enabled_true(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "enable", "--id", "GE0_9",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())["data"]
+        self.assertEqual(payload["request"]["method"], "PUT")
+        self.assertTrue(payload["enabled"])
+
+    def test_cli_interface_disable_requires_id(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "disable",
+                ]
+            )
+
+        self.assertNotEqual(exit_code, 0)
+        self.assertIn("--id", stderr.getvalue())
+
+    def test_cli_interface_disable_rejects_repeated_id(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "disable", "--id", "GE0_9", "--id", "GE0_10",
+                ]
+            )
+
+        self.assertNotEqual(exit_code, 0)
+        self.assertIn("only be provided once", stderr.getvalue())
+
+
+class InterfaceStatusAndPowerTests(unittest.TestCase):
+    def test_status_query_fixes_intf_stats(self) -> None:
+        self.assertEqual(build_interface_status_query(), {"intfStats": "true"})
+        self.assertEqual(
+            build_interface_status_query(page=2, size=40),
+            {"intfStats": "true", "page": 2, "size": 40},
+        )
+
+    def test_status_query_rejects_non_positive_pagination(self) -> None:
+        for kwargs in ({"page": 0}, {"size": -1}):
+            with self.assertRaises(RunnerError) as context:
+                build_interface_status_query(**kwargs)
+            self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_find_interface_entry_handles_flat_and_nested_rows(self) -> None:
+        flat = {"name": "GE0_9", "enabled": True, "stat": {}}
+        nested = {"id": "GE0_9", "val": {"name": "GE0_9", "enabled": True}}
+        self.assertIs(find_interface_entry({"vals": [flat]}, "GE0_9"), flat)
+        self.assertIs(find_interface_entry({"vals": [nested]}, "GE0_9"), nested)
+
+        with self.assertRaises(RunnerError) as context:
+            find_interface_entry({"vals": [flat]}, "GE0_10")
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+        with self.assertRaises(RunnerError) as context:
+            find_interface_entry({}, "GE0_9")
+        self.assertEqual(context.exception.error_code, "RUNNER_RESPONSE_INVALID")
+
+    def test_toggle_body_strips_read_only_stat_and_sets_enabled(self) -> None:
+        entry = {
+            "name": "GE0_9",
+            "enabled": True,
+            "type": 3,
+            "mode": "Route",
+            "ip_addresses": ["10.1.1.2/24"],
+            "stat": {"dhcp_lease": {}, "dhcpv6_lease": {}},
+        }
+        body = build_interface_toggle_body(entry, entry_id="GE0_9", enabled=False)
+        self.assertEqual(body["id"], "GE0_9")
+        self.assertNotIn("stat", body["val"])
+        self.assertFalse(body["val"]["enabled"])
+        self.assertEqual(body["val"]["ip_addresses"], ["10.1.1.2/24"])
+        self.assertEqual(body["val"]["name"], "GE0_9")
+
+    def test_execute_interface_toggle_reads_then_puts_full_body(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = Path(temp_dir) / "session.json"
+            write_session_file(
+                session_file,
+                base_url="https://192.0.2.1",
+                username="admin",
+                session_value="abc123",
+                source_op_id="fw_login_web_management",
+            )
+            entry = {
+                "name": "GE0_9",
+                "enabled": True,
+                "type": 3,
+                "mode": "Route",
+                "ip_addresses": [],
+                "stat": {"dhcp_lease": {}, "dhcpv6_lease": {}},
+            }
+            with patch(
+                "atomic_ops.runner.interface.request_json",
+                side_effect=[
+                    (200, {"count": 1, "vals": [entry]}, "{}"),
+                    (200, {"msg": "success"}, "{}"),
+                ],
+            ) as request:
+                result = execute_interface_toggle(
+                    op_id="fw_disable_interface",
+                    base_url="https://192.0.2.1",
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    entry_id="GE0_9",
+                    verify_tls=False,
+                    timeout=10,
+                )
+
+        self.assertEqual(result["status"], "success")
+        self.assertFalse(result["enabled"])
+        self.assertTrue(result["pre_read"]["previous_enabled"])
+        self.assertEqual(result["pre_read"]["previous_stat_present"], True)
+        self.assertNotIn("stat", result["readback_val_keys"])
+        first, second = request.call_args_list
+        self.assertEqual(first.args[0], "GET")
+        self.assertTrue(first.args[1].endswith("/api/v1/intf"))
+        self.assertEqual(second.args[0], "PUT")
+        body = second.kwargs["json_payload"]
+        self.assertEqual(body["id"], "GE0_9")
+        self.assertNotIn("stat", body["val"])
+        self.assertFalse(body["val"]["enabled"])
+
+    def test_execute_interface_status_adds_interface_and_lease_counts(self) -> None:
+        rows = [
+            {"name": "GE0_9", "stat": {"dhcp_lease": {"ip": "10.1.1.2"}, "dhcpv6_lease": {}}},
+            {"name": "GE0_10", "stat": {"dhcp_lease": {}, "dhcpv6_lease": {}}},
+            {"name": "GE0_11"},
+        ]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = Path(temp_dir) / "session.json"
+            write_session_file(
+                session_file,
+                base_url="https://192.0.2.1",
+                username="admin",
+                session_value="abc123",
+                source_op_id="fw_login_web_management",
+            )
+            with patch(
+                "atomic_ops.runner.interface.request_json",
+                return_value=(200, {"count": 3, "vals": rows}, "{}"),
+            ) as request:
+                result = execute_interface(
+                    op_id="fw_verify_interface_status",
+                    base_url="https://192.0.2.1",
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    payload=None,
+                    verify_tls=False,
+                    timeout=10,
+                    query={"intfStats": "true"},
+                )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["interface_count"], 3)
+        self.assertEqual(result["client_lease_count"], 1)
+        self.assertTrue(request.call_args.args[1].endswith("/api/v1/intf?intfStats=true"))
 
 
 class InterfaceExecuteTests(unittest.TestCase):

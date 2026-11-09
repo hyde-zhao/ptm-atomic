@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from ipaddress import AddressValueError, IPv4Address, IPv6Address, IPv6Network, NetmaskValueError, ip_address, ip_interface
@@ -37,10 +38,19 @@ INTERFACE_ENDPOINTS = {
     "fw_config_interface": ("POST", "/api/v1/intf"),
     "fw_update_interface": ("PUT", "/api/v1/intf"),
     "fw_verify_interface": ("GET", "/api/v1/intf"),
+    "fw_verify_interface_status": ("GET", "/api/v1/intf"),
+    "fw_disable_interface": ("PUT", "/api/v1/intf"),
+    "fw_enable_interface": ("PUT", "/api/v1/intf"),
     "fw_delete_interface": ("DELETE", "/api/v1/intf"),
     "fw_delete_batch_interface": ("POST", "/api/v1/batch"),
 }
-NO_BODY_OPS = {"fw_verify_interface", "fw_delete_interface"}
+NO_BODY_OPS = {"fw_verify_interface", "fw_verify_interface_status", "fw_delete_interface"}
+# 启停（规格 2.1/2.2）：两种 op 共用「读回整条 -> 翻转 enabled -> 原样 PUT」的两步流。
+# 目标 enabled 值由 op 固定，绝不暴露成 flag —— 误传反而会静默做反向操作。
+INTERFACE_POWER_OPS = {"fw_disable_interface": False, "fw_enable_interface": True}
+# GET /api/v1/intf 返回的条目是扁平的（name 即标识，没有 id/val 包装），其中 stat 是
+# 运行统计与客户端租约，属于只读块，回灌 PUT 前必须剔除（2026-11-09 实机验证）。
+INTERFACE_READ_ONLY_KEYS = {"stat", "id"}
 INTERFACE_KINDS = {"bvi", "sub", "physical", "bond", "tunnel", "pppoe"}
 INTERFACE_MODES = {"Route", "Switch", "Pair", "Monitor"}
 ROUTE_ONLY_KINDS = {"bvi", "sub", "tunnel", "pppoe"}
@@ -245,6 +255,27 @@ def validate_interface_payload(payload: dict[str, Any], *, op_id: str) -> dict[s
     return payload
 
 
+def build_interface_status_query(*, page: int | None = None, size: int | None = None) -> dict[str, Any]:
+    """构建接口状态/统计/客户端租约查询的 query（补充规范 1.1）。
+
+    ``intfStats`` 是本 op 的固定语义（规范写明固定为 true），不暴露为参数：
+    不带它时 GET /api/v1/intf 只返回配置，整个 ``stat`` 块（含 dhcp_lease /
+    dhcpv6_lease）都不会出现。分页参数可选，但必须为正整数。
+    """
+    query: dict[str, Any] = {"intfStats": "true"}
+    for name, value in (("page", page), ("size", size)):
+        if value is None:
+            continue
+        if value < 1:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Interface pagination parameter must be a positive integer.",
+                {"field": name, "value": value},
+            )
+        query[name] = value
+    return query
+
+
 def fetch_interface_ip_addresses(
     *,
     base_url: str,
@@ -301,6 +332,177 @@ def fetch_interface_ip_addresses(
             "paginated). Pass --ip-address explicitly instead of --keep-ip."
         ),
     )
+
+
+def find_interface_entry(
+    response_payload: dict[str, Any] | None, entry_id: str
+) -> dict[str, Any]:
+    """在 GET /api/v1/intf 的返回中按接口名定位条目（扁平与 id/val 两种形状）。
+
+    2026-11-09 实机（10.113.55.102 / 10.113.55.110）：GET 返回 ``vals`` 为扁平
+    条目，``name`` 即接口标识；不存在 ``id`` 或 ``val`` 包装。这里同时兼容历史
+    的 ``{"id": ..., "val": {...}}`` 形状，避免设备版本差异再次踩坑。
+    """
+    vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
+    if not isinstance(vals, list):
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "Interface lookup failed: device response has no vals list.",
+            {"entry_id": entry_id},
+        )
+    for item in vals:
+        if not isinstance(item, dict):
+            continue
+        nested = item.get("val") if isinstance(item.get("val"), dict) else None
+        name = item.get("name")
+        if name is None and nested is not None:
+            name = nested.get("name") or item.get("id")
+        if name is None:
+            name = item.get("id")
+        if str(name or "") == entry_id:
+            return item
+    raise RunnerError(
+        "RUNNER_VALIDATION_FAILED",
+        "Interface enable/disable lookup failed: entry id not found in device response.",
+        {"entry_id": entry_id, "vals_count": len(vals)},
+        suggestion="The interface id does not exist on the device; run 'interface verify' to list them.",
+    )
+
+
+def build_interface_toggle_body(
+    entry: dict[str, Any], *, entry_id: str, enabled: bool
+) -> dict[str, Any]:
+    """把一条接口读回项转成 PUT /api/v1/intf 的完整 body（规范 2.1/2.2）。
+
+    只读块 ``stat``（运行统计与客户端租约）必须剔除；其余字段原样回灌，因为
+    PUT 是覆盖式替换，少一个字段设备上就少一份配置。``enabled`` 由 op 固定。
+    """
+    nested = entry.get("val") if isinstance(entry.get("val"), dict) else None
+    source = nested if nested is not None else entry
+    val = {
+        key: copy.deepcopy(value)
+        for key, value in source.items()
+        if key not in INTERFACE_READ_ONLY_KEYS
+    }
+    val["name"] = str(val.get("name") or entry_id)
+    val["enabled"] = bool(enabled)
+    return {"id": entry_id, "val": val}
+
+
+def build_interface_toggle_dry_run(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    entry_id: str,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """启停 op 的 dry-run：PUT 的 val 只能在 execute 时由读回生成。"""
+    if not entry_id:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Interface id is required.",
+            {"field": "id", "op_id": op_id},
+        )
+    enabled = INTERFACE_POWER_OPS[op_id]
+    method, _path = _method_path(op_id)
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": method,
+            "url": _request_url(base_url, op_id),
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "payload": "<built at execute from the live readback of GET /api/v1/intf>",
+            "query": None,
+        },
+        "read_plan": {
+            "method": "GET",
+            "url": f"{normalize_base_url(base_url)}/api/v1/intf",
+            "note": (
+                "Execute first reads all interfaces, locates entry_id by name, strips "
+                "the read-only stat block, sets enabled, then replays the entry as "
+                "{'id': entry_id, 'val': {...}} through PUT /api/v1/intf."
+            ),
+        },
+        "entry_id": entry_id,
+        "enabled": enabled,
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_interface_toggle(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    entry_id: str,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """禁用/启用物理接口（读回 -> 翻转 enabled -> 原样 PUT）。
+
+    补充规范 2.1/2.2：``enabled=false`` 会释放该接口通过 DHCP/DHCPv6 获取的
+    客户端地址；``enabled=true`` 会重新申请。实机（2026-11-09，10.113.55.110
+    GE0_9）验证：重放 GET 条目（剔除 stat）后 PUT 均答 200；禁用 3 秒内
+    stat.is_admin_state_up=false 且 dhcp_lease/dhcpv6_lease 变空；启用后链路约
+    6 秒 up、IPv4 租约约 15 秒、IPv6 租约约 18 秒陆续恢复。因此本 op 的成功只
+    代表 PUT 被接受，地址是否重新获取须用 fw_verify_interface_status 复核。
+    """
+    try:
+        enabled = INTERFACE_POWER_OPS[op_id]
+    except KeyError as exc:
+        raise RunnerError(
+            "RUNNER_UNSUPPORTED_OP",
+            "Runner does not support this interface power operation.",
+            {"op_id": op_id},
+        ) from exc
+    if not entry_id:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Interface id is required.",
+            {"field": "id", "op_id": op_id},
+        )
+
+    readback = execute_interface(
+        op_id="fw_verify_interface",
+        base_url=base_url,
+        session_file=session_file,
+        auth_header=auth_header,
+        payload=None,
+        verify_tls=verify_tls,
+        timeout=timeout,
+    )
+    entry = find_interface_entry(readback.get("response"), entry_id)
+    nested = entry.get("val") if isinstance(entry.get("val"), dict) else entry
+    previous_enabled = nested.get("enabled") if isinstance(nested, dict) else None
+    body = build_interface_toggle_body(entry, entry_id=entry_id, enabled=enabled)
+
+    result = execute_interface(
+        op_id=op_id,
+        base_url=base_url,
+        session_file=session_file,
+        auth_header=auth_header,
+        payload=body,
+        verify_tls=verify_tls,
+        timeout=timeout,
+    )
+    result["enabled"] = enabled
+    result["pre_read"] = {
+        "method": "GET",
+        "path": "/api/v1/intf",
+        "previous_enabled": previous_enabled,
+        "previous_stat_present": isinstance(entry.get("stat"), dict),
+    }
+    result["readback_val_keys"] = sorted(body["val"])
+    return result
 
 
 def validate_delete_payload(payload: dict[str, Any]) -> dict[str, str]:
@@ -520,6 +722,19 @@ def execute_interface(
                 requested_count=_batch_delete_requested_count(payload),
             )
         )
+    # 状态/租约查询（补充规范 1.1）：附加两个汇总键，原始 vals/stat 仍原样保留。
+    # client_lease_count 统计「持有至少一条 v4 或 v6 客户端动态租约」的接口数。
+    if op_id == "fw_verify_interface_status":
+        vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
+        rows = vals if isinstance(vals, list) else []
+        result["interface_count"] = len(rows)
+        result["client_lease_count"] = sum(
+            1
+            for row in rows
+            if isinstance(row, dict)
+            and isinstance(row.get("stat"), dict)
+            and (row["stat"].get("dhcp_lease") or row["stat"].get("dhcpv6_lease"))
+        )
     return result
 
 
@@ -590,8 +805,9 @@ def _request_url(
         entry_id = str((payload or {}).get("id") or "")
         _validate_deletable_interface_id(entry_id)
         url = f"{url}?{urlencode({'id': entry_id})}"
-    elif op_id == "fw_verify_interface" and query:
+    elif op_id in {"fw_verify_interface", "fw_verify_interface_status"} and query:
         # 设备实测（2026-09-10）：GET /api/v1/intf?page=N&size=M 返回分页 vals，count 保持总数
+        # 2026-11-09：状态查询另带 intfStats=true（固定），stat 块随之返回。
         url = f"{url}?{urlencode(query)}"
     return url
 
