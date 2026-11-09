@@ -226,6 +226,8 @@ DHCP_OPS = (
     "fw_delete_dhcp_server",
     "fw_verify_dhcp_static_ip",
     "fw_delete_batch_dhcp_static_ip",
+    "fw_verify_dhcp_lease",
+    "fw_clear_dhcp_lease",
 )
 DHCPV6_OPS = (
     "fw_config_dhcpv6_server",
@@ -235,6 +237,8 @@ DHCPV6_OPS = (
     "fw_delete_dhcpv6_server",
     "fw_verify_dhcpv6_static_ip",
     "fw_delete_dhcpv6_static_ip",
+    "fw_verify_dhcpv6_lease",
+    "fw_clear_dhcpv6_lease",
 )
 IPS_OPS = (
     "fw_config_ips_rule",
@@ -680,19 +684,21 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         ),
         CommandGroup(
             name="dhcp",
-            help="IPv4 DHCP server and static address binding operations.",
+            help="IPv4 DHCP server, static binding and lease operations.",
             description=(
                 "IPv4 DHCP server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and batch-delete operations."
+                "static address binding verify and batch-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcp.build_subtree(),
         ),
         CommandGroup(
             name="dhcpv6",
-            help="DHCPv6 server and static address binding operations.",
+            help="DHCPv6 server, static binding and lease operations.",
             description=(
                 "DHCPv6 server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and single-delete operations."
+                "static address binding verify and single-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcpv6.build_subtree(),
         ),

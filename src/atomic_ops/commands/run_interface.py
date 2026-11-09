@@ -118,8 +118,22 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gre-key", type=int, default=None, help="GRE key field (gre only; omitted by default — some device models' GreLink lacks this field and rejects it).")
     parser.add_argument("--gre-check-sum", action="store_true", default=False, help="Enable GRE checksum (gre only).")
     parser.add_argument("--gre-keepalive-enable", action="store_true", default=False, help="Enable GRE keepalive (gre only).")
-    parser.add_argument("--ip6-nd-prefix", action="append", default=None, help="IPv6 ND prefix for val.ip6_nd.ip_prefix (bvi/sub only), e.g. 66::/96. May be repeated. Omitted from the payload when not set.")
-    parser.add_argument("--ip6-racfg-suppress", type=int, help="val.ip6_racfg.suppress flag, 0 or 1 (bvi/sub only). Omitted from the payload when not set.")
+    parser.add_argument("--ip6-nd-prefix", action="append", default=None, help="IPv6 ND prefix for val.ip6_nd.ip_prefix (bvi/sub/physical), e.g. 66::/96. May be repeated. Omitted from the payload when not set.")
+    parser.add_argument("--ip6-racfg-suppress", type=int, help="val.ip6_racfg.suppress flag, 0 or 1 (bvi/sub/physical). Omitted from the payload when not set.")
+    # 地址获取方式（val.ipv[46]_address_mode_config.address_mode）：
+    # 0 = 静态地址（缺省，保持既有行为），1 = DHCP 客户端。规格与实机证据见
+    # runner/interface.py::_apply_address_modes。
+    parser.add_argument("--ipv4-address-mode", type=int, choices=(0, 1), help="IPv4 address acquisition mode: 0 = static (default), 1 = DHCP client. For mode 1 pass no --ip-address (or accept the DUT's verdict) so the DHCP-supplied address is used.")
+    parser.add_argument("--ipv6-address-mode", type=int, choices=(0, 1), help="IPv6 address acquisition mode: 0 = static (default), 1 = DHCP client.")
+    ipv6_default_route_group = parser.add_mutually_exclusive_group()
+    ipv6_default_route_group.add_argument(
+        "--ipv6-install-default-route", dest="ipv6_install_default_route", action="store_true", default=None,
+        help="Set val.ipv6_address_mode_config.install_default_route to true.",
+    )
+    ipv6_default_route_group.add_argument(
+        "--no-ipv6-install-default-route", dest="ipv6_install_default_route", action="store_false",
+        help="Set val.ipv6_address_mode_config.install_default_route to false.",
+    )
     # 源进源出（CFG-OUTINTF-018）：/api/v1/intf 的 ipv4_reverse_path + ipv4_gateway 两字段。
     # 缺省与历史行为一致（空串 / False），只有显式传参才改变下发内容 —— 既有用例零影响。
     parser.add_argument("--ipv4-gateway", help="val.ipv4_gateway (source-route reverse path next hop, e.g. 10.0.0.1). Defaults to an empty string.")
@@ -592,6 +606,9 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                     ipv4_reverse_path=bool(getattr(args, "ipv4_reverse_path", False)),
                     garp_timed_send=getattr(args, "garp_timed_send", None),
                     garp_send_interval=getattr(args, "garp_send_interval", None),
+                    ipv4_address_mode=getattr(args, "ipv4_address_mode", None),
+                    ipv6_address_mode=getattr(args, "ipv6_address_mode", None),
+                    ipv6_install_default_route=getattr(args, "ipv6_install_default_route", None),
                 )
             payload = validate_interface_payload(payload, op_id=op_id)
 

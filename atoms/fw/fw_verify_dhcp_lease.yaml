@@ -1,0 +1,76 @@
+schema_version: "1.1"
+op_id: fw_verify_dhcp_lease
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_dhcp_lease
+description: Query IPv4 DHCP leases through /api/v1/dhcpd/lease.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be dhcp for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Lease query envelope. condition selects the filter kind (all, intf, ip);
+      intf is required for condition=intf; ip is required for condition=ip;
+      pageNo and pageSize are optional and only sent when both are given.
+      GET sends no JSON body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: dhcp
+  params:
+    condition: all
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<dhcp-lease-state-ref>"
+    leases_ref: "<dhcp-lease-list-ref>"
+    lease_count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: dhcp_lease_query_returns_vals
+      input_ref: "<dhcp-lease-query-result-ref>"
+      expected_result: 'the device returns {"vals": [...]} rows; each IPv4 lease row carries ip, starts, ends, mac and client-hostname.'
+    - name: dhcp_lease_filter_is_applied
+      input_ref: "<dhcp-lease-filter-ref>"
+      expected_result: condition=all sends no intf or ip; condition=intf requires intf; condition=ip requires ip. Any other combination is rejected locally, because the device silently answers a full unfiltered list instead of reporting a bad filter.
+  summary_ref: "<dhcp-lease-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Query result and diagnostic references are available to the caller.
+  - The rows arrive under vals; there is no count field and lease_count is the list length.
+  - Pagination is only sent when both pageNo and pageSize are given. The device accepted the parameters but returned the same row for pageNo=2 with a single lease present, so lease_count must not be read as a total across pages.
+  - An empty vals list is a valid observation (no active leases), not an error.
+tags:
+  - firewall
+  - dhcp
+  - lease
+  - monitor
+  - verification
+aliases:
+  - dhcp-lease
+  - dhcp-lease-monitor
+  - dhcp-client-lease
+since_version: "1.21.0"

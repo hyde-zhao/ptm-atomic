@@ -88,6 +88,33 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_static_ip_delete,
             add_args=_add_static_ip_delete_args,
         ),
+        CommandSpec(
+            name="lease-verify",
+            help="Query IPv6 DHCP leases (server-side lease monitor).",
+            description=(
+                "Query IPv6 DHCP leases through GET /api/v1/dhcpdv6/lease. "
+                "condition=all returns every lease; condition=intf requires --intf; "
+                "condition=ip requires --ip. The device silently falls back to a full "
+                "list on invalid filters, so the combination is validated locally. "
+                "Response rows carry ip/starts/ends/duid."
+            ),
+            handler=_run_lease_verify,
+            add_args=_add_lease_verify_args,
+        ),
+        CommandSpec(
+            name="lease-clear",
+            help="Clear ALL IPv6 DHCP leases on the device.",
+            description=(
+                "Clear IPv6 DHCP leases through DELETE /api/v1/dhcpreleaseip?type=ipv6. "
+                "This releases every IPv6 lease on the device (the endpoint has no "
+                "per-lease selector), and the endpoint answers success even when the "
+                "type is missing or invalid, so the type is fixed by this command and "
+                "never exposed as a flag. Success means the request was accepted, not "
+                "that a lease was actually released; re-run lease-verify to confirm."
+            ),
+            handler=_run_lease_clear,
+            add_args=_add_no_args,
+        ),
     )
 
 
@@ -233,6 +260,34 @@ def _add_static_ip_delete_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_lease_verify_args(parser: argparse.ArgumentParser) -> None:
+    """租约查询参数（规格 3.1，与 v4 同构）。
+
+    设备对「条件与参数不匹配」的请求不报错、而是**静默返回全量**（v4 族实测；
+    v6 端点同款行为）。配对规则由 runner 的 ``build_lease_query`` 在本地强制。
+    """
+    parser.add_argument(
+        "--condition", choices=("all", "intf", "ip"), default="all",
+        help="Filter kind: all (default) = every lease, intf = leases of the interface given by --intf, ip = the lease of the address given by --ip.",
+    )
+    parser.add_argument(
+        "--intf", action="append",
+        help="Interface name filter (required when --condition intf; must be omitted otherwise).",
+    )
+    parser.add_argument(
+        "--ip", action="append",
+        help="IP address filter (required when --condition ip; must be omitted otherwise).",
+    )
+    parser.add_argument(
+        "--page-no", type=int, default=None,
+        help="Page number for the lease query. Must be paired with --page-size. Omitted by default: the device accepts but currently ignores pagination.",
+    )
+    parser.add_argument(
+        "--page-size", type=int, default=None,
+        help="Page size for the lease query. Must be paired with --page-no.",
+    )
+
+
 def _run_config(args: argparse.Namespace) -> int:
     return _run_dhcpv6(args, "fw_config_dhcpv6_server")
 
@@ -259,6 +314,14 @@ def _run_static_ip_verify(args: argparse.Namespace) -> int:
 
 def _run_static_ip_delete(args: argparse.Namespace) -> int:
     return _run_dhcpv6(args, "fw_delete_dhcpv6_static_ip")
+
+
+def _run_lease_verify(args: argparse.Namespace) -> int:
+    return _run_dhcpv6(args, "fw_verify_dhcpv6_lease")
+
+
+def _run_lease_clear(args: argparse.Namespace) -> int:
+    return _run_dhcpv6(args, "fw_clear_dhcpv6_lease")
 
 
 def _build_bindings(raw: list[str]) -> list[dict[str, Any]]:
@@ -297,6 +360,44 @@ def _run_dhcpv6(args: argparse.Namespace, op_id: str) -> int:
             )
 
         session_file = resolve_session_file(ctx.get("session_file"))
+
+        # 租约监视／清除（规格 3.1-3.2）：GET/DELETE 无 body，独立于下文的
+        # payload 流程。query 的搭配校验在 runner 本地完成（设备对错误过滤条件
+        # 静默回退全量，见 runner/dhcp_lease.py）。
+        if op_id in {"fw_verify_dhcpv6_lease", "fw_clear_dhcpv6_lease"}:
+            from atomic_ops.runner.dhcp_lease import (
+                build_clear_query,
+                build_dhcp_lease_dry_run,
+                build_lease_query,
+                execute_dhcp_lease,
+            )
+
+            if op_id == "fw_verify_dhcpv6_lease":
+                query = build_lease_query(
+                    condition=getattr(args, "condition", "all"),
+                    intf=_single_arg(args, "intf"),
+                    ip=_single_arg(args, "ip"),
+                    page_no=getattr(args, "page_no", None),
+                    page_size=getattr(args, "page_size", None),
+                )
+            else:
+                query = build_clear_query(op_id=op_id)
+            lease_kwargs = {
+                "op_id": op_id,
+                "base_url": ctx["base_url"],
+                "session_file": session_file,
+                "auth_header": ctx.get("auth_header", "Authorization"),
+                "query": query,
+                "verify_tls": bool(ctx.get("verify_tls")),
+                "timeout": float(ctx.get("timeout", 10.0)),
+            }
+            if not ctx.get("execute"):
+                result = build_dhcp_lease_dry_run(**lease_kwargs)
+            else:
+                result = execute_dhcp_lease(**lease_kwargs)
+            _write_output(_to_run_envelope(result), output_format)
+            return 0
+
         payload: dict[str, Any] | None
         # 只靠 id 定位的 op：必需的 --id 在这里校验，**必须在 try 内** —— 放在
         # handler 里（调用本函数之前）抛出的 RunnerError 会越过下面的 except，

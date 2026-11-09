@@ -1,0 +1,77 @@
+schema_version: "1.1"
+op_id: fw_clear_dhcpv6_lease
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_clear_dhcpv6_lease
+description: Clear all IPv6 DHCP leases through DELETE /api/v1/dhcpreleaseip?type=ipv6.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be dhcpv6 for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Lease clear selector. The endpoint has no per-lease selector: the request
+      releases every IPv6 lease on the device. type is fixed to ipv6 by this
+      operation and is not caller-controlled. DELETE sends no JSON body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: dhcpv6
+  params:
+    type: ipv6
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    status_code: 200
+    cleared_scope: ipv6
+    response_ref: "<dhcpv6-lease-clear-result-ref>"
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: >-
+    Released DHCPv6 leases cannot be restored through this repository. Affected
+    clients re-acquire a prefix or address from the DHCPv6 server, so the
+    recovered state is a new lease, not the pre-clear lease.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: medium
+  categories:
+    - dhcpv6
+    - capacity_domain
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - 'The device accepted the DELETE and answered {"data": "success"}.'
+  - This operation confirms only that the request was accepted, not that a lease was released. The endpoint answers success for a repeat clear, for an invalid type and even for a DELETE carrying no type at all, so confirm the effect with fw_verify_dhcpv6_lease.
+  - Every IPv6 lease on the device is in scope; there is no per-lease or per-interface selector on this endpoint.
+  - The endpoint /api/v1/dhcpreleaseip is shared with the IPv4 sibling; only the fixed type query value distinguishes the two operations.
+tags:
+  - firewall
+  - dhcpv6
+  - lease
+  - clear
+  - monitor
+aliases:
+  - dhcpv6-lease-clear
+  - dhcpv6-release-ip
+  - release-dhcpv6-lease
+since_version: "1.21.0"

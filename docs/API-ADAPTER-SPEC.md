@@ -19,6 +19,7 @@
 | v1.3 | 2026-10-19 | meta-dev | Complete IPS profile `actionWrapper`/`filters`/`capture_pkt`/source-classification modelling and add IPS log export, clear, time setting, cache read, backup list, and three-step download-task operations. |
 | v1.4 | 2026-10-20 | meta-dev | Add IPS log business filters (`rule_name`/`level`/`action`/`xff`) and the AO-002/AO-003/AO-004/AO-008 SSH process-restart, resource, capture-storage, and system-log observation operations. |
 | v1.5 | 2026-10-21 | meta-dev | Add the interface-pair family (`POST`/`GET`/`PUT`/`DELETE /api/v1/intf/pair`) and the read-only system-time query (`GET /api/v1/systime?id=systime`), including the L2 preparation order and client-side pair filters. |
+| v1.6 | 2026-11-09 | meta-dev | Add the DHCP lease monitor queries (`GET /api/v1/dhcpd/lease`, `GET /api/v1/dhcpdv6/lease`) and the shared lease-clear endpoint (`DELETE /api/v1/dhcpreleaseip?type=ipv4\|ipv6`), and document interface address-mode switching in `fw_update_interface` plus the physical-interface `ip6_nd`/`ip6_racfg` scope. |
 
 ## Purpose
 
@@ -250,6 +251,31 @@ A DHCPv6 server is likewise identified by the interface it binds to, and `/api/v
 **Shared static delete endpoint.** `/api/v1/dhcpstaticip` serves both families and reaches the same storage: the device's front-end constant table declares a single `staticdel` with no v6 variant, and live probing on 2026-10-16 removed an IPv4 binding through the v6 path. It is extremely permissive — a repeat delete, an address that never existed, and a `DELETE` with no id at all each answer 200 with a success body — so success never establishes that anything was removed and no resource-not-found judgement is possible on it. `fw_delete_dhcpv6_static_ip` is therefore declared `idempotent: true` **without** `RESOURCE_NOT_FOUND` and is deliberately absent from `IDEMPOTENT_ERROR_TYPES`; registering it would be dead configuration. The address is the `?id=` value and contains colons, which `urlencode` escapes as `%3A`; differential probing confirmed the device decodes the escaped form and removes exactly the addressed binding.
 
 **Verification.** `/api/v1/dhcpstaticip` exposes no `GET`, so `fw_verify_dhcpv6_static_ip` is a projection that reads `/api/v1/dhcpv6` and emits one `{ifname, name, addr, duid}` row per binding — the only view that can confirm a static delete did anything. As with IPv4, seven candidate query parameters were each measured as silently ignored, so neither query operation exposes query flags.
+
+## DHCP Lease Profile
+
+The lease monitor is a separate pair of read-only endpoints from the DHCP server families, plus one shared clear endpoint. All four operations were probed on 2026-11-09 against 10.113.55.102 (server side, GE0_9) and the client side 10.113.55.110 (GE0_9).
+
+| Operation | Method | Path | Query |
+|---|---|---|---|
+| `fw_verify_dhcp_lease` | `GET` | `/api/v1/dhcpd/lease` | `condition`, `intf`, `ip`, `pageNo`, `pageSize` |
+| `fw_verify_dhcpv6_lease` | `GET` | `/api/v1/dhcpdv6/lease` | same |
+| `fw_clear_dhcp_lease` | `DELETE` | `/api/v1/dhcpreleaseip` | `type=ipv4` (fixed) |
+| `fw_clear_dhcpv6_lease` | `DELETE` | `/api/v1/dhcpreleaseip` | `type=ipv6` (fixed) |
+
+**Filter combinations are enforced locally.** `condition` selects `all`, `intf` or `ip`; `intf` is required with `condition=intf`, `ip` with `condition=ip`, and neither is allowed with `condition=all`. This is not defensive style: the device does **not** reject a bad filter. On 2026-11-09, `condition=bogus`, `condition=intf` without an `intf` value, and no query at all each returned the same full unfiltered list. A request built naively would therefore report "leases on GE0_9" while returning every lease on the device — the same silent-fallback hazard already recorded for ignored query parameters elsewhere. `runner/dhcp_lease.py#build_lease_query` refuses the mismatched combination before the request leaves, and the GET commands expose no `--payload-json`, so there is no bypass.
+
+**Pagination is accepted but ineffective.** With a single existing lease, `pageNo=2&pageSize=1` still returned that lease (a working second page would have been empty). No default pagination is sent; `pageNo`/`pageSize` leave only when both are supplied. If a future firmware makes pagination effective, the caller — not the runner — chose it.
+
+**Response shape.** Both endpoints answer `{"vals": [...]}` with no count field. IPv4 rows carry `ip`, `starts`, `ends`, `mac`, `client-hostname`; IPv6 rows carry `ip`, `starts`, `ends`, `duid` — no `mac` and no `client-hostname`. Note that this `vals` key differs from the DHCPv6 **server** list, which answers under `data`. The runner adds a client-side projection `lease_count` (the list length) without rewriting `response`.
+
+**The clear endpoint is extremely permissive and the type is fixed by the operation.** `DELETE /api/v1/dhcpreleaseip` has no per-lease or per-interface selector: one accepted request releases every lease of the addressed family. Its response is always `{"data": "success"}`. Measured behaviour: `type=ipv4` cleared the only IPv4 lease (the follow-up list was empty), a repeat clear still answered 200, `type=ipv6` answered 200, and a `DELETE` with no `type` at all and one with `type=bogus` also each answered 200. Consequently: (1) `type` is not a caller-visible parameter — each clear op sends its own fixed value, so a typo cannot clear the wrong address family while still receiving success; (2) a successful clear establishes only that the request was accepted, not that a lease existed or was removed, and the atom postconditions say so; confirming the effect requires a follow-up `fw_verify_dhcp_lease` / `fw_verify_dhcpv6_lease`. A wrong method (POST) answers 405 with the nested `{"error": {...}}` envelope; the runner flattens nested error envelopes before the shared session/not-found judgement for the same reason as the DHCPv6 server family.
+
+## Interface Address Mode Profile
+
+`fw_update_interface` (`PUT /api/v1/intf`, full replacement) carries the DHCP client switch for a physical interface in `val.ipv4_address_mode_config.address_mode` and `val.ipv6_address_mode_config.address_mode`: `0` static address, `1` DHCP client. The DHCP form carries an empty `dhcp_client_setting` object; the static form omits it for IPv4 and keeps it for IPv6, matching the device readback. CLI flags: `--ipv4-address-mode`, `--ipv6-address-mode` (`0`/`1`) and `--ipv6-install-default-route` / `--no-ipv6-install-default-route` for `val.ipv6_address_mode_config.install_default_route`. Switching modes does not itself clear `ip_addresses`; callers switching to DHCP pass no `--ip-address` so the DHCP-supplied address is the only one. The flags are rejected for `pppoe`, whose IPv4 `address_mode` is fixed at `2` by the dial configuration. Live round trip on 10.113.55.110 GE0_9 (2026-11-09): switching to static with `10.1.1.110/24` and `2111::4111/64` read back exactly, and switching back to DHCP produced fresh IPv4 and IPv6 leases that are now visible through the lease endpoints above.
+
+`ip6_nd` / `ip6_racfg` (`--ip6-nd-prefix`, `--ip6-racfg-suppress`) are accepted for `bvi`, `sub` and `physical` interfaces. The physical scope comes from the DHCP supplement API document's static-address example (§1.2) and the live GE0_9 readback, which carries both keys; the earlier bvi/sub-only restriction was too narrow.
 
 ## OSPFv2 and Related Profiles
 

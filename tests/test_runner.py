@@ -759,6 +759,85 @@ class InterfacePayloadTests(unittest.TestCase):
             )
         self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
 
+    def test_build_physical_payload_with_ip6_nd_and_racfg(self) -> None:
+        # physical 于 2026-11-09 依规格 §1.2 + 10.113.55.110 实机 readback 放宽。
+        payload = build_interface_payload(
+            interface_kind="physical",
+            entry_id="GE0_9",
+            ip6_nd_prefixes=["66::/96"],
+            ip6_racfg_suppress=0,
+        )
+        self.assertEqual(payload["val"]["ip6_nd"], {"ip_prefix": ["66::/96"]})
+        self.assertEqual(payload["val"]["ip6_racfg"], {"suppress": 0})
+
+    def test_validate_payload_accepts_ip6_nd_on_physical(self) -> None:
+        payload = {
+            "id": "GE0_9",
+            "val": {
+                "name": "GE0_9",
+                "type": 3,
+                "mode": "Route",
+                "ip6_nd": {"ip_prefix": []},
+                "ip6_racfg": {"suppress": 0},
+            },
+        }
+        self.assertIs(
+            validate_interface_payload(payload, op_id="fw_update_interface"), payload
+        )
+
+    def test_build_physical_payload_with_dhcp_address_modes(self) -> None:
+        payload = build_interface_payload(
+            interface_kind="physical",
+            entry_id="GE0_9",
+            ipv4_address_mode=1,
+            ipv6_address_mode=1,
+            ipv6_install_default_route=False,
+        )
+        val = payload["val"]
+        self.assertEqual(
+            val["ipv4_address_mode_config"],
+            {"dhcp_client_setting": {}, "address_mode": 1},
+        )
+        self.assertEqual(
+            val["ipv6_address_mode_config"],
+            {"dhcp_client_setting": {}, "address_mode": 1, "install_default_route": False},
+        )
+        self.assertEqual(val["ip_addresses"], [])
+
+    def test_static_address_mode_omits_ipv4_dhcp_client_setting(self) -> None:
+        payload = build_interface_payload(
+            interface_kind="physical",
+            entry_id="GE0_9",
+            ipv4_address_mode=0,
+            ip_addresses=["10.1.1.110/24"],
+        )
+        self.assertEqual(payload["val"]["ipv4_address_mode_config"], {"address_mode": 0})
+        self.assertEqual(payload["val"]["ip_addresses"], ["10.1.1.110/24"])
+
+    def test_rejects_invalid_address_mode(self) -> None:
+        for kwargs in (
+            {"ipv4_address_mode": 2},
+            {"ipv6_address_mode": -1},
+            {"ipv4_address_mode": True},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(RunnerError) as context:
+                    build_interface_payload(
+                        interface_kind="physical", entry_id="GE0_9", **kwargs
+                    )
+                self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_rejects_address_mode_on_pppoe(self) -> None:
+        # pppoe 的 ipv4 address_mode 由 _apply_pppoe 固定为 2，两者不可同时表达。
+        with self.assertRaises(RunnerError) as context:
+            build_interface_payload(
+                interface_kind="pppoe",
+                entry_id="GE0_21",
+                pppoe_username="user",
+                ipv4_address_mode=1,
+            )
+        self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
     def test_validate_payload_rejects_invalid_ip6_racfg_suppress(self) -> None:
         payload = {
             "id": "bvi88",
@@ -2851,6 +2930,33 @@ class InterfaceCliTests(unittest.TestCase):
 
         self.assertNotEqual(exit_code, 0)
         self.assertIn("must be a positive integer", stderr.getvalue())
+
+    def test_cli_interface_update_sets_dhcp_address_modes(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run", "--format", "json", "--base-url", "https://192.0.2.1",
+                    "interface", "update",
+                    "--id", "GE0_9",
+                    "--interface-kind", "physical",
+                    "--ipv4-address-mode", "1",
+                    "--ipv6-address-mode", "1",
+                    "--no-ipv6-install-default-route",
+                ]
+            )
+
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())
+        val = payload["data"]["request"]["payload"]["val"]
+        self.assertEqual(val["ipv4_address_mode_config"]["address_mode"], 1)
+        self.assertEqual(
+            val["ipv6_address_mode_config"],
+            {"dhcp_client_setting": {}, "address_mode": 1, "install_default_route": False},
+        )
+        self.assertEqual(val["ip_addresses"], [])
 
 
 class InterfaceExecuteTests(unittest.TestCase):
@@ -8006,6 +8112,57 @@ class DhcpCliDryRunTests(unittest.TestCase):
                 self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
                 self.assertEqual(error["details"], {"argument": "--id"})
 
+    def test_lease_verify_defaults_to_condition_all(self) -> None:
+        payload = self._dry_run(["lease-verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcp_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpd/lease?condition=all")
+        self.assertIsNone(request["payload"])
+        self.assertIsNone(request["query"].get("intf"))
+        self.assertIsNone(request["query"].get("ip"))
+
+    def test_lease_verify_by_intf_sends_condition_and_intf(self) -> None:
+        payload = self._dry_run(["lease-verify", "--condition", "intf", "--intf", "GE0_9"])
+        request = payload["data"]["request"]
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpd/lease?condition=intf&intf=GE0_9")
+
+    def test_lease_verify_by_ip_with_pagination(self) -> None:
+        payload = self._dry_run(
+            ["lease-verify", "--condition", "ip", "--ip", "10.1.1.2",
+             "--page-no", "1", "--page-size", "10"]
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(
+            request["url"],
+            f"{self.BASE}/api/v1/dhcpd/lease?condition=ip&ip=10.1.1.2&pageNo=1&pageSize=10",
+        )
+
+    def test_lease_verify_rejects_filters_that_would_be_silently_ignored(self) -> None:
+        """设备对错误过滤组合静默回退全量，不能把这种请求发出去。"""
+        for argv in (
+            # condition=all（默认）带 intf
+            ["lease-verify", "--intf", "GE0_9"],
+            # condition=intf 但缺 intf
+            ["lease-verify", "--condition", "intf"],
+            # condition=ip 但缺 ip
+            ["lease-verify", "--condition", "ip"],
+            # 分页只给一半
+            ["lease-verify", "--page-no", "1"],
+            ["lease-verify", "--page-size", "10"],
+        ):
+            with self.subTest(argv=argv):
+                error = self._dry_run_error(argv)
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_lease_clear_deletes_with_fixed_ipv4_type(self) -> None:
+        payload = self._dry_run(["lease-clear"])
+        self.assertEqual(payload["op_id"], "fw_clear_dhcp_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpreleaseip?type=ipv4")
+        self.assertIsNone(request["payload"])
+
 
 class DhcpEnableDriftTests(unittest.TestCase):
     """v4 族的 enable 漂移修复 + 禁用读取改写（2026-10-16 实测）。"""
@@ -8526,6 +8683,43 @@ class Dhcpv6CliDryRunTests(unittest.TestCase):
         _add_disable_args(parser)
         declared = {action.dest for action in parser._actions}
         self.assertEqual(declared, {"id", "help"})
+
+    def test_lease_verify_defaults_to_condition_all(self) -> None:
+        payload = self._dry_run(["lease-verify"])
+        self.assertEqual(payload["op_id"], "fw_verify_dhcpv6_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpdv6/lease?condition=all")
+        self.assertIsNone(request["payload"])
+
+    def test_lease_verify_by_ip_sends_condition_and_ip(self) -> None:
+        payload = self._dry_run(
+            ["lease-verify", "--condition", "ip", "--ip", "6111::23ff:9eda"]
+        )
+        request = payload["data"]["request"]
+        self.assertEqual(
+            request["url"],
+            f"{self.BASE}/api/v1/dhcpdv6/lease?condition=ip&ip=6111%3A%3A23ff%3A9eda",
+        )
+
+    def test_lease_verify_rejects_filters_that_would_be_silently_ignored(self) -> None:
+        for argv in (
+            ["lease-verify", "--intf", "GE0_9"],
+            ["lease-verify", "--condition", "intf"],
+            ["lease-verify", "--condition", "ip"],
+            ["lease-verify", "--page-no", "1"],
+        ):
+            with self.subTest(argv=argv):
+                error = self._dry_run_error(argv)
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_lease_clear_deletes_with_fixed_ipv6_type(self) -> None:
+        payload = self._dry_run(["lease-clear"])
+        self.assertEqual(payload["op_id"], "fw_clear_dhcpv6_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpreleaseip?type=ipv6")
+        self.assertIsNone(request["payload"])
 
 
 class Nat44P2P4CliDryRunTests(unittest.TestCase):

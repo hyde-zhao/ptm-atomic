@@ -44,6 +44,15 @@ NO_BODY_OPS = {"fw_verify_interface", "fw_delete_interface"}
 INTERFACE_KINDS = {"bvi", "sub", "physical", "bond", "tunnel", "pppoe"}
 INTERFACE_MODES = {"Route", "Switch", "Pair", "Monitor"}
 ROUTE_ONLY_KINDS = {"bvi", "sub", "tunnel", "pppoe"}
+# ip6_nd / ip6_racfg 的合法接口类型：bvi/sub 为历史范围；physical 于 2026-11-09
+# 依据 dhcp补充opAPI规范文档 §1.2 + 10.113.55.110 实机 readback 放宽。
+IP6_ND_RACFG_KINDS = {"bvi", "sub", "physical"}
+# 地址获取方式（val.ipv[46]_address_mode_config.address_mode）：
+# 0 = 静态地址，1 = DHCP 客户端，2 = PPPoE（仅 ipv4，由 _apply_pppoe 固定写入）。
+ADDRESS_MODE_STATIC = 0
+ADDRESS_MODE_DHCP = 1
+ADDRESS_MODE_PPPOE = 2
+ADDRESS_MODE_CHOICES = (ADDRESS_MODE_STATIC, ADDRESS_MODE_DHCP)
 # ---------------------------------------------------------------------------
 # 接口 ID 识别正则（仅用于从 id 中提取构造 val 所需的字段，NOT 格式强校验）。
 #
@@ -102,6 +111,9 @@ def build_interface_payload(
     ipv4_reverse_path: bool = False,
     garp_timed_send: bool | None = None,
     garp_send_interval: int | str | None = None,
+    ipv4_address_mode: int | None = None,
+    ipv6_address_mode: int | None = None,
+    ipv6_install_default_route: bool | None = None,
 ) -> dict[str, Any]:
     interface_kind = _validate_interface_kind(interface_kind)
     mode = _validate_mode(interface_kind, mode)
@@ -154,6 +166,13 @@ def build_interface_payload(
 
     _apply_mode_fields(val, interface_kind, mode, pvid=pvid, allow_pass=allow_pass, link_type=link_type)
     _apply_garp(val, garp_timed_send, garp_send_interval)
+    _apply_address_modes(
+        val,
+        interface_kind=interface_kind,
+        ipv4_address_mode=ipv4_address_mode,
+        ipv6_address_mode=ipv6_address_mode,
+        ipv6_install_default_route=ipv6_install_default_route,
+    )
     payload = {"id": entry_id, "val": val}
     validate_interface_payload(payload, op_id="fw_update_interface")
     return payload
@@ -704,12 +723,14 @@ def _apply_ip6_nd_racfg(
     ip6_nd_prefixes: list[str] | None,
     ip6_racfg_suppress: int | None,
 ) -> None:
-    # ip6_nd / ip6_racfg 仅 bvi/sub 支持；均为可选，未指定时不下发对应字段。
-    if interface_kind not in {"bvi", "sub"}:
+    # ip6_nd / ip6_racfg 支持 bvi/sub/physical（physical 于 2026-11-09 由
+    # dhcp补充opAPI规范文档 §1.2 的静态地址示例 + 10.113.55.110 实机 readback 证实：
+    # GE0_9 静态配置下设备确实回读这两个键）；均为可选，未指定时不下发对应字段。
+    if interface_kind not in IP6_ND_RACFG_KINDS:
         if ip6_nd_prefixes or ip6_racfg_suppress is not None:
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "ip6_nd and ip6_racfg parameters support bvi and sub interfaces only.",
+                "ip6_nd and ip6_racfg parameters support bvi, sub and physical interfaces only.",
                 {"interface_kind": interface_kind, "field": "ip6_nd/ip6_racfg"},
             )
         return
@@ -725,10 +746,10 @@ def _validate_ip6_nd_racfg_payload(val: dict[str, Any], kind: str) -> None:
     has_racfg = "ip6_racfg" in val
     if not (has_nd or has_racfg):
         return
-    if kind not in {"bvi", "sub"}:
+    if kind not in IP6_ND_RACFG_KINDS:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
-            "ip6_nd and ip6_racfg parameters support bvi and sub interfaces only.",
+            "ip6_nd and ip6_racfg parameters support bvi, sub and physical interfaces only.",
             {"interface_kind": kind, "field": "ip6_nd/ip6_racfg"},
         )
     if has_nd:
@@ -1030,6 +1051,83 @@ def _apply_garp(
             stripped = interval.strip()
             interval = int(stripped) if stripped.lstrip("-").isdigit() else interval
         val["garp_send_interval"] = interval
+
+
+def _apply_address_modes(
+    val: dict[str, Any],
+    *,
+    interface_kind: str,
+    ipv4_address_mode: int | None,
+    ipv6_address_mode: int | None,
+    ipv6_install_default_route: bool | None,
+) -> None:
+    """地址获取方式（DHCP 客户端 ↔ 静态地址），PUT /api/v1/intf 的 val 字段。
+
+    设备契约（2026-11-09 依据 dhcp补充opAPI规范文档 §1.1-§1.3，并在
+    10.113.55.110 GE0_9 上实机往返）：
+
+      - 静态：``ipv4_address_mode_config={"address_mode": 0}``、
+        ``ipv6_address_mode_config={"dhcp_client_setting": {},
+        "address_mode": 0, "install_default_route": false}``，地址写在
+        ``ip_addresses``。
+      - IPv4 DHCP：``ipv4_address_mode_config={"dhcp_client_setting": {},
+        "address_mode": 1}``，``ip_addresses=[]``。
+      - IPv6 DHCP：``ipv6_address_mode_config={"dhcp_client_setting": {},
+        "address_mode": 1, ...}``，``ip_addresses=[]``。
+
+    设计取舍：
+      - 三个参数都未传 -> 不触碰（保持 ``_base_val`` 的静态缺省，既有行为不变）。
+      - 切换只负责「获取方式」这一个字段；``ip_addresses`` 是否清空由调用方
+        决定（CLI 侧显式给 ``--ip-address``）。设备对「DHCP 模式 + 带静态地址」
+        的最终裁决权仍在 DUT。
+      - pppoe 的 ipv4 address_mode 恒为 2（``_apply_pppoe`` 写入），故 pppoe
+        类型与这三个参数互斥，显式报错而不是让两个写入互相覆盖。
+    """
+    if ipv4_address_mode is None and ipv6_address_mode is None and ipv6_install_default_route is None:
+        return
+    if interface_kind == "pppoe":
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Address-mode parameters are not supported for pppoe interfaces "
+            "(ipv4 address_mode is fixed at 2 by the PPPoE dial configuration).",
+            {
+                "interface_kind": interface_kind,
+                "field": "ipv4_address_mode/ipv6_address_mode/ipv6_install_default_route",
+            },
+        )
+    if ipv4_address_mode is not None:
+        mode = _validate_address_mode("ipv4_address_mode", ipv4_address_mode)
+        config = val.setdefault("ipv4_address_mode_config", {})
+        if mode == ADDRESS_MODE_DHCP:
+            # 规格 §1.1：DHCP 模式带出 dhcp_client_setting 空对象；静态模式不带。
+            config["dhcp_client_setting"] = {}
+        else:
+            config.pop("dhcp_client_setting", None)
+        config["address_mode"] = mode
+    if ipv6_address_mode is not None:
+        config = val.setdefault("ipv6_address_mode_config", {})
+        config["dhcp_client_setting"] = {}
+        config["address_mode"] = _validate_address_mode("ipv6_address_mode", ipv6_address_mode)
+    if ipv6_install_default_route is not None:
+        if not isinstance(ipv6_install_default_route, bool):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "ipv6_install_default_route must be a boolean.",
+                {"field": "ipv6_install_default_route", "value": ipv6_install_default_route},
+            )
+        config = val.setdefault("ipv6_address_mode_config", {})
+        config["install_default_route"] = ipv6_install_default_route
+
+
+def _validate_address_mode(field: str, value: Any) -> int:
+    # bool 是 int 的子类，True/False 会被误当成 1/0，故显式排除。
+    if isinstance(value, bool) or not isinstance(value, int) or value not in ADDRESS_MODE_CHOICES:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Address mode must be 0 (static) or 1 (DHCP client).",
+            {"field": field, "value": value, "allowed": list(ADDRESS_MODE_CHOICES)},
+        )
+    return value
 
 
 def _validate_batch_payload(payload: dict[str, Any]) -> dict[str, Any]:
