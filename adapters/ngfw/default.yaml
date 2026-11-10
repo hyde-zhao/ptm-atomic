@@ -5506,6 +5506,145 @@ operations:
         - Each batch item must be DELETE /api/v1/neighbor with body.physAddress, body.interface, and body.ipAddress as parallel arrays.
         - Batch body arrays allow multiple values per field for bulk deletion.
         - ptm-atomic run can execute this request only when --execute is explicit.
+
+
+  fw_config_ipmacbind:
+    atom_ref: atoms/fw/fw_config_ipmacbind.yaml
+    intent: Build an IP-MAC binding create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/ipmacbind
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.val.name }}"
+          desc: "{{ params.val.desc }}"
+          ipAddress: "{{ params.val.ipAddress }}"
+          physAddress: "{{ params.val.physAddress }}"
+          unique: "{{ params.val.unique }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ipmacbind-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - IPv4/IPv6 is auto-detected from ipAddress; POST returns {"msg":"success"} without an id field.
+        - unique=true is the strict binding (IP/MAC uniqueness enforced); unique=false is non-strict.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_ipmacbind:
+    atom_ref: atoms/fw/fw_update_ipmacbind.yaml
+    intent: Build an IP-MAC binding update request from a validated atom parameter set.
+    request:
+      method: PUT
+      path: /api/v1/ipmacbind
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          name: "{{ params.val.name }}"
+          desc: "{{ params.val.desc }}"
+          ipAddress: "{{ params.val.ipAddress }}"
+          physAddress: "{{ params.val.physAddress }}"
+          unique: "{{ params.val.unique }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ipmacbind-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The update id is the existing rule name (verified on DUT3 2026-11-10); an internal numeric id is not required.
+  fw_verify_ipmacbind:
+    atom_ref: atoms/fw/fw_verify_ipmacbind.yaml
+    intent: Build an IP-MAC binding paginated query request.
+    request:
+      method: GET
+      path: /api/v1/ipmacbind
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <ipmacbind-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are page, size, and is_ip6 (string "true"/"false"); GET requests send no JSON body.
+        - The response nests entries under vals[].binds[]; items carry no id field.
+  fw_delete_ipmacbind:
+    atom_ref: atoms/fw/fw_delete_ipmacbind.yaml
+    intent: Build an IP-MAC binding delete request from a validated atom parameter set.
+    request:
+      method: DELETE
+      path: /api/v1/ipmacbind
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ipmacbind-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The delete id is the rule name (string) sent in the JSON body, not a query parameter.
+  fw_delete_batch_ipmacbind:
+    atom_ref: atoms/fw/fw_delete_batch_ipmacbind.yaml
+    intent: Build an IP-MAC binding batch-delete request against /api/v1/batch.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch:
+          - method: DELETE
+            resource: /api/v1/ipmacbind
+            body:
+              id: "{{ params.ids }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <ipmacbind-batch-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - One batch item with body.id as a non-empty list of rule names.
+        - The response returns BatchResult with per-item {"msg":"success"}.
+
   fw_config_static_dns:
     atom_ref: atoms/fw/fw_config_static_dns.yaml
     intent: Build a static DNS entry create request by domain name and address.
