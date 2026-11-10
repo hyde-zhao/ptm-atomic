@@ -2014,6 +2014,42 @@ operations:
         - 4over6 endpoints are IPv6; 6over4 endpoints are IPv4.
         - Creating an IP tunnel also brings up a tunnel interface on /api/v1/intf; configure it with fw_update_interface using interface-kind tunnel.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_link_loadbalance:
+    atom_ref: atoms/fw/fw_config_link_loadbalance.yaml
+    intent: Build a link load-balance policy create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Creates a link load-balance policy; mode 1=链路带宽 2=链路权重 4=链路主备备份.
+        - 'interfaces entries carry {name, bandwidth, weight, priority, threshold}; need >=2 entries.'
+        - No delete counterpart exists; cleanup re-issues the policy with enable=false.
+
   fw_update_iptun:
     atom_ref: atoms/fw/fw_update_iptun.yaml
     intent: Build an IP tunnel update request from a validated atom parameter set.
