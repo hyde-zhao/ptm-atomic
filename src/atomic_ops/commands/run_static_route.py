@@ -48,6 +48,13 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_verify,
             add_args=_add_verify_args,
         ),
+        CommandSpec(
+            name="query",
+            help="Query the route table with optional filters.",
+            description="Query /api/v1/route with page/size plus destaddr/nexthopaddr/outgoinginterface filters.",
+            handler=_run_query,
+            add_args=_add_query_args,
+        ),
     )
 
 
@@ -238,5 +245,62 @@ def _run_static_route(args: argparse.Namespace, op_id: str) -> int:
     except RunnerError as exc:
         return write_error(
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_query_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--page", type=int, default=1, help="Paginated query page (default 1).")
+    parser.add_argument("--size", type=int, default=40, help="Paginated query page size (default 40).")
+    parser.add_argument("--route-type", choices=("ipv4", "ipv6"), default="ipv4",
+                        help="Address family (default ipv4).")
+    parser.add_argument("--dest-addr", default="",
+                        help="Destination filter, e.g. 80.1.1.0/24.")
+    parser.add_argument("--next-hop-addr", default="", help="Next-hop filter.")
+    parser.add_argument("--outgoing-interface", default="", help="Egress interface filter.")
+
+
+def _run_query(args: argparse.Namespace) -> int:
+    """带过滤条件的路由表查询（GET /api/v1/route?destaddr=&nexthopaddr=&outgoinginterface=）。"""
+    from atomic_ops.runner.static_route import (
+        build_static_route_dry_run,
+        execute_static_route,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        filters: dict[str, str] = {}
+        if getattr(args, "dest_addr", ""):
+            filters["destaddr"] = args.dest_addr
+        if getattr(args, "next_hop_addr", ""):
+            filters["nexthopaddr"] = args.next_hop_addr
+        if getattr(args, "outgoing_interface", ""):
+            filters["outgoinginterface"] = args.outgoing_interface
+
+        common = dict(
+            op_id="fw_query_route_table",
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            auth_header=ctx.get("auth_header", "Authorization"),
+            payload=None,
+            page=int(getattr(args, "page", 1)),
+            size=int(getattr(args, "size", 40)),
+            route_type=getattr(args, "route_type", "ipv4"),
+            verify_tls=bool(ctx.get("verify_tls")),
+            timeout=float(ctx.get("timeout", 10.0)),
+            filters=filters,
+        )
+        if not ctx.get("execute"):
+            result = build_static_route_dry_run(**common)
+        else:
+            result = execute_static_route(**common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )

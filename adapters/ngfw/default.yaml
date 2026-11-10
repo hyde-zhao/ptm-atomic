@@ -947,6 +947,37 @@ operations:
       notes:
         - Query values are page, size, and is_ip6; GET requests send no JSON body.
         - is_ip6=false queries IPv4 static routes; is_ip6=true queries IPv6 static routes.
+  fw_query_route_table:
+    atom_ref: atoms/fw/fw_query_route_table.yaml
+    intent: Build a filtered static-route table query request.
+    request:
+      method: GET
+      path: /api/v1/route
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+      query_params:
+        - page
+        - size
+        - is_ip6
+        - destaddr
+        - nexthopaddr
+        - outgoinginterface
+    response:
+      success_status:
+        - 200
+      result_ref: <route-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Filters verified 2026-11-10 on 10.113.55.122; destaddr takes CIDR with an encoded slash.
+        - 'Response shape is {count: N, vals: [{id, dst_network, enable, next_hop_addr, weight, preference, outgoing_interface}]}.'
+        - No source/protocol field and no VRF filter are exposed by this endpoint.
+
   fw_config_ospfv2_global:
     atom_ref: atoms/fw/fw_config_ospfv2_global.yaml
     intent: Build an OSPFv2 global configuration request from a validated atom parameter set.
