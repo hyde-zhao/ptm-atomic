@@ -4218,3 +4218,175 @@ def execute_verify_frr_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
     command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
     return _execute_route_query(op_id="fw_verify_static_route_frr", command=command,
                                 parser=parse_frr_route, prefix=prefix, **kw)
+
+
+# ── 链路负载分担策略实时速率（VPP LB policy）──────────────────────────────
+# 实测命令（2026-11-10，10.113.55.122，打流中采样）：
+#   vppctl: /opt/dbappsecurity/bin/vppctl show lb-policy all
+# 样例回显：
+#   id 0, name LB-V4ROUTE, vrf 0
+#       mode WEIGHT, session-hold 0, overload-protection 0
+#       interface info (2):
+#           [ 0]sw_if_index 15, ..., weight 1 priority 1, health-check OFF||1, rate 788576
+#           [ 1]sw_if_index 16, ..., weight 2 priority 1, health-check OFF||1, rate 1573658
+# rate 是**实时平滑速率（bit/s）**：停流后回落为 0，
+# 因此采样必须与打流同时进行，停流之后再读只会拿到 0。
+LB_POLICY_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show lb-policy all"
+_LB_POLICY_HEADER_RE = re.compile(r"^id\s+(\d+),\s*name\s+(\S+?),\s*vrf\s+(\d+)\s*$")
+_LB_POLICY_MODE_RE = re.compile(
+    r"^\s*mode\s+(\S+),\s*session-hold\s+(\d+),\s*overload-protection\s+(\d+)\s*$")
+_LB_POLICY_IFACE_RE = re.compile(
+    r"\[\s*(\d+)\]\s*sw_if_index\s+(\d+),.*?"
+    r"bandwidth\s+(\d+),\s*threshold\s+(\d+),.*?"
+    r"weight\s+(\d+)\s+priority\s+(\d+),\s*health-check\s+(\S+?)(?:,)?\s*rate\s+(\d+)")
+
+
+def parse_lb_policy_rates(raw: str, policy_name: str = "") -> dict[str, Any]:
+    """解析 `vppctl show lb-policy all`，提取每条出口的实时速率与分担占比。
+
+    Args:
+        raw: 命令原始回显。
+        policy_name: 只看该策略名；空串表示全部策略。
+
+    Returns:
+        {"policies": [...], "matched": bool, "total_rate": int, "raw": raw}
+
+    每条 interface 额外给出：
+      - ``share``：rate / 本策略所有出口 rate 之和（保留 4 位小数）；
+        所有出口都为 0（无流量）时统一记 0.0，不臆造比例。
+      - ``rate_ratio``：与本策略首个非零出口的整数比值描述，如 ``"1:2"``；
+        无流量时为 ``""``。
+    """
+    policies: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+
+    for line in (raw or "").splitlines():
+        stripped = line.strip()
+        m = _LB_POLICY_HEADER_RE.match(stripped)
+        if m:
+            current = {
+                "id": int(m.group(1)),
+                "name": m.group(2),
+                "vrf": int(m.group(3)),
+                "mode": "",
+                "session_hold": 0,
+                "overload_protection": 0,
+                "interfaces": [],
+            }
+            policies.append(current)
+            continue
+        if current is None:
+            continue
+        m = _LB_POLICY_MODE_RE.match(line)
+        if m:
+            current["mode"] = m.group(1)
+            current["session_hold"] = int(m.group(2))
+            current["overload_protection"] = int(m.group(3))
+            continue
+        m = _LB_POLICY_IFACE_RE.search(line)
+        if m:
+            current["interfaces"].append({
+                "index": int(m.group(1)),
+                "sw_if_index": int(m.group(2)),
+                "bandwidth": int(m.group(3)),
+                "threshold": int(m.group(4)),
+                "weight": int(m.group(5)),
+                "priority": int(m.group(6)),
+                "health_check": m.group(7),
+                "rate": int(m.group(8)),
+            })
+
+    if policy_name:
+        policies = [p for p in policies if p["name"] == policy_name]
+
+    for policy in policies:
+        total = sum(i["rate"] for i in policy["interfaces"])
+        policy["total_rate"] = total
+        for iface in policy["interfaces"]:
+            iface["share"] = round(iface["rate"] / total, 4) if total else 0.0
+        nonzero = [i["rate"] for i in policy["interfaces"] if i["rate"] > 0]
+        base = nonzero[0] if nonzero else 0
+        for iface in policy["interfaces"]:
+            iface["rate_ratio"] = (
+                f"{iface['rate'] // _gcd(base, iface['rate'])}:"
+                f"{base // _gcd(base, iface['rate'])}"
+                if base and iface["rate"] else ""
+            )
+
+    return {
+        "policies": policies,
+        "matched": bool(policies),
+        "total_rate": sum(p["total_rate"] for p in policies),
+        "raw": raw or "",
+    }
+
+
+def _gcd(a: int, b: int) -> int:
+    while b:
+        a, b = b, a % b
+    return a or 1
+
+
+def build_verify_interface_statistics_dry_run(**kw: Any) -> dict[str, Any]:
+    return _build_route_query_dry_run(
+        op_id="fw_verify_interface_statistics",
+        command=LB_POLICY_COMMAND_TEMPLATE,
+        **kw,
+    )
+
+
+def execute_verify_interface_statistics(
+    *,
+    policy_name: str = "",
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host,
+        port=target_port,
+        username="root",
+        credential=credential,
+        command=LB_POLICY_COMMAND_TEMPLATE,
+        timeout=timeout,
+    )
+    # vppctl 经非交互通道执行时 channel 可能无退出码（paramiko 返回 -1），
+    # 此时以输出判定为准，不因退出码报错。
+    if result.exit_code not in (0, None, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            "fw_verify_interface_statistics command exited non-zero.",
+            {
+                "op_id": "fw_verify_interface_statistics",
+                "exit_code": result.exit_code,
+                "command": LB_POLICY_COMMAND_TEMPLATE,
+                "stderr_preview": (result.stderr[:2000] if result.stderr else ""),
+            },
+        )
+    parsed = parse_lb_policy_rates(result.stdout or "", policy_name)
+    return {
+        "op_id": "fw_verify_interface_statistics",
+        "status": "success",
+        "transport": transport,
+        "policy_name": policy_name,
+        "matched": parsed["matched"],
+        "total_rate": parsed["total_rate"],
+        "policies": parsed["policies"],
+        "raw": parsed["raw"],
+        "request": {
+            "command": LB_POLICY_COMMAND_TEMPLATE,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+        },
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }

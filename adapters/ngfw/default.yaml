@@ -3367,6 +3367,23 @@ operations:
         - Read-only observation; the command writes nothing to the device.
         - Uses the root SSH credential (FW_SSH_PASSWORD).
 
+  fw_verify_interface_statistics:
+    atom_ref: atoms/fw/fw_verify_interface_statistics.yaml
+    intent: Query per-egress live rate from the VPP load-balance policy table over SSH (vppctl show lb-policy all).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show lb-policy all"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - The reported rate is a real-time smoothed value; it drops to 0 after the traffic stream stops, so it must be sampled while traffic is running.
+
   fw_config_customappobj:
     atom_ref: atoms/fw/fw_config_customappobj.yaml
     intent: Build a custom application-object create request.
