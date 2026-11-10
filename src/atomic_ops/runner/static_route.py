@@ -62,27 +62,41 @@ def build_static_route_payload(
             {"field": "dst_network", "value": dst_network},
         ) from exc
 
-    if not next_hop_addr:
+    outgoing_interface = (outgoing_interface or "").strip()
+
+    # 设备实测（2026-11-10）：`静态路由不能同时配置出接口和下一跳`。
+    # 两者二选一；都为空则报错。
+    if next_hop_addr and outgoing_interface:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
-            "Static route requires a next-hop address.",
-            {"field": "next_hop_addr"},
+            "Static route accepts either next_hop_addr or outgoing_interface, not both.",
+            {"field": "next_hop_addr/outgoing_interface",
+             "next_hop_addr": next_hop_addr, "outgoing_interface": outgoing_interface},
         )
-    try:
-        parsed_next_hop = ip_address(next_hop_addr)
-    except ValueError as exc:
+    if not next_hop_addr and not outgoing_interface:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
-            "Static route next_hop_addr must be a valid IP address.",
-            {"field": "next_hop_addr", "value": next_hop_addr},
-        ) from exc
-    expected_version = 6 if route_type == "ipv6" else 4
-    if parsed_next_hop.version != expected_version:
-        raise RunnerError(
-            "RUNNER_VALIDATION_FAILED",
-            "Static route next-hop IP version must match the route type.",
-            {"field": "next_hop_addr", "route_type": route_type, "version": parsed_next_hop.version},
+            "Static route requires either a next-hop address or an outgoing interface.",
+            {"field": "next_hop_addr/outgoing_interface"},
         )
+
+    if next_hop_addr:
+        try:
+            parsed_next_hop = ip_address(next_hop_addr)
+        except ValueError as exc:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Static route next_hop_addr must be a valid IP address.",
+                {"field": "next_hop_addr", "value": next_hop_addr},
+            ) from exc
+        expected_version = 6 if route_type == "ipv6" else 4
+        if parsed_next_hop.version != expected_version:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Static route next-hop IP version must match the route type.",
+                {"field": "next_hop_addr", "route_type": route_type,
+                 "version": parsed_next_hop.version},
+            )
 
     preference = _validate_non_negative_int("preference", preference)
     weight = _validate_non_negative_int("weight", weight)

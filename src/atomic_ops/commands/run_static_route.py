@@ -63,7 +63,9 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
         "--dst-network", required=True, help="Destination network in CIDR notation (e.g. 1.1.1.0/24)."
     )
     parser.add_argument(
-        "--next-hop-addr", required=True, help="Next-hop IP address."
+        "--next-hop-addr", default="",
+        help="Next-hop IP address. Mutually exclusive with --outgoing-interface "
+             "(the device rejects a route that carries both).",
     )
     parser.add_argument(
         "--preference", type=int, default=1, help="Route preference (default: 1)."
