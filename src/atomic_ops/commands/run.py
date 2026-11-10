@@ -510,6 +510,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ips as run_ips
     from atomic_ops.commands import run_license as run_license
     from atomic_ops.commands import run_system as run_system
+    from atomic_ops.commands import run_policy_analysis as run_policy_analysis
 
     return (
         CommandGroup(
@@ -624,6 +625,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_iplink.build_subtree(),
         *run_iptun.build_subtree(),
         *run_nat.build_subtree(),
+        *run_policy_analysis.build_subtree(),
         *run_ipsec.build_subtree(),
         *run_operation_log.build_subtree(),
         *run_config_transfer.build_subtree(),

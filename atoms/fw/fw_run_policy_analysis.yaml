@@ -1,0 +1,45 @@
+schema_version: "1.1"
+op_id: fw_run_policy_analysis
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_run_policy_analysis
+description: Trigger a manual policy-analysis run for one module (PUT /api/v1/policy_analysis/manual).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module_name:
+    type: string
+    required: true
+    description: Analysis module; SNAT44 is ip4snat.
+inputs:
+  session_ref: "<session-ref>"
+  module_name: ip4snat
+side_effect: observation
+returns:
+  status: success
+  data:
+    module_name: ip4snat
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+postconditions:
+  - Analysis is triggered for the requested module; results are available via fw_verify_policy_analysis_result.
+tags:
+  - firewall
+  - policy
+  - analysis
+aliases:
+  - policy-analysis-run
+  - analysis-run
