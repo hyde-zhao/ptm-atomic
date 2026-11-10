@@ -82,6 +82,14 @@ INTERFACE_OPS = (
     "fw_delete_interface",
     "fw_delete_batch_interface",
 )
+# 接口状态/启停（补充规范 1.1/2.1/2.2）。只走新子命令
+# （``run interface status|disable|enable``）；旧格式 ``run <op_id>`` 没有对应
+# 的遗留 handler，故不并入 INTERFACE_OPS，避免被误分发到建/改载荷流程。
+INTERFACE_STATUS_POWER_OPS = (
+    "fw_verify_interface_status",
+    "fw_disable_interface",
+    "fw_enable_interface",
+)
 SECURITY_ZONE_OPS = (
     "fw_config_security_zone",
     "fw_update_security_zone",
@@ -226,6 +234,8 @@ DHCP_OPS = (
     "fw_delete_dhcp_server",
     "fw_verify_dhcp_static_ip",
     "fw_delete_batch_dhcp_static_ip",
+    "fw_verify_dhcp_lease",
+    "fw_clear_dhcp_lease",
 )
 DHCPV6_OPS = (
     "fw_config_dhcpv6_server",
@@ -235,6 +245,8 @@ DHCPV6_OPS = (
     "fw_delete_dhcpv6_server",
     "fw_verify_dhcpv6_static_ip",
     "fw_delete_dhcpv6_static_ip",
+    "fw_verify_dhcpv6_lease",
+    "fw_clear_dhcpv6_lease",
 )
 IPS_OPS = (
     "fw_config_ips_rule",
@@ -273,6 +285,7 @@ SUPPORTED_OPS = (
     *SESSION_OPS,
     *STATIC_ROUTE_OPS,
     *INTERFACE_OPS,
+    *INTERFACE_STATUS_POWER_OPS,
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",
@@ -390,6 +403,10 @@ DEPRECATED_OP_MAP: dict[str, tuple[str, ...]] = {
     "fw_config_arp_scan": ("arp-scan", "config"),
     "fw_trigger_arp_scan": ("arp-scan", "trigger"),
     "fw_config_garp_rate_limit": ("garp", "rate-limit"),
+    "fw_config_black_white_list": ("blacklist", "config"),
+    "fw_verify_black_white_list": ("blacklist", "verify"),
+    "fw_verify_black_white_list_hitcount": ("blacklist", "hitcount"),
+    "fw_config_batch_black_white_list": ("blacklist", "batch"),
 }
 
 # 共享参数名列表（子命令通过 getattr 从父解析器结果中读取）
@@ -494,6 +511,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ha as run_ha
     from atomic_ops.commands import run_trex as run_trex
     from atomic_ops.commands import run_dns as run_dns
+    from atomic_ops.commands import run_blacklist as run_blacklist
     from atomic_ops.commands import run_neighbor as run_neighbor
     from atomic_ops.commands import run_ues as run_ues
     from atomic_ops.commands import run_cli as run_cli
@@ -633,6 +651,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_reboot.build_subtree(),
         *run_ha.build_subtree(),
         *run_dns.build_subtree(),
+        *run_blacklist.build_subtree(),
         *run_trex.build_subtree(),
         *run_neighbor.build_subtree(),
         *run_arp_scan.build_subtree(),
@@ -676,19 +695,21 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         ),
         CommandGroup(
             name="dhcp",
-            help="IPv4 DHCP server and static address binding operations.",
+            help="IPv4 DHCP server, static binding and lease operations.",
             description=(
                 "IPv4 DHCP server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and batch-delete operations."
+                "static address binding verify and batch-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcp.build_subtree(),
         ),
         CommandGroup(
             name="dhcpv6",
-            help="DHCPv6 server and static address binding operations.",
+            help="DHCPv6 server, static binding and lease operations.",
             description=(
                 "DHCPv6 server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and single-delete operations."
+                "static address binding verify and single-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcpv6.build_subtree(),
         ),

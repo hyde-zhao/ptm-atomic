@@ -27,6 +27,11 @@ parameters:
       Bond update (P2-bond-schema) - id is bond<N>, val.type is 10, val.bond={id, mode, lb,
       bonded_interfaces=[{name, is_passive, is_long_timeout}]}; CLI --bond-member must be
       repeated per member (a comma-joined string is ONE member name).
+      Address acquisition mode - val.ipv4_address_mode_config.address_mode and
+      val.ipv6_address_mode_config.address_mode select static (0) or DHCP client (1); the
+      CLI exposes --ipv4-address-mode, --ipv6-address-mode and --ipv6-install-default-route.
+      Switching to DHCP mode carries an empty dhcp_client_setting object and normally pairs
+      with an empty ip_addresses list (CLI: pass no --ip-address).
   idempotency_key:
     type: string
     required: true
@@ -116,6 +121,18 @@ preconditions:
     id, mode, lb and bonded_interfaces=[{name, is_passive, is_long_timeout}]. On the CLI,
     --bond-member is an append flag: repeat it per member (--bond-member GE0_1 --bond-member GE0_2);
     a comma-joined string is sent as ONE member name.
+  - >-
+    Address acquisition mode (2026-11-09): --ipv4-address-mode / --ipv6-address-mode take
+    0 (static, the existing default) or 1 (DHCP client). DHCP mode writes an empty
+    dhcp_client_setting object next to address_mode and does not clear ip_addresses itself;
+    pass no --ip-address when switching so the DHCP-supplied address is the only one.
+    --ipv6-install-default-route selects val.ipv6_address_mode_config.install_default_route.
+    These flags are rejected for pppoe interfaces, whose ipv4 address_mode is fixed at 2.
+  - >-
+    ip6_nd / ip6_racfg (--ip6-nd-prefix / --ip6-racfg-suppress) apply to bvi, sub and
+    physical interfaces. The physical scope was confirmed on 2026-11-09 by the
+    dhcp supplement API document (§1.2 static-address example) and a live readback of
+    GE0_9 on 10.113.55.110.
 postconditions:
   - Interface update result and diagnostic references are available to the caller.
 tags:

@@ -39,6 +39,47 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         CommandSpec(name="delete", help="Delete a network interface.", description="Delete a single NGFW network interface.", handler=_run_delete, add_args=_add_delete_args),
         CommandSpec(name="delete-batch", help="Delete multiple network interfaces.", description="Batch-delete NGFW network interfaces.", handler=_run_delete_batch, add_args=_add_delete_args),
         CommandSpec(name="verify", help="Verify a network interface.", description="Verify a NGFW network interface.", handler=_run_verify, add_args=_add_verify_args),
+        CommandSpec(
+            name="status",
+            help="Query interface runtime status, counters and client DHCP/DHCPv6 leases.",
+            description=(
+                "Query interface runtime status through GET /api/v1/intf?intfStats=true, "
+                "optionally with page/size. Rows are flat (name is the identifier) and "
+                "each carries a stat block with link state, rx/tx counters and the "
+                "dhcp_lease / dhcpv6_lease objects (empty when the interface holds no "
+                "client dynamic lease)."
+            ),
+            handler=_run_status,
+            add_args=_add_status_args,
+        ),
+        CommandSpec(
+            name="disable",
+            help="Disable a physical interface, releasing its DHCP/DHCPv6 client addresses.",
+            description=(
+                "Disable an interface by replaying its live configuration with enabled=false "
+                "through PUT /api/v1/intf. The operation reads all interfaces first, locates "
+                "--id by name, strips the read-only stat block and replays the entry verbatim; "
+                "only the enabled flag changes. On a DHCP client interface this releases the "
+                "dynamically acquired IPv4/IPv6 addresses. Success means the PUT was accepted; "
+                "confirm with 'interface status'."
+            ),
+            handler=_run_disable,
+            add_args=_add_power_args,
+        ),
+        CommandSpec(
+            name="enable",
+            help="Enable a physical interface, re-acquiring DHCP/DHCPv6 client addresses.",
+            description=(
+                "Enable an interface by replaying its live configuration with enabled=true "
+                "through PUT /api/v1/intf. The operation reads all interfaces first, locates "
+                "--id by name, strips the read-only stat block and replays the entry verbatim; "
+                "only the enabled flag changes. Address re-acquisition is asynchronous (live "
+                "probe: link up in ~6 s, IPv4 lease ~15 s, IPv6 lease ~18 s), so verify with "
+                "'interface status'."
+            ),
+            handler=_run_enable,
+            add_args=_add_power_args,
+        ),
         CommandSpec(name="pppoe-config", help="Configure a PPPoE dial interface.", description="PUT /api/v1/intf with an RSA-encrypted PPPoE password.", handler=_run_pppoe_config, add_args=_add_pppoe_args),
         CommandSpec(name="pair-config", help="Create an interface pair.", description="Create an NGFW interface pair through POST /api/v1/intf/pair. Prepare both physical ports with 'interface update --mode Pair' first.", handler=_run_pair_config, add_args=_add_pair_config_args),
         CommandSpec(name="pair-update", help="Update an interface pair.", description="Update an NGFW interface pair through PUT /api/v1/intf/pair.", handler=_run_pair_update, add_args=_add_pair_update_args),
@@ -118,8 +159,22 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gre-key", type=int, default=None, help="GRE key field (gre only; omitted by default — some device models' GreLink lacks this field and rejects it).")
     parser.add_argument("--gre-check-sum", action="store_true", default=False, help="Enable GRE checksum (gre only).")
     parser.add_argument("--gre-keepalive-enable", action="store_true", default=False, help="Enable GRE keepalive (gre only).")
-    parser.add_argument("--ip6-nd-prefix", action="append", default=None, help="IPv6 ND prefix for val.ip6_nd.ip_prefix (bvi/sub only), e.g. 66::/96. May be repeated. Omitted from the payload when not set.")
-    parser.add_argument("--ip6-racfg-suppress", type=int, help="val.ip6_racfg.suppress flag, 0 or 1 (bvi/sub only). Omitted from the payload when not set.")
+    parser.add_argument("--ip6-nd-prefix", action="append", default=None, help="IPv6 ND prefix for val.ip6_nd.ip_prefix (bvi/sub/physical), e.g. 66::/96. May be repeated. Omitted from the payload when not set.")
+    parser.add_argument("--ip6-racfg-suppress", type=int, help="val.ip6_racfg.suppress flag, 0 or 1 (bvi/sub/physical). Omitted from the payload when not set.")
+    # 地址获取方式（val.ipv[46]_address_mode_config.address_mode）：
+    # 0 = 静态地址（缺省，保持既有行为），1 = DHCP 客户端。规格与实机证据见
+    # runner/interface.py::_apply_address_modes。
+    parser.add_argument("--ipv4-address-mode", type=int, choices=(0, 1), help="IPv4 address acquisition mode: 0 = static (default), 1 = DHCP client. For mode 1 pass no --ip-address (or accept the DUT's verdict) so the DHCP-supplied address is used.")
+    parser.add_argument("--ipv6-address-mode", type=int, choices=(0, 1), help="IPv6 address acquisition mode: 0 = static (default), 1 = DHCP client.")
+    ipv6_default_route_group = parser.add_mutually_exclusive_group()
+    ipv6_default_route_group.add_argument(
+        "--ipv6-install-default-route", dest="ipv6_install_default_route", action="store_true", default=None,
+        help="Set val.ipv6_address_mode_config.install_default_route to true.",
+    )
+    ipv6_default_route_group.add_argument(
+        "--no-ipv6-install-default-route", dest="ipv6_install_default_route", action="store_false",
+        help="Set val.ipv6_address_mode_config.install_default_route to false.",
+    )
     # 源进源出（CFG-OUTINTF-018）：/api/v1/intf 的 ipv4_reverse_path + ipv4_gateway 两字段。
     # 缺省与历史行为一致（空串 / False），只有显式传参才改变下发内容 —— 既有用例零影响。
     parser.add_argument("--ipv4-gateway", help="val.ipv4_gateway (source-route reverse path next hop, e.g. 10.0.0.1). Defaults to an empty string.")
@@ -216,6 +271,28 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     # P2 大批量 verify 缺口：--page-size 开启内部翻页聚合（默认不传行为不变），
     # 避免 --size 5000 之类的单次超大查询让 DUT 长时间无响应直至连接中断。
     parser.add_argument("--page-size", type=int, help="Aggregate mode: fetch ALL interfaces with internal pagination of this page size instead of one oversized query (use instead of e.g. --size 5000).")
+
+
+def _add_status_args(parser: argparse.ArgumentParser) -> None:
+    """状态/统计/客户端租约查询（补充规范 1.1）。
+
+    ``intfStats`` 固定为 true，不开放 flag；分页可选且必须为正整数（runner 校验）。
+    """
+    parser.add_argument("--page", type=int, help="Page number for the status query.")
+    parser.add_argument("--size", type=int, help="Page size for the status query. Omit both page and size to return every interface.")
+
+
+def _add_power_args(parser: argparse.ArgumentParser) -> None:
+    """接口启停（补充规范 2.1/2.2）：只接受接口名。
+
+    PUT body 由读回的整条接口配置生成，故不给任何配置 flag —— 给了反而会让
+    调用方以为「没说到的字段会保留」，而 PUT 是覆盖式替换。
+    """
+    parser.add_argument(
+        "--id",
+        action="append",
+        help="Interface name to disable/enable (e.g. GE0_9). Required.",
+    )
 
 
 def _add_pair_common_args(parser: argparse.ArgumentParser, *, include_name: bool = True) -> None:
@@ -325,6 +402,18 @@ def _run_delete_batch(args: argparse.Namespace) -> int:
 
 def _run_verify(args: argparse.Namespace) -> int:
     return _run_interface(args, "fw_verify_interface")
+
+
+def _run_status(args: argparse.Namespace) -> int:
+    return _run_interface(args, "fw_verify_interface_status")
+
+
+def _run_disable(args: argparse.Namespace) -> int:
+    return _run_interface(args, "fw_disable_interface")
+
+
+def _run_enable(args: argparse.Namespace) -> int:
+    return _run_interface(args, "fw_enable_interface")
 
 
 def _run_pair_config(args: argparse.Namespace) -> int:
@@ -478,7 +567,14 @@ def _run_interface_pair(args: argparse.Namespace, op_id: str) -> int:
         )
 
 
-def _verify_query(args: argparse.Namespace, op_id: str) -> dict[str, int] | None:
+def _verify_query(args: argparse.Namespace, op_id: str) -> dict[str, Any] | None:
+    if op_id == "fw_verify_interface_status":
+        from atomic_ops.runner.interface import build_interface_status_query
+
+        return build_interface_status_query(
+            page=getattr(args, "page", None),
+            size=getattr(args, "size", None),
+        )
     if op_id != "fw_verify_interface":
         return None
     page = getattr(args, "page", None)
@@ -504,7 +600,9 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
         build_interface_batch_delete_payload,
         build_interface_dry_run,
         build_interface_payload,
+        build_interface_toggle_dry_run,
         execute_interface,
+        execute_interface_toggle,
         fetch_interface_ip_addresses,
         load_json_payload,
         validate_delete_payload,
@@ -518,13 +616,35 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
             write_warning({"warning_code": "TLS_VERIFY_DISABLED", "message": "Device TLS verification is disabled."}, output_format)
 
         session_file = resolve_session_file(ctx.get("session_file"))
+
+        # 接口启停（补充规范 2.1/2.2）：PUT body 在执行期从 GET 读回生成，独立于
+        # 下文的 payload 流程。--id 的必填与重复校验都必须在 try 内，才能给出
+        # 结构化 RUNNER_VALIDATION_FAILED 而不是裸 traceback。
+        if op_id in {"fw_disable_interface", "fw_enable_interface"}:
+            _require_arg(args, "id")
+            power_kwargs = {
+                "op_id": op_id,
+                "base_url": ctx["base_url"],
+                "session_file": session_file,
+                "auth_header": ctx.get("auth_header", "Authorization"),
+                "entry_id": _single_arg(args, "id") or "",
+                "verify_tls": bool(ctx.get("verify_tls")),
+                "timeout": float(ctx.get("timeout", 10.0)),
+            }
+            if not ctx.get("execute"):
+                result = build_interface_toggle_dry_run(**power_kwargs)
+            else:
+                result = execute_interface_toggle(**power_kwargs)
+            _write_output(_to_run_envelope(result), output_format)
+            return 0
+
         raw_payload = load_json_payload(
             payload_file=getattr(args, "payload_file", None),
             payload_json=getattr(args, "payload_json", None),
         )
         payload: dict[str, Any] | None
 
-        if op_id == "fw_verify_interface":
+        if op_id in {"fw_verify_interface", "fw_verify_interface_status"}:
             payload = None
         elif op_id == "fw_delete_interface":
             _reject_id_file(args)
@@ -592,6 +712,9 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                     ipv4_reverse_path=bool(getattr(args, "ipv4_reverse_path", False)),
                     garp_timed_send=getattr(args, "garp_timed_send", None),
                     garp_send_interval=getattr(args, "garp_send_interval", None),
+                    ipv4_address_mode=getattr(args, "ipv4_address_mode", None),
+                    ipv6_address_mode=getattr(args, "ipv6_address_mode", None),
+                    ipv6_install_default_route=getattr(args, "ipv6_install_default_route", None),
                 )
             payload = validate_interface_payload(payload, op_id=op_id)
 

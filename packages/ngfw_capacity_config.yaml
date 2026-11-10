@@ -3,10 +3,12 @@
 package_id: ngfw_capacity_config
 display_name: NGFW Capacity Configuration
 description: Capacity configuration contract operations for NGFW domains.
-version: "1.10.0"
+version: "1.11.0"
 operations:
   - fw_config_interface
   - fw_update_interface
+  - fw_disable_interface
+  - fw_enable_interface
   - fw_delete_interface
   - fw_delete_batch_interface
   - fw_config_interface_pair
@@ -185,11 +187,13 @@ operations:
   - fw_disable_dhcp_server
   - fw_delete_dhcp_server
   - fw_delete_batch_dhcp_static_ip
+  - fw_clear_dhcp_lease
   - fw_config_dhcpv6_server
   - fw_update_dhcpv6_server
   - fw_disable_dhcpv6_server
   - fw_delete_dhcpv6_server
   - fw_delete_dhcpv6_static_ip
+  - fw_clear_dhcpv6_lease
   - fw_config_ips_rule
   - fw_update_ips_rule
   - fw_delete_ips_rule

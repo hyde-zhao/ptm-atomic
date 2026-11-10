@@ -24,8 +24,9 @@ parameters:
       val.external_ip, and val.local_ips. val.local_ips is named as a plural
       but the device contract carries a single object with vrf_id and
       local_ip. val.natType carries the address family and protocol
-      translation variant; nat44 is the only value the device exposes today,
-      with nat66, nat46, and nat64 reserved for later interfaces.
+      translation variant; nat44 (IPv4) and nat66 (IPv6) are supported today
+      (nat66 live-verified 2026-10-30), with nat46 and nat64 reserved for later
+      interfaces.
   idempotency_key:
     type: string
     required: true
