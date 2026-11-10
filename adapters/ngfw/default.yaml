@@ -72,7 +72,77 @@ operations:
           flag and must be repeated per member (a comma-joined string is one member name).
         - Physical and bond interfaces support Route, Switch, Pair, and Monitor modes.
         - BVI and subinterface payloads only support Route mode.
+        - >-
+          Address acquisition mode — val.ipv4_address_mode_config.address_mode and
+          val.ipv6_address_mode_config.address_mode take 0 (static, the existing default)
+          or 1 (DHCP client); CLI flags are --ipv4-address-mode, --ipv6-address-mode and
+          --ipv6-install-default-route. DHCP mode writes an empty dhcp_client_setting
+          object and does not clear ip_addresses itself, so pass no --ip-address when
+          switching (the DHCP-supplied address is then the only one). The flags are
+          rejected for pppoe interfaces, whose ipv4 address_mode is fixed at 2.
+        - >-
+          ip6_nd / ip6_racfg (--ip6-nd-prefix, --ip6-racfg-suppress) apply to bvi, sub and
+          physical interfaces; the physical scope was confirmed on 2026-11-09 by the
+          dhcp supplement API document §1.2 and a live readback of GE0_9 on 10.113.55.110.
         - Switch-mode ports used as optional BVI bridge members need pvid equal to the BVI instance and linkType 1 (access); the device defaults omitted linkType to 2, which is rejected as a BVI member.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_disable_interface:
+    atom_ref: atoms/fw/fw_disable_interface.yaml
+    intent: Disable an interface by replaying its live configuration with enabled=false.
+    request:
+      method: PUT
+      path: /api/v1/intf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "<live-readback-with-enabled-false>"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <interface-disable-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - This is a read-modify-write in two steps against /api/v1/intf; the body shown here is the second step, whose val is generated at execution time from the entry the device returns in the first step.
+        - 'GET /api/v1/intf returns flat rows identified by name (no id/val wrapper); the read-only stat block is stripped before the entry is replayed as {"id": name, "val": {...}}.'
+        - 'Live probe 2026-11-09 (10.113.55.110 GE0_9): the replay answered {"msg": "success"}; within 3 s enabled was false, stat.is_admin_state_up was false and both stat.dhcp_lease and stat.dhcpv6_lease became empty objects.'
+        - Success confirms only that the PUT was accepted; confirm the released addresses with fw_verify_interface_status.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_enable_interface:
+    atom_ref: atoms/fw/fw_enable_interface.yaml
+    intent: Enable an interface by replaying its live configuration with enabled=true.
+    request:
+      method: PUT
+      path: /api/v1/intf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "<live-readback-with-enabled-true>"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <interface-enable-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - This is a read-modify-write in two steps against /api/v1/intf; the body shown here is the second step, whose val is generated at execution time from the entry the device returns in the first step.
+        - 'GET /api/v1/intf returns flat rows identified by name (no id/val wrapper); the read-only stat block is stripped before the entry is replayed as {"id": name, "val": {...}}.'
+        - 'Live probe 2026-11-09 (10.113.55.110 GE0_9): the replay answered {"msg": "success"}; enabled is true immediately while the link came up in ~6 s, the IPv4 lease returned in ~15 s and the IPv6 lease in ~18 s.'
+        - Address re-acquisition is asynchronous; confirm with fw_verify_interface_status rather than judging from the PUT alone.
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_interface:
     atom_ref: atoms/fw/fw_verify_interface.yaml
@@ -99,6 +169,34 @@ operations:
       notes:
         - GET /api/v1/intf returns all interfaces and sends no JSON body.
         - GET supports optional page and size query parameters; page=N&size=M returns the Nth page of vals while count keeps the total.
+  fw_verify_interface_status:
+    atom_ref: atoms/fw/fw_verify_interface_status.yaml
+    intent: Query interface runtime status, counters and client DHCP/DHCPv6 leases.
+    request:
+      method: GET
+      path: /api/v1/intf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        intfStats: "true"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <interface-status-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - intfStats is fixed true by this operation; without it GET /api/v1/intf omits the stat block entirely.
+        - stat carries link state, rx/tx counters and the dhcp_lease / dhcpv6_lease objects (empty objects when the interface holds no client dynamic lease).
+        - GET without page and size returns every interface while count stays the total; page=N&size=M returns that page of vals (measured 2026-11-09).
+        - Entries are flat and identified by name; this GET has no id/val wrapper.
   fw_delete_interface:
     atom_ref: atoms/fw/fw_delete_interface.yaml
     intent: Build a single-interface delete request by query id.
@@ -7789,6 +7887,63 @@ operations:
         - "/api/v1/batchv2 is an opt-in variant of /api/v1/batch with an identical payload shape; the device's own frontend selects between them per request."
         - "The response is {\"BatchResult\":[{\"id\":\"8.1.1.2\",\"data\":\"success\"}]}; the device answers data rather than a status key, so the standard batch summary counters are not produced."
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_dhcp_lease:
+    atom_ref: atoms/fw/fw_verify_dhcp_lease.yaml
+    intent: Build an IPv4 DHCP lease query request with an optional interface or address filter.
+    request:
+      method: GET
+      path: /api/v1/dhcpd/lease
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        condition: "{{ params.condition }}"
+        intf: "{{ params.intf }}"
+        ip: "{{ params.ip }}"
+        pageNo: "{{ params.pageNo }}"
+        pageSize: "{{ params.pageSize }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcp-lease-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "condition selects the filter kind: all (every lease), intf (requires the intf value) or ip (requires the ip value)."
+        - "The device does NOT report a bad filter: condition=bogus, condition=intf without intf and no query at all each returned the same full unfiltered list on 2026-11-09. The runner therefore enforces the condition/parameter pairing locally and refuses a mismatched combination before sending."
+        - "pageNo and pageSize are optional and must be given together. The device accepted pageNo=2&pageSize=1 but still returned the single existing lease, so pagination was measured as ineffective on this firmware."
+        - "The response is {\"vals\":[{\"ip\",\"starts\",\"ends\",\"mac\",\"client-hostname\"}]}; there is no count field."
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_clear_dhcp_lease:
+    atom_ref: atoms/fw/fw_clear_dhcp_lease.yaml
+    intent: Build a request that releases every IPv4 DHCP lease on the device.
+    request:
+      method: DELETE
+      path: /api/v1/dhcpreleaseip
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        type: ipv4
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcp-lease-clear-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "type is fixed to ipv4 by this operation and is not a caller parameter: the endpoint answers success even when type is missing or invalid, so exposing it would let a typo clear the wrong family while still reporting success."
+        - "The endpoint has no per-lease or per-interface selector; every IPv4 lease on the device is released."
+        - "Measured 2026-11-09 on 10.113.55.102: type=ipv4 cleared the only IPv4 lease (the follow-up list was empty), a repeat clear still answered 200, type=ipv6 answered 200, and DELETE with no type or type=bogus also answered 200. The body is always {\"data\":\"success\"}, so success establishes only that the request was accepted; confirm with fw_verify_dhcp_lease."
+        - ptm-atomic run can execute this request only when --execute is explicit.
   fw_config_dhcpv6_server:
     atom_ref: atoms/fw/fw_config_dhcpv6_server.yaml
     intent: Build a DHCPv6 server create request bound to an interface.
@@ -7987,6 +8142,62 @@ operations:
         - "This endpoint is shared with the IPv4 family and reaches the same storage, so an IPv4 binding address is a valid id here too."
         - "It is extremely permissive: a repeat delete, an address that never existed and even a DELETE carrying no id at all each answer 200 with a success body. A success therefore does not establish that a binding was removed, and no resource-not-found judgement is possible on this endpoint. Confirm the effect with fw_verify_dhcpv6_static_ip."
         - The id must be non-empty; the runner refuses an empty one before the request leaves.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_dhcpv6_lease:
+    atom_ref: atoms/fw/fw_verify_dhcpv6_lease.yaml
+    intent: Build an IPv6 DHCP lease query request with an optional interface or address filter.
+    request:
+      method: GET
+      path: /api/v1/dhcpdv6/lease
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        condition: "{{ params.condition }}"
+        intf: "{{ params.intf }}"
+        ip: "{{ params.ip }}"
+        pageNo: "{{ params.pageNo }}"
+        pageSize: "{{ params.pageSize }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcpv6-lease-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "condition selects the filter kind: all (every lease), intf (requires the intf value) or ip (requires the ip value); a mismatched combination is refused locally because the sibling IPv4 endpoint silently answered a full unfiltered list in every such case on 2026-11-09."
+        - "pageNo and pageSize are optional and must be given together."
+        - "The response is {\"vals\":[{\"ip\",\"starts\",\"ends\",\"duid\"}]}; unlike the IPv4 lease rows there is no mac and no client-hostname. This endpoint uses vals even though the DHCPv6 server list uses data."
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_clear_dhcpv6_lease:
+    atom_ref: atoms/fw/fw_clear_dhcpv6_lease.yaml
+    intent: Build a request that releases every IPv6 DHCP lease on the device.
+    request:
+      method: DELETE
+      path: /api/v1/dhcpreleaseip
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        type: ipv6
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcpv6-lease-clear-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "type is fixed to ipv6 by this operation and is not a caller parameter: the endpoint answers success even when type is missing or invalid, so exposing it would let a typo clear the wrong family while still reporting success."
+        - "The endpoint has no per-lease or per-interface selector; every IPv6 lease on the device is released."
+        - "The endpoint /api/v1/dhcpreleaseip is shared with the IPv4 family; only the fixed type query value distinguishes the two operations. The body is always {\"data\":\"success\"}, so success establishes only that the request was accepted; confirm with fw_verify_dhcpv6_lease."
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_ips_rule:
     atom_ref: atoms/fw/fw_verify_ips_rule.yaml

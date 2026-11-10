@@ -82,6 +82,14 @@ INTERFACE_OPS = (
     "fw_delete_interface",
     "fw_delete_batch_interface",
 )
+# 接口状态/启停（补充规范 1.1/2.1/2.2）。只走新子命令
+# （``run interface status|disable|enable``）；旧格式 ``run <op_id>`` 没有对应
+# 的遗留 handler，故不并入 INTERFACE_OPS，避免被误分发到建/改载荷流程。
+INTERFACE_STATUS_POWER_OPS = (
+    "fw_verify_interface_status",
+    "fw_disable_interface",
+    "fw_enable_interface",
+)
 SECURITY_ZONE_OPS = (
     "fw_config_security_zone",
     "fw_update_security_zone",
@@ -233,6 +241,8 @@ DHCP_OPS = (
     "fw_delete_dhcp_server",
     "fw_verify_dhcp_static_ip",
     "fw_delete_batch_dhcp_static_ip",
+    "fw_verify_dhcp_lease",
+    "fw_clear_dhcp_lease",
 )
 DHCPV6_OPS = (
     "fw_config_dhcpv6_server",
@@ -242,6 +252,8 @@ DHCPV6_OPS = (
     "fw_delete_dhcpv6_server",
     "fw_verify_dhcpv6_static_ip",
     "fw_delete_dhcpv6_static_ip",
+    "fw_verify_dhcpv6_lease",
+    "fw_clear_dhcpv6_lease",
 )
 IPS_OPS = (
     "fw_config_ips_rule",
@@ -280,6 +292,7 @@ SUPPORTED_OPS = (
     *SESSION_OPS,
     *STATIC_ROUTE_OPS,
     *INTERFACE_OPS,
+    *INTERFACE_STATUS_POWER_OPS,
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",
@@ -702,19 +715,21 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         ),
         CommandGroup(
             name="dhcp",
-            help="IPv4 DHCP server and static address binding operations.",
+            help="IPv4 DHCP server, static binding and lease operations.",
             description=(
                 "IPv4 DHCP server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and batch-delete operations."
+                "static address binding verify and batch-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcp.build_subtree(),
         ),
         CommandGroup(
             name="dhcpv6",
-            help="DHCPv6 server and static address binding operations.",
+            help="DHCPv6 server, static binding and lease operations.",
             description=(
                 "DHCPv6 server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and single-delete operations."
+                "static address binding verify and single-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcpv6.build_subtree(),
         ),
