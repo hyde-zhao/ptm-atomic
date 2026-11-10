@@ -15,8 +15,12 @@ from atomic_ops.runner.errors import RunnerError
 from atomic_ops.runner.session import resolve_session_file
 from atomic_ops.runner.loadbalance import (
     _build_payload,
+    build_delete_link_loadbalance_dry_run,
     build_link_loadbalance_dry_run,
+    build_update_link_loadbalance_dry_run,
+    execute_delete_link_loadbalance,
     execute_link_loadbalance,
+    execute_update_link_loadbalance,
 )
 
 
@@ -33,6 +37,21 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                     description="Create a new link load-balance policy via /api/v1/loadbalancepolicy.",
                     handler=_run_config,
                     add_args=_add_config_args,
+                ),
+                CommandSpec(
+                    name="update",
+                    help="Update an existing link load-balance policy (PUT /api/v1/loadbalancepolicy).",
+                    description="Update a link load-balance policy by numeric id; the body is "
+                                "{id, val} with the same val shape as create.",
+                    handler=_run_update,
+                    add_args=_add_update_args,
+                ),
+                CommandSpec(
+                    name="delete",
+                    help="Delete a link load-balance policy by id (DELETE /api/v1/loadbalancepolicy?id=).",
+                    description="Delete a link load-balance policy by its numeric id.",
+                    handler=_run_delete,
+                    add_args=_add_delete_args,
                 ),
             ),
         ),
@@ -142,5 +161,85 @@ def _run_config(args: argparse.Namespace) -> int:
     except RunnerError as exc:
         return write_error(
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_update_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--id", type=int, required=True,
+                        help="Numeric policy id to update (from the create response).")
+    _add_config_args(parser)
+
+
+def _add_delete_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--id", type=int, required=True, help="Numeric policy id to delete.")
+
+
+def _run_update(args: argparse.Namespace) -> int:
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        interfaces = list(getattr(args, "interface") or [])
+        interfaces += [_parse_interface_spec(s) for s in (getattr(args, "interface_spec") or [])]
+        payload = _build_payload(
+            policy_id=int(getattr(args, "id")),
+            name=getattr(args, "name"),
+            enable=bool(getattr(args, "enable", True)),
+            mode=int(getattr(args, "mode", 1)),
+            interfaces=interfaces,
+            session_hold=bool(getattr(args, "session_hold", False)),
+            overload_protection=bool(getattr(args, "overload_protection", False)),
+            link_detection_parameter=int(getattr(args, "link_detection_parameter", 1)),
+            link_detection_interval=int(getattr(args, "link_detection_interval", 1)),
+            link_detection_pkt=int(getattr(args, "link_detection_pkt", 1)),
+            payload_file=getattr(args, "payload_file", None),
+            payload_json=getattr(args, "payload_json", None),
+        )
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            auth_header=ctx.get("auth_header", "Authorization"),
+            payload=payload,
+            verify_tls=bool(ctx.get("verify_tls")),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_update_link_loadbalance_dry_run(**common)
+        else:
+            result = execute_update_link_loadbalance(**common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_delete(args: argparse.Namespace) -> int:
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            auth_header=ctx.get("auth_header", "Authorization"),
+            policy_id=int(getattr(args, "id")),
+            verify_tls=bool(ctx.get("verify_tls")),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_delete_link_loadbalance_dry_run(**common)
+        else:
+            result = execute_delete_link_loadbalance(**common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )

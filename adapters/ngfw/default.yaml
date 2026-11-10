@@ -2079,7 +2079,67 @@ operations:
       notes:
         - Creates a link load-balance policy; mode 1=链路带宽 2=链路权重 4=链路主备备份.
         - 'interfaces entries carry {name, bandwidth, weight, priority, threshold}; need >=2 entries.'
-        - No delete counterpart exists; cleanup re-issues the policy with enable=false.
+        - Cleanup uses fw_delete_link_loadbalance (DELETE by numeric id).
+
+  fw_update_link_loadbalance:
+    atom_ref: atoms/fw/fw_update_link_loadbalance.yaml
+    intent: Build a link load-balance policy update request (PUT by numeric id).
+    request:
+      method: PUT
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          id: "{{ params.id }}"
+          vrfId: 0
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Device contract (2026-11-10): PUT /api/v1/loadbalancepolicy with body {id, val}; val repeats id and vrfId.'
+
+  fw_delete_link_loadbalance:
+    atom_ref: atoms/fw/fw_delete_link_loadbalance.yaml
+    intent: Delete a link load-balance policy by numeric id.
+    request:
+      method: DELETE
+      path: /api/v1/loadbalancepolicy
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_template:
+        id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Device contract (2026-11-10): DELETE /api/v1/loadbalancepolicy?id=<numeric id>.'
 
   fw_update_iptun:
     atom_ref: atoms/fw/fw_update_iptun.yaml
