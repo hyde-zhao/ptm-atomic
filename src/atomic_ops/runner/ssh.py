@@ -4002,3 +4002,194 @@ def _int_or_none(value: str) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+# ── 静态路由转发面 / 路由面查询（VPP FIB、FRR RIB）────────────────────
+# 实测命令（2026-11-10，10.113.55.122）：
+#   vppctl: /opt/dbappsecurity/bin/vppctl show ip fib <prefix>
+#           生效时输出含邻接行 "[@3]: arp-ipv4: via ..."
+#   vtysh : /opt/dbappsecurity/bin/vtysh -c "show ip route <prefix>"
+#           生效时输出含 "* <next-hop>, via <if>, weight <n>"
+VPP_FIB_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show ip fib {{prefix}}"
+FRR_ROUTE_COMMAND_TEMPLATE = '/opt/dbappsecurity/bin/vtysh -c "show ip route {{prefix}}"'
+_ROUTE_QUERY_SUCCESS_PATTERN = r"\S"
+
+
+def parse_vpp_fib(raw: str, prefix: str) -> dict[str, Any]:
+    """判定前缀是否已下发到 VPP 转发面。
+
+    生效判据：输出中存在该前缀所在条目的邻接行（含 "@" 且含 "arp-ipv4"）。
+    同时尽量解析下一跳与出接口，解析不到保持 None（调用方用 raw 兜底）。
+    """
+    installed = False
+    next_hop: str | None = None
+    interface: str | None = None
+    for line in raw.splitlines():
+        if "@" in line and "arp-ipv4" in line:
+            installed = True
+            m = re.search(r"arp-ipv4:\s*via\s+(\d+\.\d+\.\d+\.\d+)", line)
+            if m and next_hop is None:
+                next_hop = m.group(1)
+        if "via" in line:
+            m = re.search(r"via\s+([A-Za-z][\w./-]*)", line)
+            if m and interface is None and not m.group(1).startswith("arp"):
+                interface = m.group(1)
+    return {
+        "prefix": prefix,
+        "installed": installed,
+        "next_hop": next_hop,
+        "interface": interface,
+        "raw": raw,
+    }
+
+
+def parse_frr_route(raw: str, prefix: str) -> dict[str, Any]:
+    """判定前缀是否存在于 FRR 路由表。
+
+    生效判据：存在形如 `* 30.1.1.2, via GE5_3, weight 1` 的路由行。
+    """
+    installed = False
+    next_hop: str | None = None
+    interface: str | None = None
+    distance: str | None = None
+    pattern = re.compile(
+        r"^\s*\*?\s*(\d+\.\d+\.\d+\.\d+)\s*,\s*via\s+([\w./-]+)"
+        r"(?:\s*,\s*weight\s+\d+)?"
+    )
+    for line in raw.splitlines():
+        m = pattern.match(line)
+        if m:
+            installed = True
+            next_hop, interface = m.group(1), m.group(2)
+            break
+        m2 = re.search(r"\*\s*(\d+\.\d+\.\d+\.\d+),\s*via\s+([\w./-]+)", line)
+        if m2 and not installed:
+            installed = True
+            next_hop, interface = m2.group(1), m2.group(2)
+    for line in raw.splitlines():
+        if prefix and prefix in line:
+            m3 = re.search(r"\[\s*(\d+)/\d+\]", line)
+            if m3:
+                distance = m3.group(1)
+                break
+    return {
+        "prefix": prefix,
+        "installed": installed,
+        "next_hop": next_hop,
+        "interface": interface,
+        "distance": distance,
+        "raw": raw,
+    }
+
+
+def _build_route_query_dry_run(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+            "success_pattern": _ROUTE_QUERY_SUCCESS_PATTERN,
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _execute_route_query(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    timeout: float,
+    parser,
+    prefix: str,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host,
+        port=target_port,
+        username="root",
+        credential=credential,
+        command=command,
+        timeout=timeout,
+    )
+    if result.exit_code not in (0, None):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            f"{op_id} command exited non-zero.",
+            {
+                "op_id": op_id,
+                "exit_code": result.exit_code,
+                "command": command,
+                "stderr_preview": (result.stderr[:2000] if result.stderr else ""),
+            },
+        )
+    parsed = parser(result.stdout or "", prefix)
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "transport": transport,
+        "prefix": parsed["prefix"],
+        "installed": parsed["installed"],
+        "next_hop": parsed["next_hop"],
+        "interface": parsed["interface"],
+        "raw": parsed["raw"],
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+        },
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_verify_fib_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _build_route_query_dry_run(op_id="fw_verify_static_route_vpp",
+                                     command=command, **kw)
+
+
+def execute_verify_fib_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _execute_route_query(op_id="fw_verify_static_route_vpp", command=command,
+                                parser=parse_vpp_fib, prefix=prefix, **kw)
+
+
+def build_verify_frr_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _build_route_query_dry_run(op_id="fw_verify_static_route_frr",
+                                     command=command, **kw)
+
+
+def execute_verify_frr_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _execute_route_query(op_id="fw_verify_static_route_frr", command=command,
+                                parser=parse_frr_route, prefix=prefix, **kw)
