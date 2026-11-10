@@ -256,6 +256,10 @@ def _run_delete(args: argparse.Namespace) -> int:
 
 def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", default="", help="Only report this policy name.")
+    # 分页参数：op_mapper 的 id_source=query 解析会固定带 page/size，且其它 verify
+    # 族同形；不接受会在查询式回滚时被 argparse 拒掉（解析不到 id → 无法清理）。
+    parser.add_argument("--page", type=int, default=1, help="Page number (accepted for parity).")
+    parser.add_argument("--size", type=int, default=100, help="Page size (accepted for parity).")
 
 
 def _run_verify(args: argparse.Namespace) -> int:
