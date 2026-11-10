@@ -182,20 +182,51 @@ def execute_ipmacbind(
     filter_name: str = "",
     filter_ip: str = "",
     unique_only: bool = False,
+    aggregate_page_size: int | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
-    status_code, response_payload, _text = request_json(
-        method,
-        _request_url(base_url, op_id, page=page, size=size, is_ip6=is_ip6),
-        headers=headers,
-        json_payload=None if op_id in NO_BODY_OPS else payload,
-        timeout=timeout,
-        verify_tls=verify_tls,
-    )
+    def _fetch_single(req_page: int, req_size: int):
+        status, body, _txt = request_json(
+            method,
+            _request_url(base_url, op_id, page=req_page, size=req_size, is_ip6=is_ip6),
+            headers=headers,
+            json_payload=None if op_id in NO_BODY_OPS else payload,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+        if status not in (GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS):
+            raise_if_device_session_rejected(status, body)
+            raise RunnerError(
+                "RUNNER_RESPONSE_INVALID" if method == "GET" else "RUNNER_CONFIG_REJECTED",
+                "IP-MAC binding device request did not return a success status.",
+                {
+                    "op_id": op_id,
+                    "status_code": status,
+                    "err_code": body.get("errCode"),
+                    "err_msg": body.get("errMsg") or body.get("message"),
+                    "response_keys": sorted(body.keys()),
+                },
+            )
+        return body
+
+    if op_id in GET_OPS and aggregate_page_size is not None:
+        response_payload = fetch_all_ipmacbind_pages(
+            _fetch_single, page_size=int(aggregate_page_size)
+        )
+        status_code = 200
+    else:
+        status_code, response_payload, _text = request_json(
+            method,
+            _request_url(base_url, op_id, page=page, size=size, is_ip6=is_ip6),
+            headers=headers,
+            json_payload=None if op_id in NO_BODY_OPS else payload,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
     success_status = GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS
     if status_code not in success_status:
         raise_if_device_session_rejected(status_code, response_payload)
@@ -238,6 +269,58 @@ def execute_ipmacbind(
             }
         )
     return result
+
+
+DEFAULT_MAX_PAGES = 100
+
+
+def fetch_all_ipmacbind_pages(
+    fetch_page,
+    *,
+    page_size: int,
+    max_pages: int = DEFAULT_MAX_PAGES,
+) -> dict[str, Any]:
+    """按 ``count``/``page_size`` 翻页聚合 IP-MAC 绑定条目。
+
+    与通用 ``pagination.fetch_all_pages`` 的区别：ipmacbind 的响应是嵌套结构
+    ``{"count": N, "vals": [{"binds": [...]}]}``，通用实现按 ``len(vals)`` 判页，
+    会因每页仅 1 个组而在第一页误停。本函数改用 **count（总条数）** 判终止：
+    页数 = ceil(count / page_size)，逐页合并 ``vals[].binds[]``。
+
+    返回形状与单页响应兼容（``vals``/``count``）+ ``pages``/``page_size``/``truncated``。
+    """
+    if page_size < 1:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Page size for aggregated verify must be a positive integer.",
+            {"field": "page_size", "value": page_size},
+        )
+    entries: list[dict[str, Any]] = []
+    total = None
+    pages = 0
+    truncated = False
+    for page in range(1, max_pages + 1):
+        response = fetch_page(page, page_size)
+        pages = page
+        if not isinstance(response, dict):
+            break
+        if total is None and isinstance(response.get("count"), int):
+            total = response["count"]
+        page_entries = extract_ipmacbind_entries(response)
+        entries.extend(page_entries)
+        if isinstance(total, int) and len(entries) >= total:
+            break
+        if not page_entries:
+            break
+        if page == max_pages:
+            truncated = True
+    return {
+        "vals": [{"binds": entries}],
+        "count": total if isinstance(total, int) else len(entries),
+        "pages": pages,
+        "page_size": page_size,
+        "truncated": truncated,
+    }
 
 
 def extract_ipmacbind_entries(response: dict[str, Any]) -> list[dict[str, Any]]:

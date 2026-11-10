@@ -104,6 +104,15 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--page", type=int, default=1, help="Paginated query page.")
     parser.add_argument("--size", type=int, default=40, help="Paginated query page size.")
     parser.add_argument(
+        "--page-size",
+        type=int,
+        default=None,
+        help=(
+            "Internal aggregated pagination: fetch ALL pages by count/size and merge "
+            "vals[].binds[] (replaces --size/--page for full-table queries)."
+        ),
+    )
+    parser.add_argument(
         "--is-ip6",
         type=int,
         choices=(0, 1),
@@ -167,6 +176,7 @@ def _run_ipmacbind(args: argparse.Namespace, op_id: str) -> int:
         page = int(getattr(args, "page", 1))
         size = int(getattr(args, "size", 40))
         is_ip6 = int(getattr(args, "is_ip6", 0))
+        page_size = getattr(args, "page_size", None)
         filter_name = getattr(args, "name", "") or ""
         filter_ip = getattr(args, "ip_address", "") or ""
         unique_only = bool(getattr(args, "unique_only", False))
@@ -232,6 +242,7 @@ def _run_ipmacbind(args: argparse.Namespace, op_id: str) -> int:
                 filter_name=filter_name,
                 filter_ip=filter_ip,
                 unique_only=unique_only,
+                aggregate_page_size=int(page_size) if page_size else None,
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
