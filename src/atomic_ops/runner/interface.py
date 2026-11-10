@@ -313,6 +313,54 @@ def validate_delete_payload(payload: dict[str, Any]) -> dict[str, str]:
     return {"id": entry_id}
 
 
+def _merge_update_with_current(
+    payload: dict[str, Any],
+    *,
+    base_url: str,
+    headers: dict[str, str],
+    timeout: float,
+    verify_tls: bool,
+) -> dict[str, Any]:
+    """把 update 的目标字段合并到设备上接口的**现有对象**上。
+
+    设备实测（2026-11-10 接口文档 + 真机）：`PUT /api/v1/intf` 的 val 必须是完整
+    接口对象，`type` / `vltype` / `mode` / `mtus` 等字段若与现状不符，设备直接回
+    400「不允许修改接口类型」。因此更新必须先 GET 现状再合并，只覆盖调用方显式
+    给出的字段，其余原样带回去。
+    """
+    entry_id = str((payload or {}).get("id") or "").strip()
+    desired = (payload or {}).get("val") or {}
+    if not entry_id or not isinstance(desired, dict) or not desired:
+        return payload
+
+    try:
+        status_code, data, _text = request_json(
+            "GET",
+            f"{base_url}/api/v1/intf?page=1&size=1000",
+            headers=headers,
+            json_payload=None,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+    except Exception:  # noqa: BLE001 — 读不到现状就按原 payload 下发，保持旧行为
+        return payload
+    if status_code != 200 or not isinstance(data, dict):
+        return payload
+
+    current = None
+    for item in data.get("vals") or []:
+        if isinstance(item, dict) and str(item.get("name")) == entry_id:
+            current = item
+            break
+    if current is None:
+        return payload
+
+    merged = dict(current)
+    merged.update(desired)
+    merged["name"] = entry_id
+    return {"id": entry_id, "val": merged}
+
+
 def build_interface_dry_run(
     *,
     op_id: str,
@@ -422,6 +470,14 @@ def execute_interface(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
+
+    # 2026-11-10：update 需要「读现状 → 合并 → 回写」，否则 type/vltype 与现状不一致
+    # 会被设备判成「修改接口类型」直接 400。
+    if op_id == "fw_update_interface" and isinstance(payload, dict):
+        payload = _merge_update_with_current(
+            payload, base_url=base_url, headers=headers,
+            timeout=timeout, verify_tls=verify_tls,
+        )
 
     def _fetch_single(page_number: int | None, page_size: int | None) -> tuple[int, dict[str, Any], str]:
         # 聚合模式下按内部翻页参数拼 query；非聚合路径（page_number=None）保持既有
