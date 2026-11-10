@@ -3536,11 +3536,20 @@ _ETCD_BASE = _IPLINK_ETCD_PREFIX[: -len("get --print-value-only ")]
 
 
 def _build_ipmac_etcd_command(path: str | None, prefix: bool, keys_only: bool) -> str:
+    """构建 etcd 查询命令。
+
+    2026-11-10 DUT1（DAS-OS）与 DUT3 双机实测：实际 key 为**逐条**
+    ``/vnf-agent/vpp1/config/vpp/v1/ipmacbind/<name>``（value=JSON）+ 全局
+    ``.../v1/l3ipmacglobal``；用例 10027 口径的整表 key ``ipmacbilist`` **不存在**。
+    故**默认即前缀查询**（.../v1/ipmac）：无参数返回全部绑定值，--keys-only 列 key，
+    --path 查单个 key。
+    """
+    use_prefix = prefix or keys_only or path is None
     if path is None:
-        path = IPMAC_ETCD_PREFIX_PATH if (prefix or keys_only) else IPMAC_ETCD_DEFAULT_PATH
+        path = IPMAC_ETCD_PREFIX_PATH
     if keys_only:
         flags = "get --keys-only --prefix"
-    elif prefix:
+    elif use_prefix:
         flags = "get --print-value-only --prefix"
     else:
         flags = "get --print-value-only"
