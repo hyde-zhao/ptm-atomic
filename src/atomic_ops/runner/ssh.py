@@ -3686,6 +3686,150 @@ def execute_verify_ipmac_vpp(
         expect_substring=expect_substring,
     )
 
+
+# ── VPP trace 取证（2026-11-10 用户口径，DUT3 实测）──────────────────────────
+
+TRACE_COMMAND_PREFIX = NAT_VPP_COMMAND_PREFIX
+TRACE_SUCCESS_PATTERN = r"(?s).*"  # add/clear 无输出、show 输出文本；成败看 exit_code
+
+
+def _build_trace_add_command(
+    *,
+    node: str,
+    count: int,
+    intf: str | None = None,
+    l2_mac: str | None = None,
+    l3_proto: str | None = None,
+    l3_ip: str | None = None,
+    src_ip: str | None = None,
+    dst_ip: str | None = None,
+    l4_port: str | None = None,
+    src_port: str | None = None,
+    dst_port: str | None = None,
+    pkt_len: str | None = None,
+) -> str:
+    parts = ["trace", "add", node, str(count)]
+    for flag, value in (
+        ("intf", intf), ("l2_mac", l2_mac), ("l3_proto", l3_proto),
+        ("l3_ip", l3_ip), ("src_ip", src_ip), ("dst_ip", dst_ip),
+        ("l4_port", l4_port), ("src_port", src_port), ("dst_port", dst_port),
+    ):
+        if value:
+            parts += [flag, str(value)]
+    if pkt_len:
+        parts += ["pkt_len", str(pkt_len)]
+    return TRACE_COMMAND_PREFIX + " ".join(parts)
+
+
+def _trace_op_common(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str | None,
+    command: str,
+    timeout: float,
+    dry_run: bool,
+    result_key: str = "output_raw",
+    stdout_ref_label: str,
+) -> dict[str, Any]:
+    if dry_run:
+        target_host = _resolve_host(explicit_host=host, base_url=base_url)
+        target_port = port if port is not None else _default_port(transport)
+        resolved_username = username if username else _username_preview(session_file)
+        return {
+            "op_id": op_id,
+            "status": "dry_run",
+            "execute_required": True,
+            "transport": transport,
+            "request": {
+                "command": command,
+                "host": target_host,
+                "port": target_port,
+                "username": resolved_username,
+                "success_pattern": TRACE_SUCCESS_PATTERN,
+            },
+            "session_file": str(session_file),
+            "timeout": timeout,
+        }
+    return _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=TRACE_SUCCESS_PATTERN,
+        result_key=result_key,
+        stdout_ref_label=stdout_ref_label,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env or "FW_SSH_PASSWORD",
+        timeout=timeout,
+    )
+
+
+def build_trace_clear_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=True, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def execute_trace_clear(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=False, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def build_trace_show_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=True, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def execute_trace_show(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=False, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def build_trace_add_dry_run(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=True, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def execute_trace_add(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=False, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def _pop_trace_add_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    keys = ("node", "count", "intf", "l2_mac", "l3_proto", "l3_ip", "src_ip",
+            "dst_ip", "l4_port", "src_port", "dst_port", "pkt_len")
+    return {k: kwargs.pop(k, None) for k in keys if k in kwargs} or {
+        "node": "dpdk-input", "count": 1000,
+    }
+
 def _validate_process_restart_type(process_type: str) -> dict[str, Any]:
     key = str(process_type).strip().lower()
     if key not in PROCESS_RESTART_MAP:
