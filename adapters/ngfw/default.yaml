@@ -2083,6 +2083,120 @@ operations:
         - timetype is one of 1h, 24h, 7d, 1m, or custom.
         - When timetype is custom, starttime and endtime are required as Unix-second query values.
         - GET requests send no JSON body.
+  fw_run_policy_analysis:
+    atom_ref: atoms/fw/fw_run_policy_analysis.yaml
+    intent: Trigger a manual policy-analysis run for one module.
+    request:
+      method: PUT
+      path: /api/v1/policy_analysis/manual
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: manual
+        val:
+          module_name: "{{ params.module_name }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-run-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT single-step operation; module_name must be one of the supported analysis modules.
+        - SNAT44 module name is ip4snat.
+  fw_verify_policy_analysis_result:
+    atom_ref: atoms/fw/fw_verify_policy_analysis_result.yaml
+    intent: Read policy-analysis summary counts for one module.
+    request:
+      method: GET
+      path: /api/v1/policy_analysis/result
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - module_name is passed as a query value.
+  fw_capture_policy_analysis_filter:
+    atom_ref: atoms/fw/fw_capture_policy_analysis_filter.yaml
+    intent: Query policy-analysis category details (groups and policy ids).
+    request:
+      method: GET
+      path: /api/v1/policy_analysis/filter
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-filter-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are module_name, filter, page, size.
+  fw_config_policy_analysis_ignore:
+    atom_ref: atoms/fw/fw_config_policy_analysis_ignore.yaml
+    intent: Add analysis result groups to the ignore list.
+    request:
+      method: PUT
+      path: /api/v1/policy_analysis/filter
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "<username>"
+        val:
+          name: "{{ params.module_name }}"
+          id: "{{ params.ids }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-ignore-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - ids are analysis group ids (the 'id' returned by filter list), not policy ids.
+        - Top-level id is the operator username; the runner injects it from the session file.
+  fw_delete_policy_analysis_ignore:
+    atom_ref: atoms/fw/fw_delete_policy_analysis_ignore.yaml
+    intent: Remove analysis result groups from the ignore list.
+    request:
+      method: DELETE
+      path: /api/v1/policy_analysis/filter
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-unignore-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are name=<module> and repeated id=<group id>; no JSON body.
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
@@ -9040,9 +9154,43 @@ operations:
       stores_sensitive_data: false
       runner_required: true
       notes:
-        - GET /api/v1/systime?id=systime sends no JSON body and is read-only; there is no modify-system-time operation in this runner.
+        - GET /api/v1/systime?id=systime sends no JSON body and is read-only.
         - The runner returns vals[0] name/enable/date/time/ntp and optional exact-match flags for expected_date and expected_time.
         - "date is compared as YYYY-MM-DD and time as HH:MM:SS; a mismatch sets matches_expected=false instead of changing the device clock."
+  fw_config_system_time:
+    atom_ref: atoms/fw/fw_config_system_time.yaml
+    intent: Set the NGFW system clock through PUT /api/v1/systime.
+    request:
+      method: PUT
+      path: /api/v1/systime
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: systime
+        val:
+          name: systime
+          enable: "{{ params.enable_ntp }}"
+          date: "{{ params.date }}"
+          time: "{{ params.time }}"
+          ntp:
+            mainserver: "{{ params.ntp_main_server }}"
+            interval: "{{ params.ntp_interval }}"
+        crypto_method: 0
+    response:
+      success_status:
+        - 200
+      result_ref: <system-time-set-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT /api/v1/systime accepts the recorded payload id/val/crypto_method shape and answers {"msg":"success"}.
+        - "Manual mode uses enable=false with date (YYYY-MM-DD) and time (HH:MM:SS); NTP mode uses enable=true and ignores date/time."
+        - The runner resolves offset_seconds from its own UTC+8 (Beijing) clock; offset_seconds=0 restores the current Beijing time.
+        - Changing the clock is global and irreversible; cases must include an explicit restore step.
 
   fw_config_black_white_list:
     atom_ref: atoms/fw/fw_config_black_white_list.yaml

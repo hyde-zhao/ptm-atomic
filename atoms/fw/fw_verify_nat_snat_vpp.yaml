@@ -23,7 +23,7 @@ parameters:
   table:
     type: string
     required: false
-    description: VPP NAT table to read - acl-rule, static-mappings, interfaces, addresses, or sessions. Defaults to acl-rule.
+    description: VPP NAT table to read - acl-rule, static-mappings, dnat-rule, interfaces, addresses, or sessions. static-mappings covers server-load/static NAT; use dnat-rule for DNAT44 iterate rules. Defaults to acl-rule.
   expect_substring:
     type: string
     required: false

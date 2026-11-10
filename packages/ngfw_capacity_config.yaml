@@ -205,3 +205,4 @@ operations:
   - fw_config_log_cache_set
   - fw_config_log_time_set
   - fw_clear_ips_log
+  - fw_config_system_time
