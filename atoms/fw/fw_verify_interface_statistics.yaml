@@ -39,6 +39,7 @@ returns:
         session_hold: 0
         overload_protection: 0
         total_rate: 0
+        rate_ratio: "<n:m>"
         interfaces:
           - index: 0
             sw_if_index: 0
@@ -49,7 +50,6 @@ returns:
             health_check: "<health-check-state>"
             rate: 0
             share: 0.0
-            rate_ratio: "<n:m>"
     raw: "<raw-output-ref>"
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"

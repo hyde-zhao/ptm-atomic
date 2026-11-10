@@ -4304,14 +4304,20 @@ def parse_lb_policy_rates(raw: str, policy_name: str = "") -> dict[str, Any]:
         policy["total_rate"] = total
         for iface in policy["interfaces"]:
             iface["share"] = round(iface["rate"] / total, 4) if total else 0.0
+        # 策略级比值：以最小非零速率为 1，四舍五入到整数（差值 <0.1 视为整数倍）。
+        # 实测速率有抖动（791131 / 1571745），逐对求 gcd 会得到无意义的长串，
+        # 因此比值只在策略级给出，且容差内归整。
         nonzero = [i["rate"] for i in policy["interfaces"] if i["rate"] > 0]
-        base = nonzero[0] if nonzero else 0
-        for iface in policy["interfaces"]:
-            iface["rate_ratio"] = (
-                f"{iface['rate'] // _gcd(base, iface['rate'])}:"
-                f"{base // _gcd(base, iface['rate'])}"
-                if base and iface["rate"] else ""
-            )
+        if nonzero:
+            base = min(nonzero)
+            parts = []
+            for iface in policy["interfaces"]:
+                ratio = iface["rate"] / base
+                parts.append(str(int(round(ratio)))
+                             if abs(ratio - round(ratio)) < 0.1 else f"{ratio:.2f}")
+            policy["rate_ratio"] = ":".join(parts)
+        else:
+            policy["rate_ratio"] = ""
 
     return {
         "policies": policies,
@@ -4319,12 +4325,6 @@ def parse_lb_policy_rates(raw: str, policy_name: str = "") -> dict[str, Any]:
         "total_rate": sum(p["total_rate"] for p in policies),
         "raw": raw or "",
     }
-
-
-def _gcd(a: int, b: int) -> int:
-    while b:
-        a, b = b, a % b
-    return a or 1
 
 
 def build_verify_interface_statistics_dry_run(**kw: Any) -> dict[str, Any]:
