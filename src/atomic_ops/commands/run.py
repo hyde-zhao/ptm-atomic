@@ -283,6 +283,8 @@ SUPPORTED_OPS = (
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",
+    "fw_verify_ipmac_etcd",
+    "fw_verify_ipmac_vpp",
     "fw_check_bvi_interface_config",
     "fw_check_bridge_domain",
     "fw_verify_l2fib",

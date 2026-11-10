@@ -339,6 +339,22 @@ NAT_IPPOOL_ETCD_COMMAND_TEMPLATE = (
 NAT_IPPOOL_VPP_SUCCESS_PATTERN = r"ippool name"
 NAT_VPP_COMMAND_PREFIX = "/opt/dbappsecurity/bin/vppctl "
 NAT_IPPOOL_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show ippool name {name}"
+
+# IP-MAC 绑定后端查询（2026-11-10 用户口径：ETCD 走 etcdctl、VPP 走 vppctl，
+# 与 ippool/nat 族同款 SSH 只读通道）。
+# etcd 路径为用户实测：/vnf-agent/vpp1/config/vpp/v1/ipmacbilist（整表，无 name）。
+# 2026-11-10 DUT3 实测：etcd 实际 key 为**逐条** `.../v1/ipmacbind/<name>`（value=JSON），
+# 另有全局 `.../v1/l3ipmacglobal`；用例 10027 口径的整表 key `ipmacbilist` 在 DUT3 上
+# 不存在（可能为 DUT1/DUT2 生产版本差异）。故 op 支持 --path 覆盖 + --prefix 前缀查询。
+IPMAC_ETCD_DEFAULT_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmacbilist"
+IPMAC_ETCD_PREFIX_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmac"
+IPMAC_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show acl-plugin macip acl"
+# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
+# 空输出是合法结果（DUT3 实测：无绑定时两命令均 RC=0 且 stdout 为空），
+# 故 success_pattern 不能用 `\S+`（会把空表误判 STATE_MISMATCH），改匹配任意输出，
+# 由 exit_code 与可选 expect_substring 判成败。
+IPMAC_ETCD_SUCCESS_PATTERN = r"(?s).*"
+IPMAC_VPP_SUCCESS_PATTERN = r"(?s).*"
 NAT_SNAT_VPP_TABLE_COMMANDS = {
     "acl-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 acl rule",
     "static-mappings": NAT_VPP_COMMAND_PREFIX + "show nat44 static mappings",
@@ -3511,6 +3527,164 @@ IPV4_POLICY_KEYWORD = "后台加载IPv4控制策略成功(system:0)"
 IPV6_POLICY_KEYWORD = "后台加载IPv6控制策略成功(system:0)"
 SYSTEM_LOG_KEYWORDS = (IPV4_POLICY_KEYWORD, IPV6_POLICY_KEYWORD)
 
+
+
+# ── IP-MAC 绑定实测查询（2026-11-10）────────────────────────────────────────
+
+
+_ETCD_BASE = _IPLINK_ETCD_PREFIX[: -len("get --print-value-only ")]
+
+
+def _build_ipmac_etcd_command(path: str | None, prefix: bool, keys_only: bool) -> str:
+    if path is None:
+        path = IPMAC_ETCD_PREFIX_PATH if (prefix or keys_only) else IPMAC_ETCD_DEFAULT_PATH
+    if keys_only:
+        flags = "get --keys-only --prefix"
+    elif prefix:
+        flags = "get --print-value-only --prefix"
+    else:
+        flags = "get --print-value-only"
+    return f"{_ETCD_BASE}{flags} {path}"
+
+
+def build_verify_ipmac_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    return {
+        "op_id": "fw_verify_ipmac_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_ETCD_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_etcd",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_ETCD_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<ipmac-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="config_raw", op_id="fw_verify_ipmac_etcd",
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_ipmac_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    return {
+        "op_id": "fw_verify_ipmac_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_VPP_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_VPP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<ipmac-vpp-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="output_raw", op_id="fw_verify_ipmac_vpp",
+        expect_substring=expect_substring,
+    )
 
 def _validate_process_restart_type(process_type: str) -> dict[str, Any]:
     key = str(process_type).strip().lower()
