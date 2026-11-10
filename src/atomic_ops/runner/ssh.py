@@ -4103,6 +4103,99 @@ def parse_frr_route(raw: str, prefix: str) -> dict[str, Any]:
     }
 
 
+def _build_route_query_dry_run(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+            "success_pattern": _ROUTE_QUERY_SUCCESS_PATTERN,
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _execute_route_query(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    timeout: float,
+    parser,
+    prefix: str,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host,
+        port=target_port,
+        username="root",
+        credential=credential,
+        command=command,
+        timeout=timeout,
+    )
+    # vppctl 经非交互通道执行时 channel 可能无退出码（paramiko 返回 -1），
+    # 此时以输出判定为准，不因退出码报错。
+    if result.exit_code not in (0, None, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            f"{op_id} command exited non-zero.",
+            {
+                "op_id": op_id,
+                "exit_code": result.exit_code,
+                "command": command,
+                "stderr_preview": (result.stderr[:2000] if result.stderr else ""),
+            },
+        )
+    parsed = parser(result.stdout or "", prefix)
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "transport": transport,
+        "prefix": parsed["prefix"],
+        "installed": parsed["installed"],
+        "next_hop": parsed["next_hop"],
+        "interface": parsed["interface"],
+        "detail": {k: v for k, v in parsed.items()
+                   if k not in ("prefix", "installed", "next_hop", "interface", "raw")},
+        "raw": parsed["raw"],
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+        },
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
 def build_verify_fib_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
     command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
     return _build_route_query_dry_run(op_id="fw_verify_static_route_vpp",
