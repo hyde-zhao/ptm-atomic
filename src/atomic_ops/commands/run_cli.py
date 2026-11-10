@@ -264,6 +264,41 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_verify_ippool_vpp,
             add_args=_add_verify_ippool_args,
         ),
+        CommandSpec(
+            name="verify-ipmac-etcd",
+            help="Query the IP-MAC binding backend etcd table over SSH/Telnet (etcdctl get .../v1/ipmacbilist).",
+            description="Read the IP-MAC binding backend etcd table and optionally assert a substring.",
+            handler=_run_verify_ipmac_etcd,
+            add_args=_add_verify_ipmac_args,
+        ),
+        CommandSpec(
+            name="verify-ipmac-vpp",
+            help="Query IP-MAC bindings via VPP over SSH/Telnet (vppctl show acl-plugin macip acl).",
+            description="Read the IP-MAC binding VPP ACL table and optionally assert a substring.",
+            handler=_run_verify_ipmac_vpp,
+            add_args=_add_verify_ipmac_args,
+        ),
+        CommandSpec(
+            name="trace-clear",
+            help="Clear VPP trace buffer over SSH/Telnet (vppctl clear trace).",
+            description="Clear the VPP trace buffer before starting a new trace session.",
+            handler=_run_trace_clear,
+            add_args=_add_trace_basic_args,
+        ),
+        CommandSpec(
+            name="trace-add",
+            help="Start VPP packet tracing over SSH/Telnet (vppctl trace add <node> <count> [filters]).",
+            description="Add a VPP trace on a node (e.g. dpdk-input) with optional filters.",
+            handler=_run_trace_add,
+            add_args=_add_trace_add_args,
+        ),
+        CommandSpec(
+            name="trace-show",
+            help="Show VPP trace output over SSH/Telnet (vppctl show trace).",
+            description="Read the VPP trace output to inspect the packet path through nodes.",
+            handler=_run_trace_show,
+            add_args=_add_trace_basic_args,
+        ),
     )
 
 
@@ -1748,6 +1783,199 @@ def _add_verify_ippool_args(parser: argparse.ArgumentParser) -> None:
         "--expect-substring",
         help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
     )
+
+
+def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--path",
+        default=None,
+        help=(
+            "etcd key path. Defaults to /vnf-agent/vpp1/config/vpp/v1/ipmacbilist; "
+            "DUT3 (2026-11-10) actually stores per-entry keys under "
+            "/vnf-agent/vpp1/config/vpp/v1/ipmacbind/<name> — use --prefix to query them."
+        ),
+    )
+    parser.add_argument(
+        "--prefix",
+        action="store_true",
+        help="Query by prefix (--key-only/--print-value-only + --prefix) instead of an exact key.",
+    )
+    parser.add_argument(
+        "--keys-only",
+        action="store_true",
+        help="Only list matching etcd keys (implies --prefix).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _run_verify_ipmac_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_ipmac_etcd_dry_run,
+        execute_verify_ipmac_etcd,
+        build_verify_ipmac_vpp_dry_run,
+        execute_verify_ipmac_vpp,
+    )
+
+    funcs = {
+        "etcd": (build_verify_ipmac_etcd_dry_run, execute_verify_ipmac_etcd),
+        "vpp": (build_verify_ipmac_vpp_dry_run, execute_verify_ipmac_vpp),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        expect_substring = getattr(args, "expect_substring", None)
+        extra = {}
+        if kind == "etcd":
+            extra = {
+                "path": getattr(args, "path", None),
+                "prefix": bool(getattr(args, "prefix", False)),
+                "keys_only": bool(getattr(args, "keys_only", False)),
+            }
+        if not ctx.get("execute"):
+            result = build_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+                **extra,
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+                **extra,
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_ipmac_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_ipmac_family(args, "etcd")
+
+
+def _run_verify_ipmac_vpp(args: argparse.Namespace) -> int:
+    return _run_verify_ipmac_family(args, "vpp")
+
+
+def _add_trace_basic_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+
+
+def _add_trace_add_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--node", default="dpdk-input", help="VPP node to trace (default dpdk-input).")
+    parser.add_argument("--count", type=int, default=1000, help="Max packets to trace (default 1000).")
+    parser.add_argument("--intf", help="Filter: interface name (intf <name>).")
+    parser.add_argument("--l2-mac", help="Filter: L2 MAC (l2_mac <mac>).")
+    parser.add_argument("--l3-proto", help="Filter: L3 protocol (l3_proto <proto>).")
+    parser.add_argument("--l3-ip", help="Filter: L3 IP (l3_ip <ip>).")
+    parser.add_argument("--src-ip", help="Filter: source IP (src_ip <ip>).")
+    parser.add_argument("--dst-ip", help="Filter: destination IP (dst_ip <ip>).")
+    parser.add_argument("--l4-port", help="Filter: L4 port (l4_port <port>).")
+    parser.add_argument("--src-port", help="Filter: source port (src_port <port>).")
+    parser.add_argument("--dst-port", help="Filter: destination port (dst_port <port>).")
+    parser.add_argument("--pkt-len", help="Filter: packet length range as '<start> <end>'.")
+
+
+def _run_trace_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_trace_add_dry_run,
+        execute_trace_add,
+        build_trace_clear_dry_run,
+        execute_trace_clear,
+        build_trace_show_dry_run,
+        execute_trace_show,
+    )
+
+    funcs = {
+        "clear": (build_trace_clear_dry_run, execute_trace_clear),
+        "add": (build_trace_add_dry_run, execute_trace_add),
+        "show": (build_trace_show_dry_run, execute_trace_show),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        base_kwargs = {
+            "base_url": ctx["base_url"],
+            "session_file": session_file,
+            "transport": getattr(args, "transport", DEFAULT_TRANSPORT),
+            "host": getattr(args, "host", None),
+            "port": getattr(args, "port", None),
+            "username": getattr(args, "username", None),
+            "timeout": float(ctx.get("timeout", 10.0)),
+        }
+        extra = {}
+        if kind == "add":
+            extra = {
+                "node": getattr(args, "node", None) or "dpdk-input",
+                "count": int(getattr(args, "count", 1000) or 1000),
+                "intf": getattr(args, "intf", None),
+                "l2_mac": getattr(args, "l2_mac", None),
+                "l3_proto": getattr(args, "l3_proto", None),
+                "l3_ip": getattr(args, "l3_ip", None),
+                "src_ip": getattr(args, "src_ip", None),
+                "dst_ip": getattr(args, "dst_ip", None),
+                "l4_port": getattr(args, "l4_port", None),
+                "src_port": getattr(args, "src_port", None),
+                "dst_port": getattr(args, "dst_port", None),
+                "pkt_len": getattr(args, "pkt_len", None),
+            }
+        if not ctx.get("execute"):
+            result = build_fn(**base_kwargs, credential_env=None, **extra)
+        else:
+            credential_env = (
+                getattr(args, "credential_env", None)
+                or _default_credential_env(getattr(args, "username", None))
+            )
+            result = execute_fn(**base_kwargs, credential_env=credential_env, **extra)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_trace_clear(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "clear")
+
+
+def _run_trace_add(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "add")
+
+
+def _run_trace_show(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "show")
 
 
 def _run_verify_ippool_family(args: argparse.Namespace, kind: str) -> int:

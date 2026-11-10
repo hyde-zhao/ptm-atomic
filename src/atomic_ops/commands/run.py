@@ -159,6 +159,13 @@ NEIGHBOR_OPS = (
     "fw_delete_neighbor",
     "fw_delete_batch_neighbor",
 )
+IPMACBIND_OPS = (
+    "fw_config_ipmacbind",
+    "fw_update_ipmacbind",
+    "fw_verify_ipmacbind",
+    "fw_delete_ipmacbind",
+    "fw_delete_batch_ipmacbind",
+)
 MACPOOL_OPS = (
     "fw_config_macpool",
     "fw_update_macpool",
@@ -289,6 +296,11 @@ SUPPORTED_OPS = (
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",
+    "fw_verify_ipmac_etcd",
+    "fw_verify_ipmac_vpp",
+    "fw_cli_trace_clear",
+    "fw_cli_trace_add",
+    "fw_cli_trace_show",
     "fw_check_bvi_interface_config",
     "fw_check_bridge_domain",
     "fw_verify_l2fib",
@@ -303,6 +315,7 @@ SUPPORTED_OPS = (
     *IP6POOL_GROUP_OPS,
     *TIMEOBJECT_OPS,
     *NEIGHBOR_OPS,
+    *IPMACBIND_OPS,
     *ARP_SCAN_OPS,
     *GARP_OPS,
     "fw_verify_neighbor_probe",
@@ -505,6 +518,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_nat as run_nat
     from atomic_ops.commands import run_ipsec as run_ipsec
     from atomic_ops.commands import run_operation_log as run_operation_log
+    from atomic_ops.commands import run_system_log as run_system_log
     from atomic_ops.commands import run_config_transfer as run_config_transfer
     from atomic_ops.commands import run_object_transfer as run_object_transfer
     from atomic_ops.commands import run_reboot as run_reboot
@@ -513,6 +527,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_dns as run_dns
     from atomic_ops.commands import run_blacklist as run_blacklist
     from atomic_ops.commands import run_neighbor as run_neighbor
+    from atomic_ops.commands import run_ipmacbind as run_ipmacbind
     from atomic_ops.commands import run_ues as run_ues
     from atomic_ops.commands import run_cli as run_cli
     from atomic_ops.commands import run_macpool as run_macpool
@@ -646,6 +661,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_policy_analysis.build_subtree(),
         *run_ipsec.build_subtree(),
         *run_operation_log.build_subtree(),
+        *run_system_log.build_subtree(),
         *run_config_transfer.build_subtree(),
         *run_object_transfer.build_subtree(),
         *run_reboot.build_subtree(),
@@ -654,6 +670,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_blacklist.build_subtree(),
         *run_trex.build_subtree(),
         *run_neighbor.build_subtree(),
+        CommandGroup(
+            name="ipmacbind",
+            help="IP-MAC binding operations.",
+            description="IP-MAC binding create, update, delete, delete-batch, and verify operations.",
+            children=run_ipmacbind.build_subtree(),
+        ),
         *run_arp_scan.build_subtree(),
         *run_garp.build_subtree(),
         *run_ues.build_subtree(),
