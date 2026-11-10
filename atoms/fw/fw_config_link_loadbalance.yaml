@@ -100,3 +100,15 @@ tags:
 aliases:
   - link-loadbalance
 since_version: "1.4.0"
+
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_delete_link_loadbalance
+  id_source: query
+  id_field: id
+  query_op: fw_verify_link_loadbalance
+  query_match: name
+  query_match_source: args
+  required_inputs:
+    - id
+  snapshot_required: false

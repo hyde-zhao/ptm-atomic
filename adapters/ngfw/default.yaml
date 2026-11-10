@@ -2081,6 +2081,26 @@ operations:
         - 'interfaces entries carry {name, bandwidth, weight, priority, threshold}; need >=2 entries.'
         - Cleanup uses fw_delete_link_loadbalance (DELETE by numeric id).
 
+  fw_verify_link_loadbalance:
+    atom_ref: atoms/fw/fw_verify_link_loadbalance.yaml
+    intent: Query link load-balance policies; optionally filter by policy name.
+    request:
+      method: GET
+      path: /api/v1/loadbalancepolicy
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+    response:
+      success_status:
+        - 200
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+
   fw_update_link_loadbalance:
     atom_ref: atoms/fw/fw_update_link_loadbalance.yaml
     intent: Build a link load-balance policy update request (PUT by numeric id).

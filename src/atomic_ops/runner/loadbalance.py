@@ -307,3 +307,71 @@ def execute_delete_link_loadbalance(
         "request": {"method": "DELETE", "path": LB_URL, "query": {"id": int(policy_id)}},
         "response": response_payload,
     }
+
+
+def build_verify_link_loadbalance_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    name: str = "",
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    return {
+        "op_id": "fw_verify_link_loadbalance",
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "GET",
+            "url": base_url + LB_URL,
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "filters": {"name": name} if name else {},
+        },
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_verify_link_loadbalance(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    name: str = "",
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """GET /api/v1/loadbalancepolicy（全量列表），可按策略名过滤。
+
+    设备回显：{"count": N, "vals": [{id, name, enable, mode, interfaces[...]}]}
+    """
+    headers = _auth_headers(session_file, auth_header)
+    status_code, payload, _text = request_json(
+        "GET",
+        base_url + LB_URL,
+        headers=headers,
+        json_payload=None,
+        timeout=timeout,
+        verify_tls=verify_tls,
+    )
+    if status_code not in GET_SUCCESS_STATUS:
+        raise RunnerError(
+            "RUNNER_QUERY_FAILED",
+            "Link load-balance policy query did not return a success status.",
+            {"status_code": status_code},
+        )
+    policies = list(payload.get("vals") or [])
+    if name:
+        policies = [p for p in policies if str(p.get("name")) == name]
+    return {
+        "op_id": "fw_verify_link_loadbalance",
+        "status": "success",
+        "status_code": status_code,
+        "matched": bool(policies),
+        "count": len(policies),
+        "policies": policies,
+        "request": {"method": "GET", "path": LB_URL},
+        "response": payload,
+    }

@@ -1,0 +1,45 @@
+schema_version: "1.1"
+op_id: fw_verify_link_loadbalance
+device_type: fw
+transport: http
+description: Query link load-balance policies (链路负载分担) via GET /api/v1/loadbalancepolicy.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_link_loadbalance
+parameters:
+  name:
+    type: string
+    required: false
+    description: Only report this policy name; empty means all policies.
+inputs:
+  name: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    matched: true
+    count: 1
+    policies:
+      - id: 1
+        name: "<policy-name>"
+        enable: true
+        mode: 2
+        interfaces: []
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_QUERY_FAILED
+  - RUNNER_STATE_INVALID
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written.
+tags:
+  - firewall
+  - routing
+  - loadbalance
+  - verification
