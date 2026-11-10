@@ -268,6 +268,10 @@ def execute_ipmacbind(
                 "matched_count": len(matched),
             }
         )
+        # 翻页聚合发生时透出聚合元信息（pages/page_size/truncated）
+        for key in ("pages", "page_size", "truncated"):
+            if key in response_payload:
+                result[key] = response_payload[key]
     return result
 
 
