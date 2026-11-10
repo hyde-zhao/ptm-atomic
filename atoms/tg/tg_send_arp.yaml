@@ -1,7 +1,11 @@
 schema_version: "1.1"
 op_id: tg_send_arp
 device_type: tg
-description: Send ARP requests from a TRex port; pair with tg_start_capture/tg_stop_capture for reply assertions.
+description: >-
+  Send ARP requests/replies or IPv6 ND advertisements from a TRex port.
+  mode=arp+opcode=1 (default) sends ARP requests; mode=arp+opcode=2 sends
+  spoofed ARP replies; mode=nd sends IPv6 neighbour advertisements (NA).
+  Pair with tg_start_capture/tg_stop_capture for assertions.
 adapter_contract_ref: adapters/trex/default.yaml#/operations/tg_send_arp
 parameters:
   user_id:
@@ -45,6 +49,30 @@ parameters:
     type: int
     required: false
     description: Optional VLAN tag (1-4094) for the ARP frames.
+  mode:
+    type: string
+    required: false
+    description: >-
+      arp (default) sends ARP packets; nd sends IPv6 neighbour advertisements
+      (ICMPv6 type 136, tgt=target, source link-layer address=sender_mac).
+  opcode:
+    type: int
+    required: false
+    description: >-
+      ARP opcode. 1 (default) = request (Eth dst broadcast, hwdst all-zero);
+      2 = spoofed reply (hwsrc/psrc=sender_*, Eth/ARP dst=dst_mac, pdst=target).
+      Only valid with mode=arp.
+  dst_mac:
+    type: string
+    required: false
+    description: >-
+      Ethernet destination MAC for mode=arp opcode=2 or mode=nd.
+      Defaults to ff:ff:ff:ff:ff:ff (broadcast).
+  dst_ip:
+    type: string
+    required: false
+    description: >-
+      IPv6 destination address for mode=nd. Defaults to each target address.
 inputs:
   user_id: default
   ports: ["2_3", "2_4"]
