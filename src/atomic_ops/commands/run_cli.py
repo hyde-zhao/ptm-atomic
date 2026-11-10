@@ -1539,6 +1539,7 @@ def _run_verify_iplink_group_status_etcd(args: argparse.Namespace) -> int:
 NAT_SNAT_VPP_TABLE_CHOICES = (
     "acl-rule",
     "static-mappings",
+    "dnat-rule",
     "interfaces",
     "addresses",
     "sessions",

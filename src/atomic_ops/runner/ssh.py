@@ -361,6 +361,8 @@ NAT_SNAT_VPP_TABLE_COMMANDS = {
     "interfaces": NAT_VPP_COMMAND_PREFIX + "show nat44 interfaces",
     "addresses": NAT_VPP_COMMAND_PREFIX + "show nat44 addresses",
     "sessions": NAT_VPP_COMMAND_PREFIX + "show nat44 sessions",
+    # 2026-11-10：DNAT44 iterate 规则在 VPP 的独立表；static-mappings 只含服务器负载/静态NAT。
+    "dnat-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 dnat rule",
 }
 NAT_SNAT_VPP_SUCCESS_PATTERN = r"NAT"
 

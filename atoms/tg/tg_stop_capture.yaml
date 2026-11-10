@@ -65,6 +65,31 @@ parameters:
       Used for static-ARP DMAC-rewrite assertions. Requires the capture port to be
       acquired (promiscuous) or the frame to be broadcast - the NIC hardware MAC
       filter drops unicast frames addressed elsewhere otherwise.
+  check_arp_reply_sender_macs:
+    type: list
+    required: false
+    description: >-
+      Client-side check (packets[] arp_sender_mac): each ARP payload sender MAC must
+      appear at least once among captured ARP replies (arp_op=2). Use for HA
+      virtual-MAC assertions where eth_src stays the physical MAC.
+  check_no_arp_reply_sender_macs:
+    type: list
+    required: false
+    description: >-
+      Client-side check: none of these ARP payload sender MACs may appear among
+      captured ARP replies (arp_op=2). Use to assert the HA backup did not answer.
+  check_arp_request_sender_macs:
+    type: list
+    required: false
+    description: >-
+      Client-side check: each ARP payload sender MAC must appear at least once among
+      captured ARP requests (arp_op=1, gratuitous ARP).
+  check_no_arp_request_sender_macs:
+    type: list
+    required: false
+    description: >-
+      Client-side check: none of these ARP payload sender MACs may appear among
+      captured ARP requests (arp_op=1).
 inputs:
   user_id: default
   ports: ["2_3", "2_4"]
