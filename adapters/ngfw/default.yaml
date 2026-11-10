@@ -1985,6 +1985,30 @@ operations:
         - timetype is one of 1h, 24h, 7d, 1m, or custom.
         - When timetype is custom, starttime and endtime are required as Unix-second query values.
         - GET requests send no JSON body.
+  fw_query_system_log:
+    atom_ref: atoms/fw/fw_query_system_log.yaml
+    intent: Build a paginated system-log query request with a time window.
+    request:
+      method: GET
+      path: /api/v1/monitor/systemlog
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <system-log-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are page, size, and timetype.
+        - timetype is one of 1h, 24h, 7d, 1m, or custom.
+        - When timetype is custom, starttime and endtime are required as Unix-second query values.
+        - GET requests send no JSON body.
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
