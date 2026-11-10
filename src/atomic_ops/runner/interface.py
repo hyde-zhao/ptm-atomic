@@ -68,9 +68,30 @@ TUNNEL_TYPE_BY_CODE = {15: "4over6", 16: "6over4", 11: "gre"}
 TUNNEL_TYPE_CODES_SET = set(TUNNEL_TYPE_CODES.values())
 
 
+def infer_interface_kind(entry_id: str) -> str:
+    """按接口标识推断 interface_kind（update 未显式给出时兜底）。
+
+    设备实测（2026-11-10）：`fw_update_interface` 只要带了 interface_kind，
+    设备就按「修改接口类型」处理并返回 400「不允许修改接口类型」；因此 update
+    必须能不传 kind。kind 只影响 payload 形状，从 id 即可判定。
+    """
+    eid = str(entry_id or "").strip()
+    if BVI_ID_RE.match(eid):
+        return "bvi"
+    if SUB_ID_RE.match(eid):
+        return "sub"
+    if BOND_ID_RE.match(eid):
+        return "bond"
+    if TUNNEL_ID_RE.match(eid):
+        return "tunnel"
+    if eid.lower().startswith("pppoe"):
+        return "pppoe"
+    return "physical"
+
+
 def build_interface_payload(
     *,
-    interface_kind: str,
+    interface_kind: str = "",
     entry_id: str,
     mode: str = "Route",
     ip_addresses: list[str] | None = None,
@@ -103,6 +124,8 @@ def build_interface_payload(
     garp_timed_send: bool | None = None,
     garp_send_interval: int | str | None = None,
 ) -> dict[str, Any]:
+    if not str(interface_kind or "").strip():
+        interface_kind = infer_interface_kind(entry_id)
     interface_kind = _validate_interface_kind(interface_kind)
     mode = _validate_mode(interface_kind, mode)
     _validate_non_empty("id", entry_id)
