@@ -541,7 +541,11 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
             if raw_payload is not None:
                 payload = validate_interface_payload(raw_payload, op_id=op_id)
             else:
-                _require_arg(args, "interface_kind")
+                # 2026-11-10：update 不再强制 --interface-kind——设备把「带 kind 的更新」
+                # 当作修改接口类型并 400 拒绝；kind 由 build_interface_payload 按 id 推断，
+                # 最终 val 还会与设备现状合并（type/vltype 原样保留）。
+                if op_id != "fw_update_interface":
+                    _require_arg(args, "interface_kind")
                 _require_arg(args, "id")
                 # P2-42：--keep-ip 仅对 fw_update_interface 生效。显式传了 --ip-address
                 # 时以显式值为准；未传且 execute 时先 GET 现值回填，避免覆盖式 PUT 清空
