@@ -9464,23 +9464,24 @@ operations:
         - "date is compared as YYYY-MM-DD and time as HH:MM:SS; a mismatch sets matches_expected=false instead of changing the device clock."
   fw_verify_dns_resolution:
     atom_ref: atoms/fw/fw_verify_dns_resolution.yaml
-    intent: Resolve a domain with dig over SSH or Telnet and verify the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.
+    intent: Resolve a domain with the device python3 standard-library DNS client over SSH or Telnet and verify the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.
     transport: ssh
     shell:
-      command_template: "{{dig_command}}"
-      success_pattern: "status: [A-Z]+|no servers could be reached|communications error"
+      command_template: "{{dns_query_command}}"
+      success_pattern: "^DNS_RESPONSE:[A-Za-z0-9+/=]+|^DNS_TIMEOUT|^DNS_ERROR:|^DNS_NO_NAMESERVER"
       prompt_timeout_ms: 30000
       privilege_level: user
     safety:
       stores_sensitive_data: false
       runner_required: true
       notes:
-        - dig <domain> <qtype> +time=<n> +tries=1 +noall +comments +answer; @<server> is prepended only when the caller passes an explicit DNS server.
+        - The runner builds a recursive UDP DNS query packet (random 16-bit id) and sends it through /usr/bin/python3 on the device; the image needs no dig, nslookup, host, or dnspython.
+        - An explicit --server is queried directly; when omitted the script uses the first nameserver in /etc/resolv.conf.
+        - The device script prints DNS_RESPONSE:<base64 packet> for a reply and DNS_TIMEOUT / DNS_ERROR:<reason> when no reply arrives; both are valid outcomes and never fail the query itself.
         - Read-only observation; the parsed answer and verdict are returned in data (verdict/matched) and a non-PASS verdict does not fail the query itself.
-        - dig exit code 9 (no servers could be reached / timeout) is a valid outcome and yields the DNS_TIMEOUT verdict unless the caller expected a resolution failure.
-        - Only exit codes 0 and 9 with parsable dig output are accepted; other outcomes raise STATE_MISMATCH.
-        - The runner MUST shell-escape the domain and server placeholders before executing, and validates the domain, IPv4 server, qtype, and timeout range first.
-        - dig runs in the Linux shell, so the SSH username defaults to root rather than the web session username (admin lands in the FW CLI interactive shell); --username overrides it.
+        - A reply with any rcode (including NXDOMAIN/REFUSED) yields a verdict; only missing/unparsable output, an unparsable response packet, or an absent nameserver raises STATE_MISMATCH.
+        - The runner validates the domain, IPv4 server, qtype, and timeout range first; the domain travels only inside the base64 query packet, so it is never interpolated into the remote shell.
+        - The python3 query runs in the Linux shell, so the SSH username defaults to root rather than the web session username (admin lands in the FW CLI interactive shell); --username overrides it.
         - Session output is captured into diag_snapshot_ref and never written to the repo.
         - ptm-atomic run can execute this command only when --execute is explicit.
   fw_config_system_time:
