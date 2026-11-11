@@ -715,6 +715,7 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                     ipv4_address_mode=getattr(args, "ipv4_address_mode", None),
                     ipv6_address_mode=getattr(args, "ipv6_address_mode", None),
                     ipv6_install_default_route=getattr(args, "ipv6_install_default_route", None),
+                    op_id=op_id,
                 )
             payload = validate_interface_payload(payload, op_id=op_id)
 
