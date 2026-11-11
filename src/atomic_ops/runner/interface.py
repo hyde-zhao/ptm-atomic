@@ -1054,6 +1054,9 @@ def _apply_pppoe(
     # 不设 type=3、不设 address_mode=2——payload 即普通物理口覆盖式 update，
     # 设备侧按普通口清除拨号配置与 IP。create（fw_config_interface）仍强制账号。
     if not require_username and not pppoe_username:
+        # 设备实测（2026-11-11）：update 不带 type 时回 eRequestParam
+        # "接口类型不属于sub、bond、bvi"——普通物理口 update 必须显式带 type=3。
+        val["type"] = 3
         return
     _validate_non_empty("pppoe_username", pppoe_username or "")
     val["type"] = 3
