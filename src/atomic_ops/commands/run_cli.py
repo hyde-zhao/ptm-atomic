@@ -1886,6 +1886,9 @@ def _run_verify_ipmac_vpp(args: argparse.Namespace) -> int:
 
 def _add_trace_basic_args(parser: argparse.ArgumentParser) -> None:
     _add_transport_args(parser)
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the trace output; mismatch raises STATE_MISMATCH.")
 
 
 def _add_trace_add_args(parser: argparse.ArgumentParser) -> None:
