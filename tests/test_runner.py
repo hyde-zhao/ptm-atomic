@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import importlib
 import inspect
 import io
 import json
 import os
+import shlex
+import struct
 import sys
 import tempfile
 import unittest
@@ -9144,21 +9147,51 @@ if __name__ == "__main__":
 
 
 class DnsResolutionVerifyTests(unittest.TestCase):
-    SAMPLE_OK = (
-        ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 45678\n"
-        ";; flags: qr aa rd ra; QUERY: 1, ANSWER: 2, AUTHORITY: 0, ADDITIONAL: 0\n"
-        "\n"
-        ";; ANSWER SECTION:\n"
-        "example.com.\t\t55\tIN\tA\t1.1.1.1\n"
-        "example.com.\t\t55\tIN\tA\t2.2.2.2\n"
-    )
-    SAMPLE_NXDOMAIN = ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1234\n"
-    SAMPLE_TIMEOUT = (
-        ";; communications error to 192.0.2.99#53: timed out\n"
-        ";; no servers could be reached\n"
-    )
+    QUESTION = b"\x07example\x03com\x00" + struct.pack("!HH", 1, 1)
 
-    def test_cli_verify_dns_resolution_dry_run_builds_dig_with_server(self) -> None:
+    @classmethod
+    def response_packet(cls, *records, rcode=0):
+        header = struct.pack(
+            "!HHHHHH", 0x1234, 0x8180 | (rcode & 0x0F), 1, len(records), 0, 0
+        )
+        body = b""
+        for rtype, ttl, rdata in records:
+            body += b"\xc0\x0c" + struct.pack("!HHIH", rtype, 1, ttl, len(rdata)) + rdata
+        return header + cls.QUESTION + body
+
+    @staticmethod
+    def a_record(ip, ttl=55):
+        return (1, ttl, bytes(int(part) for part in ip.split(".")))
+
+    def _parsed_answers(self):
+        from atomic_ops.runner.ssh import parse_dns_response
+        return parse_dns_response(
+            self.response_packet(self.a_record("1.1.1.1"), self.a_record("2.2.2.2"))
+        )
+
+    def _execute(self, stdout, *, exit_code=0, expected_ip=None):
+        from atomic_ops.runner import ssh as ssh_runner
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / "session.json"
+            write_session_file(
+                session_file, base_url="https://192.0.2.1", username="admin",
+                session_value="abc123", source_op_id="fw_login_web_management",
+            )
+            with patch(
+                "atomic_ops.runner.ssh._run_shell_command",
+                return_value=ShellCommandResult(stdout=stdout, stderr="", exit_code=exit_code),
+            ), patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                return ssh_runner.execute_dns_resolution(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    domain="example.com", server=None, qtype="A",
+                    expected_ip=expected_ip, expect_rcode=None,
+                    query_timeout=3, timeout=10.0,
+                )
+
+    def test_cli_verify_dns_resolution_dry_run_builds_python_query_with_server(self) -> None:
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             exit_code = cli_main(
@@ -9169,10 +9202,15 @@ class DnsResolutionVerifyTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         payload = json.loads(stdout.getvalue())
         self.assertEqual(payload["op_id"], "fw_verify_dns_resolution")
-        self.assertEqual(
-            payload["data"]["request"]["command"],
-            "dig @192.168.101.1 example.com A +time=3 +tries=1 +noall +comments +answer",
-        )
+        command = payload["data"]["request"]["command"]
+        self.assertTrue(command.startswith("/usr/bin/python3 -c "))
+        tokens = shlex.split(command)
+        self.assertEqual(len(tokens), 6)
+        self.assertEqual(tokens[3], "192.168.101.1")
+        self.assertEqual(tokens[5], "3")
+        query = base64.b64decode(tokens[4])
+        self.assertIn(b"\x07example\x03com\x00", query)
+        self.assertTrue(query.endswith(struct.pack("!HH", 1, 1)))
         self.assertEqual(payload["data"]["expected"], ["1.1.1.1"])
         self.assertEqual(payload["data"]["qtype"], "A")
         self.assertEqual(payload["data"]["request"]["username"], "root")
@@ -9200,10 +9238,12 @@ class DnsResolutionVerifyTests(unittest.TestCase):
                 session_value="abc123", source_op_id="fw_login_web_management",
             )
             captured: dict = {}
+            packet = self.response_packet(self.a_record("1.1.1.1"))
+            marker = "DNS_RESPONSE:" + base64.b64encode(packet).decode("ascii")
 
             def fake_run_shell(**kwargs):
                 captured.update(kwargs)
-                return ShellCommandResult(stdout=self.SAMPLE_OK, stderr="", exit_code=0)
+                return ShellCommandResult(stdout=marker + "\n", stderr="", exit_code=0)
 
             with patch("atomic_ops.runner.ssh._run_shell_command", side_effect=fake_run_shell), \
                  patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
@@ -9217,8 +9257,56 @@ class DnsResolutionVerifyTests(unittest.TestCase):
         self.assertEqual(captured["username"], "root")
         self.assertEqual(result["request"]["username"], "root")
         self.assertEqual(result["data"]["verdict"], "PASS")
+        self.assertEqual(
+            result["data"]["answers"],
+            [{"name": "example.com.", "ttl": 55, "type": "A", "value": "1.1.1.1"}],
+        )
 
-    def test_cli_verify_dns_resolution_dry_run_without_server_uses_system_dns(self) -> None:
+    def test_execute_dns_resolution_timeout_marker_yields_dns_timeout(self) -> None:
+        result = self._execute("DNS_TIMEOUT\n", exit_code=9, expected_ip=["1.1.1.1"])
+        self.assertTrue(result["data"]["timed_out"])
+        self.assertIsNone(result["data"]["rcode"])
+        self.assertEqual(result["data"]["answers"], [])
+        self.assertEqual(result["data"]["verdict"], "DNS_TIMEOUT")
+        self.assertFalse(result["data"]["matched"])
+
+    def test_execute_dns_resolution_network_error_counts_as_no_reply(self) -> None:
+        result = self._execute(
+            "DNS_ERROR:[Errno 111] Connection refused\n", exit_code=9, expected_ip=["0.0.0.0"],
+        )
+        self.assertTrue(result["data"]["timed_out"])
+        self.assertEqual(result["data"]["verdict"], "PASS")
+        self.assertTrue(result["data"]["matched"])
+
+    def test_execute_dns_resolution_echoed_script_is_not_an_outcome(self) -> None:
+        echoed = (
+            '    print("DNS_TIMEOUT")\n'
+            '    print("DNS_RESPONSE:" + base64.b64encode(data).decode("ascii"))\n'
+        )
+        with self.assertRaises(RunnerError) as ctx:
+            self._execute(echoed)
+        self.assertEqual(ctx.exception.error_code, "STATE_MISMATCH")
+
+    def test_execute_dns_resolution_missing_python_is_state_mismatch(self) -> None:
+        with self.assertRaises(RunnerError) as ctx:
+            self._execute(
+                "bash: line 1: /usr/bin/python3: No such file or directory\n", exit_code=127,
+            )
+        self.assertEqual(ctx.exception.error_code, "STATE_MISMATCH")
+        self.assertEqual(ctx.exception.details["exit_code"], 127)
+
+    def test_execute_dns_resolution_malformed_packet_is_state_mismatch(self) -> None:
+        with self.assertRaises(RunnerError) as ctx:
+            self._execute("DNS_RESPONSE:AAAA\n")
+        self.assertEqual(ctx.exception.error_code, "STATE_MISMATCH")
+        self.assertIn("parse_error", ctx.exception.details)
+
+    def test_execute_dns_resolution_absent_nameserver_is_state_mismatch(self) -> None:
+        with self.assertRaises(RunnerError) as ctx:
+            self._execute("DNS_NO_NAMESERVER\n", exit_code=3)
+        self.assertEqual(ctx.exception.error_code, "STATE_MISMATCH")
+
+    def test_cli_verify_dns_resolution_dry_run_without_server_uses_system_resolver(self) -> None:
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             exit_code = cli_main(
@@ -9228,22 +9316,22 @@ class DnsResolutionVerifyTests(unittest.TestCase):
             )
         self.assertEqual(exit_code, 0)
         payload = json.loads(stdout.getvalue())
-        self.assertEqual(
-            payload["data"]["request"]["command"],
-            "dig example.com A +time=5 +tries=1 +noall +comments +answer",
-        )
+        tokens = shlex.split(payload["data"]["request"]["command"])
+        self.assertEqual(tokens[3], "")
+        self.assertEqual(tokens[5], "5")
         self.assertEqual(payload["data"]["server"], "")
 
-    def test_domain_and_server_are_shell_escaped(self) -> None:
+    def test_domain_is_encoded_into_the_query_packet_not_the_shell(self) -> None:
         from atomic_ops.runner.ssh import build_dns_resolution_command
         command = build_dns_resolution_command(
             domain="example.com; rm -rf /", server="192.168.101.1",
             qtype="A", query_timeout=3,
         )
-        self.assertEqual(
-            command,
-            "dig @192.168.101.1 'example.com; rm -rf /' A +time=3 +tries=1 +noall +comments +answer",
-        )
+        self.assertNotIn("rm -rf", command)
+        tokens = shlex.split(command)
+        self.assertEqual(len(tokens), 6)
+        self.assertEqual(tokens[3], "192.168.101.1")
+        self.assertIn(b"rm -rf /", base64.b64decode(tokens[4]))
 
     def test_invalid_domain_raises_validation_error(self) -> None:
         from atomic_ops.runner.ssh import build_dns_resolution_dry_run
@@ -9297,9 +9385,20 @@ class DnsResolutionVerifyTests(unittest.TestCase):
                 query_timeout=3, timeout=10.0,
             )
 
-    def test_parse_dig_output_reads_rcode_and_answers(self) -> None:
-        from atomic_ops.runner.ssh import parse_dig_output
-        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+    def test_build_dns_query_wire_format(self) -> None:
+        from atomic_ops.runner.ssh import build_dns_query
+        query = build_dns_query(domain="example.com", qtype="A", query_id=0x1234)
+        self.assertEqual(
+            query,
+            b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+            b"\x07example\x03com\x00\x00\x01\x00\x01",
+        )
+        aaaa = build_dns_query(domain="example.com", qtype="AAAA", query_id=1)
+        self.assertTrue(aaaa.endswith(b"\x00\x1c\x00\x01"))
+
+    def test_parse_dns_response_reads_rcode_and_answers(self) -> None:
+        from atomic_ops.runner.ssh import parse_dns_response
+        rcode, answers = self._parsed_answers()
         self.assertEqual(rcode, "NOERROR")
         self.assertEqual(
             answers,
@@ -9308,13 +9407,50 @@ class DnsResolutionVerifyTests(unittest.TestCase):
                 {"name": "example.com.", "ttl": 55, "type": "A", "value": "2.2.2.2"},
             ],
         )
-        rcode_nx, answers_nx = parse_dig_output(self.SAMPLE_NXDOMAIN)
+        rcode_nx, answers_nx = parse_dns_response(self.response_packet(rcode=3))
         self.assertEqual(rcode_nx, "NXDOMAIN")
         self.assertEqual(answers_nx, [])
 
+    def test_parse_dns_response_decodes_cname_and_aaaa(self) -> None:
+        from atomic_ops.runner.ssh import parse_dns_response
+        packet = self.response_packet(
+            (5, 60, b"\xc0\x0c"),
+            (28, 60, bytes.fromhex("fd00" + "00" * 13 + "01")),
+        )
+        _, answers = parse_dns_response(packet)
+        self.assertEqual(
+            answers,
+            [
+                {"name": "example.com.", "ttl": 60, "type": "CNAME", "value": "example.com."},
+                {"name": "example.com.", "ttl": 60, "type": "AAAA", "value": "fd00::1"},
+            ],
+        )
+
+    def test_parse_dns_response_decodes_mx_and_txt(self) -> None:
+        from atomic_ops.runner.ssh import parse_dns_response
+        packet = self.response_packet(
+            (15, 60, struct.pack("!H", 10) + b"\xc0\x0c"),
+            (16, 60, bytes([11]) + b"v=spf1 -all"),
+        )
+        _, answers = parse_dns_response(packet)
+        self.assertEqual(
+            answers,
+            [
+                {"name": "example.com.", "ttl": 60, "type": "MX", "value": "10 example.com."},
+                {"name": "example.com.", "ttl": 60, "type": "TXT", "value": '"v=spf1 -all"'},
+            ],
+        )
+
+    def test_parse_dns_response_rejects_truncated_packets(self) -> None:
+        from atomic_ops.runner.ssh import parse_dns_response
+        with self.assertRaises(ValueError):
+            parse_dns_response(b"\x12\x34\x81\x80")
+        with self.assertRaises(ValueError):
+            parse_dns_response(self.response_packet()[:15])
+
     def test_verdict_expected_ip_presence_and_mismatch(self) -> None:
-        from atomic_ops.runner.ssh import dns_resolution_verdict, parse_dig_output
-        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        rcode, answers = self._parsed_answers()
         verdict, _ = dns_resolution_verdict(
             rcode=rcode, answers=answers, timed_out=False,
             expected=["2.2.2.2"], expect_rcode=None,
@@ -9327,8 +9463,8 @@ class DnsResolutionVerifyTests(unittest.TestCase):
         self.assertEqual(verdict, "RESOLUTION_MISMATCH")
 
     def test_verdict_any_requires_noerror_with_answer(self) -> None:
-        from atomic_ops.runner.ssh import dns_resolution_verdict, parse_dig_output
-        rcode, answers = parse_dig_output(self.SAMPLE_OK)
+        from atomic_ops.runner.ssh import dns_resolution_verdict
+        rcode, answers = self._parsed_answers()
         verdict, _ = dns_resolution_verdict(
             rcode=rcode, answers=answers, timed_out=False,
             expected=["any"], expect_rcode=None,

@@ -189,8 +189,8 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         ),
         CommandSpec(
             name="verify-dns-resolution",
-            help="Resolve a domain with dig and verify the answer over SSH.",
-            description="dig a domain from the firewall and compare the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.",
+            help="Resolve a domain from the firewall with its python3 DNS client and verify the answer over SSH.",
+            description="Send a UDP DNS query through the device python3 standard library and compare the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.",
             handler=_run_verify_dns_resolution,
             add_args=_add_dns_resolution_args,
         ),
@@ -565,7 +565,7 @@ def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--username",
         default="root",
-        help="SSH/Telnet username; defaults to root (dig runs in the Linux shell, not the FW CLI interactive shell).",
+        help="SSH/Telnet username; defaults to root (the DNS query runs in the Linux shell, not the FW CLI interactive shell).",
     )
     parser.add_argument(
         "--domain",
@@ -574,7 +574,7 @@ def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--server",
-        help="DNS server queried with dig @<server>; omit to use the device system DNS.",
+        help="DNS server queried by the on-device UDP client; omit to use the first nameserver in /etc/resolv.conf.",
     )
     parser.add_argument(
         "--qtype",
@@ -596,7 +596,7 @@ def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
         dest="query_timeout",
         type=int,
         default=3,
-        help="dig per-try timeout in seconds (1-30). Defaults to 3.",
+        help="UDP query timeout in seconds (1-30). Defaults to 3.",
     )
 
 
