@@ -176,6 +176,12 @@ operations:
   - fw_update_geoip
   - fw_delete_geoip
   - fw_delete_batch_geoip
+  - fw_verify_dns_resolution
+  - fw_config_dns_cache
+  - fw_verify_ddns_status
+  - fw_config_domain_object
+  - fw_delete_domain_object
+  - fw_verify_domain_object
   - fw_config_keyword
   - fw_update_keyword
   - fw_delete_batch_keyword
