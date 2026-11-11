@@ -1,0 +1,76 @@
+schema_version: "1.1"
+op_id: fw_clear_dhcp_lease
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_clear_dhcp_lease
+description: Clear all IPv4 DHCP leases through DELETE /api/v1/dhcpreleaseip?type=ipv4.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be dhcp for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Lease clear selector. The endpoint has no per-lease selector: the request
+      releases every IPv4 lease on the device. type is fixed to ipv4 by this
+      operation and is not caller-controlled. DELETE sends no JSON body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: dhcp
+  params:
+    type: ipv4
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    status_code: 200
+    cleared_scope: ipv4
+    response_ref: "<dhcp-lease-clear-result-ref>"
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: >-
+    Released leases cannot be restored through this repository. Affected clients
+    re-acquire an address from the DHCP server, so the recovered state is a new
+    lease, not the pre-clear lease.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: medium
+  categories:
+    - dhcp
+    - capacity_domain
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - 'The device accepted the DELETE and answered {"data": "success"}.'
+  - This operation confirms only that the request was accepted, not that a lease was released. The endpoint answers success for a repeat clear, for an invalid type and even for a DELETE carrying no type at all, so confirm the effect with fw_verify_dhcp_lease.
+  - Every IPv4 lease on the device is in scope; there is no per-lease or per-interface selector on this endpoint.
+tags:
+  - firewall
+  - dhcp
+  - lease
+  - clear
+  - monitor
+aliases:
+  - dhcp-lease-clear
+  - dhcp-release-ip
+  - release-dhcp-lease
+since_version: "1.21.0"

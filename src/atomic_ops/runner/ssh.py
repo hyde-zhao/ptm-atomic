@@ -33,9 +33,15 @@ from atomic_ops.runner.session import read_session_file
 VERSION_COMMAND = "cat /appdata/etc/version"
 VERSION_SUCCESS_PATTERN = r"\S+"
 
+# 非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin，且 127.0.0.1:2379 需要 etcd 用户名口令；
+# 统一走全路径 + HTTPS(23790) + 客户端证书（与 IPLINK 校验同形态），console/ssh 均可执行。
+_BVI_ETCD_PREFIX = (
+    "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 "
+    "--cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem "
+    "--key=/appdata/etc/etcdcerts/etcd-client-key.pem get --print-value-only "
+)
 BVI_CONFIG_COMMAND_TEMPLATE = (
-    "etcdctl get --print-value-only "
-    "/vnf-agent/vpp1/config/vpp/v2/interfaces/bvi{{id}}"
+    _BVI_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/v2/interfaces/bvi{{id}}"
 )
 BVI_CONFIG_SUCCESS_PATTERN = r"\S+"
 BRIDGE_DOMAIN_COMMAND = "/opt/dbappsecurity/bin/vppctl show bridge-domain"
@@ -89,6 +95,194 @@ _CONSOLE_NOISE_RE = re.compile(
 _PROMPT_ONLY_RE = re.compile(r"^\s*\S{0,40}[#>$]\s*$")
 _SHELL_SYNC_TOKEN = "__PTM_SHELL_READY__"
 _SHELL_READ_ATTEMPTS = 3
+# 2026-10-23：控制台是共享串口 tty，前一会话若进入交互式 vppctl 会把整条线留在
+# VPP-CLI（vpp#）。此后新连接拿不到登录提示，cli 族 op 的 etcdctl/vppctl 会被打进
+# vpp# 得到 "unknown input ..."，登录阶段还会白等 password 提示直到 45s 超时。
+# 治理：登录前先发回车让滞留提示符重现，识别 vpp# 后 quit 回 Linux shell。
+_SYNC_WAIT_SEC = 8.0
+
+
+def _prompt_is_vpp(buf: bytes) -> bool:
+    """判断缓冲区末尾提示符是否为 VPP-CLI（vpp# / vpp>）。"""
+    if not buf:
+        return False
+    lines = buf.decode("utf-8", "replace").strip().splitlines()
+    if not lines:
+        return False
+    return bool(re.fullmatch(r"vpp[#>]", lines[-1].strip()))
+
+
+def _read_until_prompt(tn: Any, timeout: float) -> bytes:
+    """读任意 shell/VPP 提示符（短超时），返回读到的内容。"""
+    try:
+        buf = tn.read_until(b"#", timeout=min(timeout, 3)) or b""
+        if not buf:
+            buf = tn.read_until(b">", timeout=1) or b""
+        if not buf:
+            buf = tn.read_until(b"$", timeout=1) or b""
+    except EOFError:
+        return b""
+    return buf
+
+
+def _leave_vpp_cli(tn: Any, timeout: float, max_hops: int = 3) -> bool:
+    """若控制台停在 VPP-CLI，发 quit 退回 Linux shell；返回是否退出过。"""
+    left = False
+    tn.write(b"\n")  # telnet-serial 不回放历史输出，回车让遗留提示符重现
+    for _ in range(max_hops):
+        buf = _read_until_prompt(tn, timeout)
+        if not _prompt_is_vpp(buf):
+            return left
+        tn.write(b"quit\n")
+        left = True
+    return left
+
+
+def _sync_console_shell(tn: Any, timeout: float) -> bool:
+    """登录后同步：退出 VPP-CLI，发哨兵命令，读到哨兵与其后的提示符。
+
+    把登录横幅、以及"已登录 shell 下乱登录"产生的 command-not-found 回显等
+    全部排出，使后续 ``read_until(prompt)`` 从干净起点读取命令输出。
+
+    Returns:
+        是否随后读到了 shell 提示符（未读到说明登录/串口状态异常）。
+    """
+    _leave_vpp_cli(tn, timeout)
+    token = _SHELL_SYNC_TOKEN.encode("utf-8")
+    wait = min(timeout, _SYNC_WAIT_SEC)  # 哨兵等待不占满单请求超时
+    tn.write(b"echo " + token + b"\n")
+    tn.read_until(token, timeout=wait)  # 命令回显（终端有本地回显时）
+    tn.read_until(token, timeout=2)  # 实际输出（无回显时容忍超时）
+    for prompt in (b"#", b"$", b">"):
+        if tn.read_until(prompt, timeout=2):
+            return True
+    return False
+
+
+_LOGIN_PROMPT_PATTERNS = [
+    rb"ogin:\s*$",        # "localhost login:"
+    rb"login:",
+    rb"[Pp]assword:\s*$",  # 上一会话异常中断时残留在口令提示
+    rb"[#$>]\s*$",        # 已登录 shell / VPP-CLI
+]
+
+
+def _wait_shell_prompt(tn: Any, timeout: float) -> bool:
+    """等待 shell 提示符（#/$）；仍停在 login:/Password: 视为登录失败。"""
+    try:
+        buf = tn.read_until(b"#", timeout=min(timeout, 10))
+        if not buf:
+            buf = tn.read_until(b"$", timeout=2)
+    except EOFError:
+        return False
+    if not buf:
+        return False
+    return not re.search(rb"(?i)(login:\s*$|password:\s*$)", buf)
+
+
+def _telnet_login(tn: Any, *, username: str, credential: str, timeout: float) -> bool:
+    """控制台登录并**确认**拿到 shell 提示符（#/$）。
+
+    2026-11-05（HA .32 实测）：串口控制台是共享 tty，上一会话异常中断会把它留在
+    ``Password:`` 提示（getty 已收下用户名、只差口令）。旧实现只认 login:/提示符：
+    - 停在 ``Password:`` 时被判为"未知状态"→盲发用户名当口令 → Login incorrect，
+      随后读到的 ``localhost login:`` 被当作命令 stdout（读查询假成功、BD 查询假失败）；
+    - 登录结果不做校验，中间态直接进入命令阶段。
+    这里识别四种提示：登录页 / 口令页 / shell / VPP-CLI；口令页直接补口令，
+    登录后必须读到 shell 提示符才算成功（由调用方重试）。
+
+    Returns:
+        是否已登录（拿到 shell/VPP-CLI 提示符）。
+    """
+    try:
+        idx, _match, _buf = tn.expect(_LOGIN_PROMPT_PATTERNS, timeout=min(timeout, 4))
+    except EOFError:
+        return False
+    if idx < 0:
+        # 串口不回放历史输出时先回车让当前提示符重现（不要先写口令页，
+        # 空行会被 getty 当口令提交）。
+        tn.write(b"\r\n")
+        try:
+            idx, _match, _buf = tn.expect(_LOGIN_PROMPT_PATTERNS, timeout=min(timeout, 6))
+        except EOFError:
+            return False
+
+    if idx == 3:
+        return True  # 已登录（shell / vpp#）
+    if idx == 2:
+        tn.write(credential.encode("utf-8") + b"\n")
+        return _wait_shell_prompt(tn, timeout)
+    if idx in (0, 1):
+        tn.write(username.encode("utf-8") + b"\n")
+        try:
+            got_pw = tn.read_until(b"assword:", timeout=min(timeout, 10))
+        except EOFError:
+            return False
+        if not got_pw:
+            return False
+        tn.write(credential.encode("utf-8") + b"\n")
+        return _wait_shell_prompt(tn, timeout)
+    # idx < 0：4+6s 内无任何提示（慢速控制台）——按传统流程盲登一次，
+    # 若其实已在 shell，口令提示等不到，直接复核提示符即可。
+    tn.write(username.encode("utf-8") + b"\n")
+    try:
+        got_pw = tn.read_until(b"assword:", timeout=min(timeout, 6))
+    except EOFError:
+        return False
+    if not got_pw:
+        return _wait_shell_prompt(tn, timeout)
+    tn.write(credential.encode("utf-8") + b"\n")
+    return _wait_shell_prompt(tn, timeout)
+
+
+def _strip_echoed_command(text: str, command: str) -> Optional[str]:
+    """剥离串口回显的命令，容忍 tty 按终端宽度折行与 PS2 ``> `` 续行提示。
+
+    2026-11-05（HA .32 实测）：串口 tty 会把超过终端宽度的输入回显折成多行
+    （长命令如 pgrep/etcdctl 必然触发，折行处还会补一个空格）。旧实现按整行
+    ``command in line`` 匹配，折行后回显匹配不上、被当成命令输出：
+      - fw_verify_process_state 的 pid 变成整段回显 → kill -9 '<pgrep ...>' 失败；
+      - fw_check_bvi_interface_config 的输出只剩回显 → 命中 \\S+ 假成功，
+        expected_failure 反向断言恒不成立。
+
+    这里逐字符消费命令（同时跳过文本与命令中的空白），折行处 bash 可能补
+    PS2 提示符 ``> ``（只在该行行首、且已消费过命令字符时跳过），命令消费完
+    后丢弃回显行余下内容，返回其后的真实输出。
+
+    Returns:
+        剩余输出文本；文本开头不是该命令的回显时返回 None（调用方回退原逻辑）。
+    """
+    if not command or not text:
+        return None
+    i = matched = 0
+    n = len(command)
+    while i < len(text) and matched < n:
+        while matched < n and command[matched].isspace():
+            matched += 1
+        if matched >= n:
+            break
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == ">" and matched > 0:
+            # 折行处 bash 的 PS2 续行提示 "> "：仅当该字符位于行首时跳过
+            j = i - 1
+            while j >= 0 and text[j] in " \t":
+                j -= 1
+            if j < 0 or text[j] in "\r\n":
+                i += 1
+                while i < len(text) and text[i] in " \t":
+                    i += 1
+                continue
+        if ch != command[matched]:
+            return None
+        i += 1
+        matched += 1
+    if command[matched:].strip():
+        return None
+    nl = text.find("\n", i)
+    return text[nl + 1:] if nl != -1 else text[i:]
 
 
 def _strip_console_noise(text: str) -> str:
@@ -104,21 +298,6 @@ def _strip_console_noise(text: str) -> str:
         and _SHELL_SYNC_TOKEN not in line
     ]
     return "\n".join(kept).strip()
-
-
-def _sync_console_shell(tn: Any, timeout: float) -> None:
-    """登录后同步：发哨兵命令，读到哨兵（回显/输出）与其后的提示符。
-
-    把登录横幅、以及"已登录 shell 下乱登录"产生的 command-not-found 回显等
-    全部排出，使后续 ``read_until(prompt)`` 从干净起点读取命令输出。
-    """
-    token = _SHELL_SYNC_TOKEN.encode("utf-8")
-    tn.write(b"echo " + token + b"\n")
-    tn.read_until(token, timeout=timeout)  # 命令回显（终端有本地回显时）
-    tn.read_until(token, timeout=2)  # 实际输出（无回显时容忍超时）
-    for prompt in (b"#", b"$", b">"):
-        if tn.read_until(prompt, timeout=2):
-            break
 
 
 # iplink / linkgroup 后端 etcd 校验（链路探测, houjialin 2026-10-19 上游化）
@@ -160,12 +339,30 @@ NAT_IPPOOL_ETCD_COMMAND_TEMPLATE = (
 NAT_IPPOOL_VPP_SUCCESS_PATTERN = r"ippool name"
 NAT_VPP_COMMAND_PREFIX = "/opt/dbappsecurity/bin/vppctl "
 NAT_IPPOOL_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show ippool name {name}"
+
+# IP-MAC 绑定后端查询（2026-11-10 用户口径：ETCD 走 etcdctl、VPP 走 vppctl，
+# 与 ippool/nat 族同款 SSH 只读通道）。
+# etcd 路径为用户实测：/vnf-agent/vpp1/config/vpp/v1/ipmacbilist（整表，无 name）。
+# 2026-11-10 DUT3 实测：etcd 实际 key 为**逐条** `.../v1/ipmacbind/<name>`（value=JSON），
+# 另有全局 `.../v1/l3ipmacglobal`；用例 10027 口径的整表 key `ipmacbilist` 在 DUT3 上
+# 不存在（可能为 DUT1/DUT2 生产版本差异）。故 op 支持 --path 覆盖 + --prefix 前缀查询。
+IPMAC_ETCD_DEFAULT_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmacbilist"
+IPMAC_ETCD_PREFIX_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmac"
+IPMAC_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show acl-plugin macip acl"
+# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
+# 空输出是合法结果（DUT3 实测：无绑定时两命令均 RC=0 且 stdout 为空），
+# 故 success_pattern 不能用 `\S+`（会把空表误判 STATE_MISMATCH），改匹配任意输出，
+# 由 exit_code 与可选 expect_substring 判成败。
+IPMAC_ETCD_SUCCESS_PATTERN = r"(?s).*"
+IPMAC_VPP_SUCCESS_PATTERN = r"(?s).*"
 NAT_SNAT_VPP_TABLE_COMMANDS = {
     "acl-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 acl rule",
     "static-mappings": NAT_VPP_COMMAND_PREFIX + "show nat44 static mappings",
     "interfaces": NAT_VPP_COMMAND_PREFIX + "show nat44 interfaces",
     "addresses": NAT_VPP_COMMAND_PREFIX + "show nat44 addresses",
     "sessions": NAT_VPP_COMMAND_PREFIX + "show nat44 sessions",
+    # 2026-11-10：DNAT44 iterate 规则在 VPP 的独立表；static-mappings 只含服务器负载/静态NAT。
+    "dnat-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 dnat rule",
 }
 NAT_SNAT_VPP_SUCCESS_PATTERN = r"NAT"
 
@@ -451,15 +648,38 @@ def _run_telnet_command(
         ) from exc
 
     try:
-        tn.read_until(b"ogin:", timeout=timeout)
-        tn.write(username.encode("utf-8") + b"\n")
+        # 2026-10-23：telnet-serial 不回放历史输出，控制台可能已被占用（停在
+        # vpp# 或已登录 shell）。登录必须确认拿到 shell 提示符（2026-11-05）：
+        # getty 重生竞态会停在 login: 中间态，旧实现会把 "localhost login:"
+        # 当命令输出返回（读查询假成功/BD 查询假失败）。失败时在连接内重试一次。
+        logged_in = _telnet_login(
+            tn, username=username, credential=credential, timeout=timeout
+        )
+        if not logged_in:
+            try:
+                tn.read_very_eager()  # 排空残留提示符/横幅后再试一次
+            except EOFError:
+                pass
+            logged_in = _telnet_login(
+                tn, username=username, credential=credential, timeout=timeout
+            )
+        if not logged_in:
+            raise RunnerError(
+                "RUNNER_SHELL_CONNECT_FAILED",
+                "Console login did not reach a shell prompt.",
+                {"host": host, "port": port, "username": username},
+                retryable=True,
+            )
 
-        tn.read_until(b"assword:", timeout=timeout)
-        tn.write(credential.encode("utf-8") + b"\n")
-
-        # 登录后先同步（排出登录横幅与首提示符），再下发真正的命令 ——
+        # 登录后先同步（退出 VPP-CLI、排出登录横幅与首提示符），再下发真正的命令 ——
         # 否则横幅会被 read_until(prompt) 当作本命令的 stdout（横幅竞态）。
-        _sync_console_shell(tn, timeout)
+        if not _sync_console_shell(tn, timeout):
+            raise RunnerError(
+                "RUNNER_SHELL_CONNECT_FAILED",
+                "Console shell did not answer the sync sentinel.",
+                {"host": host, "port": port},
+                retryable=True,
+            )
 
         tn.write(command.encode("utf-8") + b"\n")
 
@@ -469,6 +689,10 @@ def _run_telnet_command(
         if not raw_output:
             raw_output = tn.read_until(b">", timeout=1)
 
+        # 收尾：绝不把共享串口留在 VPP-CLI（会污染后续用例的控制台会话）。
+        if _prompt_is_vpp(raw_output):
+            tn.write(b"quit\n")
+            _read_until_prompt(tn, timeout)
         tn.write(b"exit\n")
     except EOFError as exc:
         raise RunnerError(
@@ -488,14 +712,21 @@ def _run_telnet_command(
         tn.close()
 
     text = raw_output.decode("utf-8", errors="replace")
-    lines = text.splitlines()
-    stdout_lines: list[str] = []
-    found_echo = False
-    for line in lines:
-        if not found_echo and command in line:
-            found_echo = True
-            continue
-        stdout_lines.append(line)
+    # 先按字符剥离回显（容忍 tty 折行/PS2 续行提示）；匹配不上再退回整行匹配。
+    un_echoed = _strip_echoed_command(text, command)
+    if un_echoed is not None:
+        text = un_echoed
+    else:
+        lines = text.splitlines()
+        stdout_lines: list[str] = []
+        found_echo = False
+        for line in lines:
+            if not found_echo and command in line:
+                found_echo = True
+                continue
+            stdout_lines.append(line)
+        text = "\n".join(stdout_lines)
+    stdout_lines = text.splitlines()
     if stdout_lines and re.search(r"[#>$]\s*$", stdout_lines[-1].strip()):
         stdout_lines.pop()
     stdout = _strip_console_noise("\n".join(stdout_lines))
@@ -534,6 +765,23 @@ def _run_shell_command(
 
 # ── Unified query executor ───────────────────────────────
 
+# 只读查询的失败特征：telnet 通道恒 exit_code=0（拿不到真实退出码），etcd/命令错误
+# 会以文本形式出现在 stdout，若只按 `\S+` 判成功会被误判（2026-11-05 CFG-03-11：
+# `context deadline exceeded` 命中了 BVI_CONFIG_SUCCESS_PATTERN 导致 expected_failure 假失败）。
+_SHELL_FAILURE_MARKER_RE = re.compile(
+    r"(context deadline exceeded|retrying of unary invoker|rpc error:|etcdserver:"
+    r"|command not found|localhost login:|Permission denied)",
+    re.IGNORECASE,
+)
+
+
+def _shell_output_failed(result: ShellCommandResult) -> bool:
+    """只读查询结果是否携带失败特征（SSH 靠退出码，telnet 靠输出特征）。"""
+    if result.exit_code not in (0, -1):
+        return True
+    text = f"{result.stdout or ''}\n{result.stderr or ''}"
+    return bool(_SHELL_FAILURE_MARKER_RE.search(text))
+
 
 def _execute_shell_op(
     *,
@@ -571,21 +819,35 @@ def _execute_shell_op(
     effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
-    result = _run_shell_command(
-        transport=transport,
-        host=target_host,
-        port=target_port,
-        username=effective_username,
-        credential=credential,
-        command=command,
-        timeout=timeout,
-    )
-
-    # 串口横幅竞态兜底（只读查询安全重试）：首读 stdout 为空说明横幅/空读挤占了
-    # 真实输出（提示符已终止读取），重连重试；有内容则不重试（含合法的空期望场景）。
+    # 串口横幅/登录竞态兜底（只读查询安全重试）：
+    #   ① 连接/登录/哨兵失败（retryable）直接重连重试 —— 2026-11-05 HA .32 实测
+    #      getty 重生竞态会让登录停在 login: 中间态，宁可重试也不能把 "localhost
+    #      login:" 当输出（假成功/假失败）；
+    #   ② 首读 stdout 为空说明横幅/空读挤占了真实输出，同样重连重试；有内容则不
+    #      重试（含合法的空期望场景）。
     attempts = 1
-    while attempts < _SHELL_READ_ATTEMPTS and not result.stdout.strip():
-        time.sleep(0.5)
+    while True:
+        try:
+            result = _run_shell_command(
+                transport=transport,
+                host=target_host,
+                port=target_port,
+                username=effective_username,
+                credential=credential,
+                command=command,
+                timeout=timeout,
+            )
+            break
+        except RunnerError as exc:
+            if not getattr(exc, "retryable", False) or attempts >= _SHELL_READ_ATTEMPTS:
+                raise
+            time.sleep(0.5)
+            attempts += 1
+
+    while attempts < _SHELL_READ_ATTEMPTS and (
+        not result.stdout.strip() or _shell_output_failed(result)
+    ):
+        time.sleep(1.0 if _shell_output_failed(result) else 0.5)
         result = _run_shell_command(
             transport=transport,
             host=target_host,
@@ -596,6 +858,19 @@ def _execute_shell_op(
             timeout=timeout,
         )
         attempts += 1
+
+    if _shell_output_failed(result):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"Shell command reported a failure signature for {op_id}.",
+            {
+                "op_id": op_id,
+                "transport": transport,
+                "exit_code": result.exit_code,
+                "stdout_preview": (result.stdout[:200] if result.stdout else ""),
+                "stderr_preview": (result.stderr[:200] if result.stderr else ""),
+            },
+        )
 
     success = (
         _shell_output_succeeded(
@@ -3254,6 +3529,317 @@ IPV4_POLICY_KEYWORD = "后台加载IPv4控制策略成功(system:0)"
 IPV6_POLICY_KEYWORD = "后台加载IPv6控制策略成功(system:0)"
 SYSTEM_LOG_KEYWORDS = (IPV4_POLICY_KEYWORD, IPV6_POLICY_KEYWORD)
 
+
+
+# ── IP-MAC 绑定实测查询（2026-11-10）────────────────────────────────────────
+
+
+_ETCD_BASE = _IPLINK_ETCD_PREFIX[: -len("get --print-value-only ")]
+
+
+def _build_ipmac_etcd_command(path: str | None, prefix: bool, keys_only: bool) -> str:
+    """构建 etcd 查询命令。
+
+    2026-11-10 DUT1（DAS-OS）与 DUT3 双机实测：实际 key 为**逐条**
+    ``/vnf-agent/vpp1/config/vpp/v1/ipmacbind/<name>``（value=JSON）+ 全局
+    ``.../v1/l3ipmacglobal``；用例 10027 口径的整表 key ``ipmacbilist`` **不存在**。
+    故**默认即前缀查询**（.../v1/ipmac）：无参数返回全部绑定值，--keys-only 列 key，
+    --path 查单个 key。
+    """
+    use_prefix = prefix or keys_only or path is None
+    if path is None:
+        path = IPMAC_ETCD_PREFIX_PATH
+    if keys_only:
+        flags = "get --keys-only --prefix"
+    elif use_prefix:
+        flags = "get --print-value-only --prefix"
+    else:
+        flags = "get --print-value-only"
+    return f"{_ETCD_BASE}{flags} {path}"
+
+
+def build_verify_ipmac_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    return {
+        "op_id": "fw_verify_ipmac_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_ETCD_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_etcd",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_ETCD_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<ipmac-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="config_raw", op_id="fw_verify_ipmac_etcd",
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_ipmac_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    return {
+        "op_id": "fw_verify_ipmac_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_VPP_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_VPP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<ipmac-vpp-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="output_raw", op_id="fw_verify_ipmac_vpp",
+        expect_substring=expect_substring,
+    )
+
+
+# ── VPP trace 取证（2026-11-10 用户口径，DUT3 实测）──────────────────────────
+
+TRACE_COMMAND_PREFIX = NAT_VPP_COMMAND_PREFIX
+TRACE_SUCCESS_PATTERN = r"(?s).*"  # add/clear 无输出、show 输出文本；成败看 exit_code
+
+
+def _build_trace_add_command(
+    *,
+    node: str,
+    count: int,
+    intf: str | None = None,
+    l2_mac: str | None = None,
+    l3_proto: str | None = None,
+    l3_ip: str | None = None,
+    src_ip: str | None = None,
+    dst_ip: str | None = None,
+    l4_port: str | None = None,
+    src_port: str | None = None,
+    dst_port: str | None = None,
+    pkt_len: str | None = None,
+) -> str:
+    parts = ["trace", "add", node, str(count)]
+    for flag, value in (
+        ("intf", intf), ("l2_mac", l2_mac), ("l3_proto", l3_proto),
+        ("l3_ip", l3_ip), ("src_ip", src_ip), ("dst_ip", dst_ip),
+        ("l4_port", l4_port), ("src_port", src_port), ("dst_port", dst_port),
+    ):
+        if value:
+            parts += [flag, str(value)]
+    if pkt_len:
+        parts += ["pkt_len", str(pkt_len)]
+    return TRACE_COMMAND_PREFIX + " ".join(parts)
+
+
+def _trace_op_common(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str | None,
+    command: str,
+    timeout: float,
+    dry_run: bool,
+    result_key: str = "output_raw",
+    stdout_ref_label: str,
+) -> dict[str, Any]:
+    if dry_run:
+        target_host = _resolve_host(explicit_host=host, base_url=base_url)
+        target_port = port if port is not None else _default_port(transport)
+        resolved_username = username if username else _username_preview(session_file)
+        return {
+            "op_id": op_id,
+            "status": "dry_run",
+            "execute_required": True,
+            "transport": transport,
+            "request": {
+                "command": command,
+                "host": target_host,
+                "port": target_port,
+                "username": resolved_username,
+                "success_pattern": TRACE_SUCCESS_PATTERN,
+            },
+            "session_file": str(session_file),
+            "timeout": timeout,
+        }
+    return _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=TRACE_SUCCESS_PATTERN,
+        result_key=result_key,
+        stdout_ref_label=stdout_ref_label,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env or "FW_SSH_PASSWORD",
+        timeout=timeout,
+    )
+
+
+def build_trace_clear_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=True, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def execute_trace_clear(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=False, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def build_trace_show_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=True, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def execute_trace_show(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=False, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def build_trace_add_dry_run(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=True, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def execute_trace_add(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=False, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def _pop_trace_add_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    keys = ("node", "count", "intf", "l2_mac", "l3_proto", "l3_ip", "src_ip",
+            "dst_ip", "l4_port", "src_port", "dst_port", "pkt_len")
+    return {k: kwargs.pop(k, None) for k in keys if k in kwargs} or {
+        "node": "dpdk-input", "count": 1000,
+    }
 
 def _validate_process_restart_type(process_type: str) -> dict[str, Any]:
     key = str(process_type).strip().lower()

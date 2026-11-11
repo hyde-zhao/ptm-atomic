@@ -61,8 +61,12 @@ def build_subtree() -> tuple[CommandSpec, ...]:
 
 def _add_object_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--object-name", required=True, help="Address-object name.")
-    parser.add_argument("--ipaddr", required=True, help="IPv4 address or network address.")
-    parser.add_argument("--mask", required=True, help="IPv4 mask length, for example 16 or 24.")
+    parser.add_argument("--ipaddr", help="IPv4 address or network address (omit when --ranges is used).")
+    parser.add_argument("--mask", help="IPv4 mask length, for example 16 or 24 (omit when --ranges is used).")
+    parser.add_argument(
+        "--ranges",
+        help='JSON list of inclusive ranges, for example \'[{"start":"192.168.0.1","end":"192.168.0.4"}]\'.',
+    )
     parser.add_argument("--object-desc", help="Optional address-object description.")
     parser.add_argument(
         "--excl-ranges",
@@ -161,6 +165,7 @@ def _run_object(args: argparse.Namespace, op_id: str) -> int:
         session_file = resolve_session_file(ctx.get("session_file"))
         page = int(getattr(args, "page", 1))
         size = int(getattr(args, "size", 40))
+        ranges = _parse_json_list(getattr(args, "ranges", None))
         payload: dict[str, Any] | None
         if op_id == "fw_config_object":
             payload = build_address_object_payload(
@@ -168,6 +173,7 @@ def _run_object(args: argparse.Namespace, op_id: str) -> int:
                 ipaddr=getattr(args, "ipaddr"),
                 mask=getattr(args, "mask"),
                 object_desc=getattr(args, "object_desc"),
+                ranges=ranges,
                 exclranges=_parse_json_list(getattr(args, "excl_ranges", None)),
                 exclnetworks=_parse_json_list(getattr(args, "excl_networks", None)),
             )
@@ -177,6 +183,7 @@ def _run_object(args: argparse.Namespace, op_id: str) -> int:
                 ipaddr=getattr(args, "ipaddr"),
                 mask=getattr(args, "mask"),
                 object_desc=getattr(args, "object_desc"),
+                ranges=ranges,
                 exclranges=_parse_json_list(getattr(args, "excl_ranges", None)),
                 exclnetworks=_parse_json_list(getattr(args, "excl_networks", None)),
             )

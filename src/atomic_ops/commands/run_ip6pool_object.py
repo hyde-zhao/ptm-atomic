@@ -61,8 +61,12 @@ def build_subtree() -> tuple[CommandSpec, ...]:
 
 def _add_object_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--object-name", required=True, help="IPv6 address-object name.")
-    parser.add_argument("--ipaddr", required=True, help="IPv6 address or network address.")
-    parser.add_argument("--mask", required=True, help="IPv6 mask length, for example 64 or 128.")
+    parser.add_argument("--ipaddr", help="IPv6 address or network address (omit when --ranges is used).")
+    parser.add_argument("--mask", help="IPv6 mask length, for example 64 or 128 (omit when --ranges is used).")
+    parser.add_argument(
+        "--ranges",
+        help='JSON list of inclusive ranges, for example \'[{"start":"2001:db8::1","end":"2001:db8::4"}]\'.',
+    )
     parser.add_argument("--object-desc", help="Optional address-object description.")
     parser.add_argument(
         "--excl-ranges",
@@ -167,6 +171,7 @@ def _run_ip6pool_object(args: argparse.Namespace, op_id: str) -> int:
         types = getattr(args, "type", [])
         exclranges = _parse_json_list(getattr(args, "excl_ranges", None))
         exclnetworks = _parse_json_list(getattr(args, "excl_networks", None))
+        ranges = _parse_json_list(getattr(args, "ranges", None))
         payload: dict[str, Any] | None
         if op_id == "fw_config_ip6pool_object":
             payload = build_address_object_payload(
@@ -175,6 +180,7 @@ def _run_ip6pool_object(args: argparse.Namespace, op_id: str) -> int:
                 mask=getattr(args, "mask"),
                 object_desc=getattr(args, "object_desc"),
                 ip_version=6,
+                ranges=ranges,
                 exclranges=exclranges,
                 exclnetworks=exclnetworks,
             )
@@ -185,6 +191,7 @@ def _run_ip6pool_object(args: argparse.Namespace, op_id: str) -> int:
                 mask=getattr(args, "mask"),
                 object_desc=getattr(args, "object_desc"),
                 ip_version=6,
+                ranges=ranges,
                 exclranges=exclranges,
                 exclnetworks=exclnetworks,
             )

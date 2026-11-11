@@ -1,0 +1,51 @@
+schema_version: "1.1"
+op_id: fw_config_policy_analysis_ignore
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_policy_analysis_ignore
+description: Add analysis result groups to the ignore list (PUT /api/v1/policy_analysis/filter).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module_name:
+    type: string
+    required: true
+    description: Analysis module; SNAT44 is ip4snat.
+  ids:
+    type: json
+    required: true
+    description: Analysis group ids returned by fw_capture_policy_analysis_filter.
+inputs:
+  session_ref: "<session-ref>"
+  module_name: ip4snat
+  ids:
+    - 1
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    module_name: ip4snat
+    ids:
+      - 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+rollback_strategy:
+  type: inverse_op
+  inverse_op: fw_delete_policy_analysis_ignore
+tags:
+  - firewall
+  - policy
+  - analysis
+aliases:
+  - policy-analysis-ignore-add

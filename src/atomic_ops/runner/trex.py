@@ -83,6 +83,7 @@ TREX_OPS: dict[str, tuple[str, str]] = {
         # 2026-09-12：抓包（start/stop capture）
         "tg_start_capture",
         "tg_stop_capture",
+        "tg_send_arp",
     )
 }
 # ownership 走独立 GET 端点，非 /api/v1/ops/{op_id} 调度
@@ -111,6 +112,7 @@ _USER_ID_FORWARD_OPS = {
     "tg_query_port_status",
     "tg_start_capture",
     "tg_stop_capture",
+    "tg_send_arp",
 }
 # Stateful (ASTF) ops also forward user_id
 _USER_ID_FORWARD_OPS.update(TREX_STATEFUL_OPS)
@@ -236,7 +238,7 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             payload["template"] = params.get("template")
         if op_id == "tg_verify_traffic_loss":
             payload["max_loss"] = params.get("max_loss")
-            for optional in ("expect_ports", "tolerance"):
+            for optional in ("expect_ports", "tolerance", "stats_source"):
                 value = params.get(optional)
                 if value is not None:
                     payload[optional] = value
@@ -361,6 +363,30 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
                 value = params.get(key)
                 if value is not None:
                     payload[key] = value
+    elif op_id == "tg_send_arp":
+        ports = params.get("ports")
+        if not isinstance(ports, list) or not ports:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "ports must be a non-empty list of logical port names.",
+                {"field": "ports"},
+            )
+        targets = params.get("targets")
+        if not isinstance(targets, list) or not targets:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "targets must be a non-empty list of IPv4 addresses.",
+                {"field": "targets"},
+            )
+        payload = {
+            "ports": ports,
+            "txport": params.get("txport"),
+            "targets": targets,
+        }
+        for optional in ("sender_ip", "sender_mac", "count", "pps", "vlan"):
+            value = params.get(optional)
+            if value is not None:
+                payload[optional] = value
     else:
         raise RunnerError(
             "RUNNER_UNSUPPORTED_OP",
@@ -529,6 +555,21 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                         {"field": "tolerance", "actual": tolerance},
                     )
                 payload["tolerance"] = float(tolerance)
+            stats_source = payload.get("stats_source")
+            if stats_source is not None:
+                if stats_source not in ("auto", "flow_capture", "port_stats"):
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "stats_source must be one of auto, flow_capture, port_stats.",
+                        {"field": "stats_source", "actual": stats_source},
+                    )
+                if stats_source == "port_stats" and payload.get("expect_ports") is not None:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "stats_source=port_stats has no per-port breakdown and cannot be "
+                        "combined with expect_ports.",
+                        {"field": "stats_source", "actual": stats_source},
+                    )
     elif op_id == "tg_delete_traffic_template":
         _validate_template_name(payload.get("template"), field="template")
     elif op_id == "tg_apply_stateful_template":
@@ -754,6 +795,68 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
                 "RUNNER_VALIDATION_FAILED",
                 "check_eth_dst must be a non-empty MAC address.",
                 {"field": "check_eth_dst"},
+            )
+    elif op_id == "tg_send_arp":
+        ports = payload.get("ports")
+        if not isinstance(ports, list) or not ports:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "ports must be a non-empty list of logical port names.",
+                {"field": "ports"},
+            )
+        _require_payload_str(payload, "txport")
+        if payload.get("txport") not in ports:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "txport must be included in ports.",
+                {"field": "txport", "txport": payload.get("txport"), "ports": ports},
+            )
+        targets = payload.get("targets")
+        if not isinstance(targets, list) or not targets:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "targets must be a non-empty list of IPv4 addresses.",
+                {"field": "targets"},
+            )
+        for target in targets:
+            try:
+                ip_address(str(target))
+            except (AddressValueError, ValueError):
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "targets must contain valid IPv4 addresses.",
+                    {"field": "targets", "value": target},
+                )
+        sender_ip = payload.get("sender_ip")
+        if sender_ip is not None:
+            try:
+                ip_address(str(sender_ip))
+            except (AddressValueError, ValueError):
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "sender_ip must be a valid IPv4 address.",
+                    {"field": "sender_ip", "value": sender_ip},
+                )
+        count = payload.get("count")
+        if count is not None and not 1 <= int(count) <= 1000:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "count must be between 1 and 1000.",
+                {"field": "count", "value": count},
+            )
+        pps = payload.get("pps")
+        if pps is not None and not 1 <= int(pps) <= 10000:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "pps must be between 1 and 10000.",
+                {"field": "pps", "value": pps},
+            )
+        vlan = payload.get("vlan")
+        if vlan is not None and not 1 <= int(vlan) <= 4094:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "vlan must be between 1 and 4094.",
+                {"field": "vlan", "value": vlan},
             )
     elif op_id in {"tg_verify_stateful_metrics", "tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         if op_id == "tg_verify_stateful_metrics":

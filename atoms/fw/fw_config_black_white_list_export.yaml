@@ -1,0 +1,65 @@
+schema_version: "1.1"
+op_id: fw_config_black_white_list_export
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_black_white_list_export
+description: Export black/white list entries to a local CSV file through the downloadfilehandle workflow.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from the runner session file.
+  list_type:
+    type: string
+    required: true
+    description: black or white (DNS list CSV export is not provided by the device).
+  output_path:
+    type: string
+    required: true
+    description: Local filesystem path where the exported CSV is written.
+  poll_timeout_ms:
+    type: int
+    required: false
+    description: Download task poll timeout in milliseconds; default 5000.
+  poll_interval_ms:
+    type: int
+    required: false
+    description: Sleep between poll attempts in milliseconds; default 2000.
+inputs:
+  list_type: black
+  output_path: ./blackRule.csv
+  poll_timeout_ms: 5000
+  poll_interval_ms: 2000
+side_effect: observation
+returns:
+  status: success
+  data:
+    list_type: black
+    moduletype: blackRule
+    file_ref: "./blackRule.csv"
+    file_size: 1928
+    download_task_id: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - CONFIG_REJECTED
+preconditions:
+  - A valid session reference exists.
+postconditions:
+  - The exported CSV exists at output_path.
+tags:
+  - firewall
+  - black_white_list
+  - export
+  - csv
+aliases:
+  - blacklist-export
+  - whitelist-export
+since_version: "1.11.0"
