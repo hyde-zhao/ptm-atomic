@@ -53,10 +53,12 @@
 
 from __future__ import annotations
 
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from atomic_ops.runner.batch import build_batch_delete_payload
 from atomic_ops.runner.errors import (
     RunnerError,
     raise_if_device_session_rejected,
@@ -89,6 +91,16 @@ CLEAR_OPS = {"fw_clear_dhcp_lease", "fw_clear_dhcpv6_lease"}
 CLEAR_TYPE_BY_OP = {
     "fw_clear_dhcp_lease": "ipv4",
     "fw_clear_dhcpv6_lease": "ipv6",
+}
+
+# 单地址释放（补充规范 1/2）：POST /api/v1/batchv2，子请求 DELETE
+# /api/v1/dhcpreleaseip。端点本身不区分地址族，族别由地址格式决定；本模块仍按
+# op 强制地址族，让一个笔误在本地就失败，而不是发到设备上「删了个寂寞」。
+BATCH_V2_RESOURCE = "/api/v1/batchv2"
+DELETE_LEASE_OPS = frozenset({"fw_delete_dhcp_lease", "fw_delete_dhcpv6_lease"})
+DELETE_LEASE_IP_VERSION = {
+    "fw_delete_dhcp_lease": 4,
+    "fw_delete_dhcpv6_lease": 6,
 }
 
 CONDITIONS = ("all", "intf", "ip")
@@ -169,6 +181,62 @@ def build_clear_query(*, op_id: str) -> dict[str, str]:
         ) from exc
 
 
+def build_delete_lease_payload(*, op_id: str, ip: str) -> dict[str, Any]:
+    """构造单地址释放载荷（补充规范 1/2：``POST /api/v1/batchv2``）。
+
+    请求形态与规格示例逐字节一致：一个 batch item，``method=DELETE``，
+    ``resource=/api/v1/dhcpreleaseip``，``body.id`` 为单元素地址列表。
+
+    本地校验是必需的，不只是整洁问题：
+
+    - 地址必须是**本 op 对应地址族**的合法地址。端点的 batch 处理不区分地址族，
+      也从不报告「该地址不存在」；族别写错不会报错，只会静默答 success。
+    - 空 ``id`` 列表或字符串形态的 ``id`` 会让 nginx 回 502 并重启管理服务
+      （2026-11-11 在 10.113.55.102 实测），故必须在请求离开前拒绝。
+    - 多个 id 放在**同一个** item 的 ``body.id`` 里时，设备只回第一个 id 的
+      BatchResult、静默丢弃其余（同日实测），故这里恒定单元素；批量必须由调用方
+      逐地址各发一次（``carrier="per_id_item"`` 的共享构建器语义）。
+    """
+    try:
+        expected_version = DELETE_LEASE_IP_VERSION[op_id]
+    except KeyError as exc:
+        raise RunnerError(
+            "RUNNER_UNSUPPORTED_OP",
+            "Runner does not support this DHCP lease delete operation.",
+            {"op_id": op_id},
+        ) from exc
+    if not isinstance(ip, str) or not ip.strip():
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "DHCP lease delete ip is required.",
+            {"field": "ip", "op_id": op_id},
+        )
+    try:
+        parsed = ip_address(ip.strip())
+    except ValueError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"DHCP lease delete ip must be a valid IPv{expected_version} address.",
+            {"field": "ip", "value": ip, "expected_version": expected_version},
+        ) from exc
+    if parsed.version != expected_version:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"DHCP lease delete ip must be a valid IPv{expected_version} address.",
+            {
+                "field": "ip",
+                "value": ip,
+                "expected_version": expected_version,
+                "actual_version": parsed.version,
+            },
+        )
+    return build_batch_delete_payload(
+        entry_ids=[str(parsed)],
+        resource=DHCP_RELEASE_IP_RESOURCE,
+        carrier="per_id_item",
+    )
+
+
 def build_dhcp_lease_dry_run(
     *,
     op_id: str,
@@ -245,9 +313,102 @@ def execute_dhcp_lease(
     return result
 
 
-def _raise_request_failure(
-    op_id: str, method: str, status_code: int, response_payload: Any
-) -> None:
+def build_delete_lease_dry_run(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    ip: str,
+    payload: dict[str, Any],
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """构造单地址释放的 dry-run 信封（POST batchv2，含完整 batch 载荷）。"""
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "POST",
+            "url": f"{normalize_base_url(base_url)}{BATCH_V2_RESOURCE}",
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "payload": payload,
+            "query": None,
+        },
+        "ip": ip,
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_delete_dhcp_lease(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    ip: str,
+    payload: dict[str, Any],
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """执行单地址释放（``POST /api/v1/batchv2``）。
+
+    成功判据只有 HTTP 200：设备对**不存在的地址**、重复删除和合法地址回同样的
+    ``{"BatchResult": [{"id": ..., "data": "success"}]}``，故本函数不把 success 当
+    「确有租约被删除」的证据；调用方必须用 ``fw_verify_*_lease`` 复核（见 atom
+    postconditions）。
+    """
+    if op_id not in DELETE_LEASE_OPS:
+        raise RunnerError(
+            "RUNNER_UNSUPPORTED_OP",
+            "Runner does not support this DHCP lease delete operation.",
+            {"op_id": op_id},
+        )
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    session_value = str(session_payload["session_value"])
+    header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
+    headers = {"Content-Type": "application/json", auth_header: header_value}
+    status_code, response_payload, _text = request_json(
+        "POST",
+        f"{normalize_base_url(base_url)}{BATCH_V2_RESOURCE}",
+        headers=headers,
+        json_payload=payload,
+        timeout=timeout,
+        verify_tls=verify_tls,
+    )
+    if status_code not in SUCCESS_STATUS:
+        _raise_request_failure(op_id, "POST", status_code, response_payload)
+
+    result: dict[str, Any] = {
+        "op_id": op_id,
+        "status": "success",
+        "status_code": status_code,
+        "request": {
+            "method": "POST",
+            "path": BATCH_V2_RESOURCE,
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "query": None,
+            "payload": payload,
+        },
+        "response": response_payload,
+        "ip": ip,
+    }
+    batch_result = (
+        response_payload.get("BatchResult") if isinstance(response_payload, dict) else None
+    )
+    if isinstance(batch_result, list):
+        result["batch_ids"] = [
+            str(item.get("id"))
+            for item in batch_result
+            if isinstance(item, dict) and item.get("id") is not None
+        ]
+    return result
+
+
     flat = _flatten_device_error(response_payload)
     raise_if_device_session_rejected(status_code, flat)
     # 清除端点没有「不存在」错误面（任何 id／type 都回 success），此处对清除 op 是

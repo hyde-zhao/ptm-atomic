@@ -234,6 +234,10 @@ from atomic_ops.runner.dhcpv6 import (
     flatten_dhcpv6_static_bindings,
     validate_dhcpv6_payload,
 )
+from atomic_ops.runner.dhcp_lease import (
+    build_delete_lease_payload,
+    execute_delete_dhcp_lease,
+)
 from atomic_ops.runner.trex import (
     IDEMPOTENT_ERROR_TYPES,
     execute_trex,
@@ -8407,6 +8411,115 @@ class DhcpCliDryRunTests(unittest.TestCase):
         self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpreleaseip?type=ipv4")
         self.assertIsNone(request["payload"])
 
+    def test_lease_delete_posts_one_batch_item_with_a_single_id(self) -> None:
+        payload = self._dry_run(["lease-delete", "--ip", "3.3.7.10"])
+        self.assertEqual(payload["op_id"], "fw_delete_dhcp_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batchv2")
+        self.assertIsNone(request["query"])
+        self.assertEqual(
+            request["payload"],
+            {
+                "batch": [
+                    {
+                        "method": "DELETE",
+                        "resource": "/api/v1/dhcpreleaseip",
+                        "body": {"id": ["3.3.7.10"]},
+                    }
+                ]
+            },
+        )
+
+    def test_lease_delete_rejects_non_ipv4_malformed_empty_and_repeated_ip(self) -> None:
+        for argv in (
+            ["lease-delete", "--ip", "6555::23ff:9eda"],
+            ["lease-delete", "--ip", "not-an-ip"],
+            ["lease-delete", "--ip", ""],
+            ["lease-delete", "--ip", "3.3.7.10", "--ip", "3.3.7.11"],
+        ):
+            with self.subTest(argv=argv):
+                error = self._dry_run_error(argv)
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+
+class DhcpLeaseDeleteTests(unittest.TestCase):
+    """单地址租约删除（batchv2）的载荷与执行形态（2026-11-11 实测）。"""
+
+    BASE = "https://192.0.2.1"
+
+    def test_builder_emits_the_documented_single_item_batch(self) -> None:
+        payload = build_delete_lease_payload(op_id="fw_delete_dhcp_lease", ip="3.3.7.10")
+        self.assertEqual(
+            payload,
+            {
+                "batch": [
+                    {
+                        "method": "DELETE",
+                        "resource": "/api/v1/dhcpreleaseip",
+                        "body": {"id": ["3.3.7.10"]},
+                    }
+                ]
+            },
+        )
+
+    def test_builder_normalises_the_ipv6_address(self) -> None:
+        payload = build_delete_lease_payload(
+            op_id="fw_delete_dhcpv6_lease", ip="6555::023f:9eda"
+        )
+        self.assertEqual(payload["batch"][0]["body"]["id"], ["6555::23f:9eda"])
+
+    def test_builder_rejects_wrong_family_malformed_and_empty(self) -> None:
+        for op_id, ip in (
+            ("fw_delete_dhcp_lease", "6555::23ff:9eda"),
+            ("fw_delete_dhcpv6_lease", "3.3.7.10"),
+            ("fw_delete_dhcp_lease", "not-an-ip"),
+            ("fw_delete_dhcpv6_lease", "not-an-ip"),
+            ("fw_delete_dhcp_lease", ""),
+            ("fw_delete_dhcpv6_lease", ""),
+        ):
+            with self.subTest(op_id=op_id, ip=ip):
+                with self.assertRaises(RunnerError) as context:
+                    build_delete_lease_payload(op_id=op_id, ip=ip)
+                self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_execute_posts_to_batchv2_and_reports_the_echoed_id(self) -> None:
+        payload = build_delete_lease_payload(op_id="fw_delete_dhcp_lease", ip="3.3.7.10")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = Path(temp_dir) / "session.json"
+            write_session_file(
+                session_file,
+                base_url=self.BASE,
+                username="admin",
+                session_value="abc123",
+                source_op_id="fw_login_web_management",
+            )
+            with patch(
+                "atomic_ops.runner.dhcp_lease.request_json",
+                return_value=(
+                    200,
+                    {"BatchResult": [{"id": "3.3.7.10", "data": "success"}]},
+                    "{}",
+                ),
+            ) as request:
+                result = execute_delete_dhcp_lease(
+                    op_id="fw_delete_dhcp_lease",
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    ip="3.3.7.10",
+                    payload=payload,
+                    verify_tls=False,
+                    timeout=10,
+                )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["ip"], "3.3.7.10")
+        self.assertEqual(result["batch_ids"], ["3.3.7.10"])
+        self.assertEqual(request.call_args.args[0], "POST")
+        self.assertEqual(request.call_args.args[1], f"{self.BASE}/api/v1/batchv2")
+        self.assertEqual(request.call_args.kwargs["json_payload"], payload)
+
 
 class DhcpEnableDriftTests(unittest.TestCase):
     """v4 族的 enable 漂移修复 + 禁用读取改写（2026-10-16 实测）。"""
@@ -8964,6 +9077,37 @@ class Dhcpv6CliDryRunTests(unittest.TestCase):
         self.assertEqual(request["method"], "DELETE")
         self.assertEqual(request["url"], f"{self.BASE}/api/v1/dhcpreleaseip?type=ipv6")
         self.assertIsNone(request["payload"])
+
+    def test_lease_delete_posts_one_batch_item_with_a_single_id(self) -> None:
+        payload = self._dry_run(["lease-delete", "--ip", "6555::23ff:9eda"])
+        self.assertEqual(payload["op_id"], "fw_delete_dhcpv6_lease")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batchv2")
+        self.assertIsNone(request["query"])
+        self.assertEqual(
+            request["payload"],
+            {
+                "batch": [
+                    {
+                        "method": "DELETE",
+                        "resource": "/api/v1/dhcpreleaseip",
+                        "body": {"id": ["6555::23ff:9eda"]},
+                    }
+                ]
+            },
+        )
+
+    def test_lease_delete_rejects_non_ipv6_malformed_empty_and_repeated_ip(self) -> None:
+        for argv in (
+            ["lease-delete", "--ip", "3.3.7.10"],
+            ["lease-delete", "--ip", "not-an-ip"],
+            ["lease-delete", "--ip", ""],
+            ["lease-delete", "--ip", "6555::23ff:9eda", "--ip", "6555::23ff:9edb"],
+        ):
+            with self.subTest(argv=argv):
+                error = self._dry_run_error(argv)
+                self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
 
 
 class Nat44P2P4CliDryRunTests(unittest.TestCase):

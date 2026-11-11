@@ -8200,6 +8200,33 @@ operations:
         - "The endpoint has no per-lease or per-interface selector; every IPv4 lease on the device is released."
         - "Measured 2026-11-09 on 10.113.55.102: type=ipv4 cleared the only IPv4 lease (the follow-up list was empty), a repeat clear still answered 200, type=ipv6 answered 200, and DELETE with no type or type=bogus also answered 200. The body is always {\"data\":\"success\"}, so success establishes only that the request was accepted; confirm with fw_verify_dhcp_lease."
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_dhcp_lease:
+    atom_ref: atoms/fw/fw_delete_dhcp_lease.yaml
+    intent: Delete one IPv4 DHCP lease by address through the batchv2 release endpoint.
+    request:
+      method: POST
+      path: /api/v1/batchv2
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcp-lease-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "The batch body carries exactly one DELETE item with resource /api/v1/dhcpreleaseip and a single-element body.id list, matching the supplement document."
+        - "Measured 2026-11-11 on 10.113.55.102: a live IPv4 lease 3.3.7.10 was listed, deleted with this body, and the lease list was empty immediately afterwards; a repeat delete and an address that never existed also each answered 200 with {\"BatchResult\":[{\"id\":...,\"data\":\"success\"}]}."
+        - "Two ids in one body.id: the response echoed only the first id and silently omitted the second. Empty id list or a string id made nginx answer 502 and the management service restart. The runner validates one IPv4 address locally and never sends those shapes."
+        - "The endpoint /api/v1/dhcpreleaseip is shared with the IPv6 sibling and carries no type selector; this operation validates that the address is IPv4 before sending."
+        - "Success establishes only that the batch request was accepted; confirm the effect with fw_verify_dhcp_lease."
+        - ptm-atomic run can execute this request only when --execute is explicit.
   fw_config_dhcpv6_server:
     atom_ref: atoms/fw/fw_config_dhcpv6_server.yaml
     intent: Build a DHCPv6 server create request bound to an interface.
@@ -8454,6 +8481,32 @@ operations:
         - "type is fixed to ipv6 by this operation and is not a caller parameter: the endpoint answers success even when type is missing or invalid, so exposing it would let a typo clear the wrong family while still reporting success."
         - "The endpoint has no per-lease or per-interface selector; every IPv6 lease on the device is released."
         - "The endpoint /api/v1/dhcpreleaseip is shared with the IPv4 family; only the fixed type query value distinguishes the two operations. The body is always {\"data\":\"success\"}, so success establishes only that the request was accepted; confirm with fw_verify_dhcpv6_lease."
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_dhcpv6_lease:
+    atom_ref: atoms/fw/fw_delete_dhcpv6_lease.yaml
+    intent: Delete one IPv6 DHCP lease by address through the batchv2 release endpoint.
+    request:
+      method: POST
+      path: /api/v1/batchv2
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <dhcpv6-lease-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "The batch body carries exactly one DELETE item with resource /api/v1/dhcpreleaseip and a single-element body.id list, matching the supplement document's IPv6 section."
+        - "The batch handler is shared with the IPv4 sibling and does not distinguish address families. On 2026-11-11 a body carrying 6555::23ff:9eda answered 200 with the documented BatchResult shape; no live IPv6 lease existed on the probe device to delete."
+        - "Two ids in one body.id: the response echoed only the first id and silently omitted the second. Empty id list or a string id made nginx answer 502 and the management service restart. The runner validates one IPv6 address locally and never sends those shapes."
+        - "Success establishes only that the batch request was accepted; an unknown address and a repeat delete also answer 200. Confirm the effect with fw_verify_dhcpv6_lease."
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_ips_rule:
     atom_ref: atoms/fw/fw_verify_ips_rule.yaml

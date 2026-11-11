@@ -243,6 +243,7 @@ DHCP_OPS = (
     "fw_delete_batch_dhcp_static_ip",
     "fw_verify_dhcp_lease",
     "fw_clear_dhcp_lease",
+    "fw_delete_dhcp_lease",
 )
 DHCPV6_OPS = (
     "fw_config_dhcpv6_server",
@@ -254,6 +255,7 @@ DHCPV6_OPS = (
     "fw_delete_dhcpv6_static_ip",
     "fw_verify_dhcpv6_lease",
     "fw_clear_dhcpv6_lease",
+    "fw_delete_dhcpv6_lease",
 )
 IPS_OPS = (
     "fw_config_ips_rule",

@@ -114,6 +114,21 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_lease_clear,
             add_args=_add_no_args,
         ),
+        CommandSpec(
+            name="lease-delete",
+            help="Delete one IPv4 DHCP lease by address through the batchv2 release endpoint.",
+            description=(
+                "Delete a single IPv4 lease through POST /api/v1/batchv2 with a DELETE "
+                "sub-request on /api/v1/dhcpreleaseip. The address is validated locally as "
+                "IPv4 and sent as a single-element body.id list; an empty list or a string "
+                "id makes the management service answer 502, and multiple ids in one item "
+                "are silently truncated to the first. The endpoint also answers success for "
+                "an address that never existed and for a repeat delete, so success means the "
+                "request was accepted, not that a lease was removed; confirm with lease-verify."
+            ),
+            handler=_run_lease_delete,
+            add_args=_add_lease_delete_args,
+        ),
     )
 
 
@@ -271,6 +286,20 @@ def _add_lease_verify_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_lease_delete_args(parser: argparse.ArgumentParser) -> None:
+    """单地址释放（补充规范 1）：只收一个 IPv4 地址。
+
+    地址族由 op 固定为 IPv4，runner 用 ``ipaddress.ip_address`` 校验后以单元素
+    ``body.id`` 发出；字符串标量沿用 ``action="append"`` + ``_single_arg``，
+    重复给出报结构化错误而不是后者静默胜出。
+    """
+    parser.add_argument(
+        "--ip",
+        action="append",
+        help="IPv4 lease address to delete (e.g. 3.3.7.10). Required; one address per call.",
+    )
+
+
 def _run_config(args: argparse.Namespace) -> int:
     return _run_dhcp(args, "fw_config_dhcp_server")
 
@@ -305,6 +334,10 @@ def _run_lease_verify(args: argparse.Namespace) -> int:
 
 def _run_lease_clear(args: argparse.Namespace) -> int:
     return _run_dhcp(args, "fw_clear_dhcp_lease")
+
+
+def _run_lease_delete(args: argparse.Namespace) -> int:
+    return _run_dhcp(args, "fw_delete_dhcp_lease")
 
 
 def _build_bindings(raw: list[str]) -> list[dict[str, Any]]:
@@ -349,37 +382,50 @@ def _run_dhcp(args: argparse.Namespace, op_id: str) -> int:
         # 租约监视／清除（规格 2.1-2.2）：GET/DELETE 无 body，独立于下文的
         # payload 流程。query 的搭配校验在 runner 本地完成（设备对错误过滤条件
         # 静默回退全量，见 runner/dhcp_lease.py）。
-        if op_id in {"fw_verify_dhcp_lease", "fw_clear_dhcp_lease"}:
+        if op_id in {"fw_verify_dhcp_lease", "fw_clear_dhcp_lease", "fw_delete_dhcp_lease"}:
             from atomic_ops.runner.dhcp_lease import (
                 build_clear_query,
+                build_delete_lease_dry_run,
+                build_delete_lease_payload,
                 build_dhcp_lease_dry_run,
                 build_lease_query,
+                execute_delete_dhcp_lease,
                 execute_dhcp_lease,
             )
 
-            if op_id == "fw_verify_dhcp_lease":
-                query = build_lease_query(
-                    condition=getattr(args, "condition", "all"),
-                    intf=_single_arg(args, "intf"),
-                    ip=_single_arg(args, "ip"),
-                    page_no=getattr(args, "page_no", None),
-                    page_size=getattr(args, "page_size", None),
-                )
-            else:
-                query = build_clear_query(op_id=op_id)
-            lease_kwargs = {
+            lease_kwargs: dict[str, Any] = {
                 "op_id": op_id,
                 "base_url": ctx["base_url"],
                 "session_file": session_file,
                 "auth_header": ctx.get("auth_header", "Authorization"),
-                "query": query,
                 "verify_tls": bool(ctx.get("verify_tls")),
                 "timeout": float(ctx.get("timeout", 10.0)),
             }
-            if not ctx.get("execute"):
-                result = build_dhcp_lease_dry_run(**lease_kwargs)
+            if op_id == "fw_delete_dhcp_lease":
+                _require_arg(args, "ip")
+                ip = _single_arg(args, "ip") or ""
+                payload = build_delete_lease_payload(op_id=op_id, ip=ip)
+                lease_kwargs.update({"ip": ip, "payload": payload})
+                if not ctx.get("execute"):
+                    result = build_delete_lease_dry_run(**lease_kwargs)
+                else:
+                    result = execute_delete_dhcp_lease(**lease_kwargs)
             else:
-                result = execute_dhcp_lease(**lease_kwargs)
+                if op_id == "fw_verify_dhcp_lease":
+                    query = build_lease_query(
+                        condition=getattr(args, "condition", "all"),
+                        intf=_single_arg(args, "intf"),
+                        ip=_single_arg(args, "ip"),
+                        page_no=getattr(args, "page_no", None),
+                        page_size=getattr(args, "page_size", None),
+                    )
+                else:
+                    query = build_clear_query(op_id=op_id)
+                lease_kwargs["query"] = query
+                if not ctx.get("execute"):
+                    result = build_dhcp_lease_dry_run(**lease_kwargs)
+                else:
+                    result = execute_dhcp_lease(**lease_kwargs)
             _write_output(_to_run_envelope(result), output_format)
             return 0
 
