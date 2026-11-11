@@ -3751,6 +3751,7 @@ def _trace_op_common(
     result_key: str = "output_raw",
     stdout_ref_label: str,
     expect_substring: str | None = None,
+    not_expect_substring: str | None = None,
 ) -> dict[str, Any]:
     if dry_run:
         target_host = _resolve_host(explicit_host=host, base_url=base_url)
@@ -3787,10 +3788,25 @@ def _trace_op_common(
         timeout=timeout,
     )
     if expect_substring:
-        return _apply_expect_substring(
+        result = _apply_expect_substring(
             result, result_key=result_key, op_id=op_id,
             expect_substring=expect_substring,
         )
+    if not_expect_substring:
+        # 2026-11-11：负向断言（如 IPMAC 优先级用例：报文必须在 ip4-inacl 就被丢弃，
+        # trace 中不得出现 fwsession/policy 节点）。出现在输出中即 STATE_MISMATCH。
+        stdout = str(result.get(result_key) or "")
+        if not_expect_substring in stdout:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"Forbidden substring was found in {op_id} output.",
+                {
+                    "op_id": op_id,
+                    "not_expect_substring": not_expect_substring,
+                    "stdout_preview": stdout[:300],
+                },
+            )
+        result["not_matched"] = True
     return result
 
 

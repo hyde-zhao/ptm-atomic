@@ -1958,6 +1958,10 @@ def _add_trace_basic_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--expect-substring",
         help="Optional substring that must appear in the trace output; mismatch raises STATE_MISMATCH.")
+    parser.add_argument(
+        "--not-expect-substring",
+        help="Optional substring that must NOT appear in the trace output; presence raises STATE_MISMATCH "
+             "(2026-11-11: IPMAC 优先级用例需要断言报文不经过 fwsession/policy 节点).")
 
 
 def _add_trace_add_args(parser: argparse.ArgumentParser) -> None:
@@ -2006,7 +2010,12 @@ def _run_trace_family(args: argparse.Namespace, kind: str) -> int:
             "timeout": float(ctx.get("timeout", 10.0)),
         }
         extra = {}
-        if kind == "add":
+        if kind == "show":
+            extra = {
+                "expect_substring": getattr(args, "expect_substring", None),
+                "not_expect_substring": getattr(args, "not_expect_substring", None),
+            }
+        elif kind == "add":
             extra = {
                 "node": getattr(args, "node", None) or "dpdk-input",
                 "count": int(getattr(args, "count", 1000) or 1000),
