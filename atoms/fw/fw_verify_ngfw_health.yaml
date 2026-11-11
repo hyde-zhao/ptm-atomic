@@ -1,38 +1,80 @@
 schema_version: "1.1"
 op_id: fw_verify_ngfw_health
 device_type: fw
-description: Define the NGFW post-install health verification contract for VPP Agent and HTTPS.
+transport: ssh
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_ngfw_health
+description: Verify vpp and agent processes over SSH and probe GET /api/v1/intf for management-plane health.
 parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used for the process checks. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional SSH target host; defaults to the host parsed from the runner base_url. Useful when the SSH target differs from the management host.
+  port:
+    type: int
+    required: false
+    description: Optional SSH port; defaults to 22 for ssh and 23 for telnet.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator, used for the HTTP management-plane probe.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username for the process checks; defaults to root (the checks run in the Linux shell, not the FW CLI interactive shell). Falls back to the session-file username when unset.
   install_status_ref:
     type: string
     required: true
-    description: Non-sensitive installation result reference.
+    description: Non-sensitive installation result reference; echoed back and used as the idempotency key.
 inputs:
-  state_ref: "<state-ref>"
+  transport: ssh
+  host: ""
+  port: 22
+  session_ref: "<session-ref>"
+  username: root
+  install_status_ref: "<install-status-ref>"
+side_effect: observation
 returns:
   status: success
   data:
+    install_status_ref: "<install-status-ref>"
     verification_status: passed
+    matched: true
     component_results:
       - component: vpp
         status: passed
+        pid: "2249"
+        evidence_ref: "<vpp-process-ref>"
       - component: agent
         status: passed
+        pid: "2270"
+        evidence_ref: "<agent-process-ref>"
       - component: https
         status: passed
-    verification_summary_ref: "<health-summary-ref>"
+        status_code: 200
+        evidence_ref: "<https-probe-ref>"
+    verification_summary_ref: "<ngfw-health-verification-summary-ref>"
     manual_action_required: false
-  error_type: HEALTH_CHECK_FAILED
+  error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
 idempotent: true
-timeout_ms: 300000
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
 error_types:
-  - HEALTH_CHECK_FAILED
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_CREDENTIAL_MISSING
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - RUNNER_DEVICE_UNREACHABLE
+  - RUNNER_RESPONSE_INVALID
   - VPP_UNHEALTHY
   - AGENT_UNHEALTHY
   - HTTPS_UNHEALTHY
-  - MANUAL_ACTION_REQUIRED
-  - TIMEOUT
 risk:
   level: high
   categories:
@@ -50,25 +92,31 @@ verification:
   kind: install_health
   rules:
     - name: vpp_health
-      input_ref: "<health-vpp-ref>"
-      expected_result: VPP health is reported as passed or a diagnostic reference is returned
+      input_ref: "<vpp-process-ref>"
+      expected_result: VPP health is reported as passed, or VPP_UNHEALTHY appears in the component result with a diagnostic reference
     - name: agent_health
-      input_ref: "<health-agent-ref>"
-      expected_result: Agent health is reported as passed or a diagnostic reference is returned
+      input_ref: "<agent-process-ref>"
+      expected_result: Agent health is reported as passed, or AGENT_UNHEALTHY appears in the component result with a diagnostic reference
     - name: https_health
-      input_ref: "<health-https-ref>"
-      expected_result: HTTPS health is reported as passed or a diagnostic reference is returned
-  summary_ref: "<health-summary-ref>"
+      input_ref: "<https-probe-ref>"
+      expected_result: GET /api/v1/intf answers 200, or HTTPS_UNHEALTHY appears in the component result with a diagnostic reference
+  summary_ref: "<ngfw-health-verification-summary-ref>"
 preconditions:
-  - Installation and minimal initialization contracts have produced non-sensitive status references.
-  - Login state is available as state_ref when health checks require authenticated management context.
+  - The device management SSH service is reachable with a root-capable credential via the runner credential env var.
+  - A valid web session file (or session_ref) exists for the HTTP management-plane probe.
+  - The installation stage has produced a non-sensitive install_status_ref.
 postconditions:
-  - Health verification returns VPP, Agent, and HTTPS component status.
-  - Failures produce diagnostic references and manual handling signals only.
+  - Health verification returns VPP, Agent, and HTTPS component status under data.component_results; nothing is written to the repo.
+  - Component failures are reported in data.component_results with data.verification_status failed and data.manual_action_required true instead of failing the operation, so the caller can distinguish an unhealthy device from an execution error.
 tags:
   - firewall
   - ngfw
   - health
   - verification
-  - contract_only
+  - cli
+aliases:
+  - verify-ngfw-health
+  - ngfw-health-check
+  - ngfw-health-verify
+  - health-verify
 since_version: "1.1.0"

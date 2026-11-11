@@ -75,6 +75,8 @@ def _add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dst-addr-is-group", action="store_true", help="Treat --dst-addr as an address-group name.")
     parser.add_argument("--service", default="any", help="Service object or service-group name.")
     parser.add_argument("--service-is-group", action="store_true", help="Treat --service as a service-group name.")
+    parser.add_argument("--src-dns", default="", help="Source domain-object (domainpool) name to match; empty means any.")
+    parser.add_argument("--dst-dns", default="", help="Destination domain-object (domainpool) name to match; empty means any.")
     # IPS 集成：ips-api.md 抓包中 fwaclconf 的 val.sec_obj_data 可携带
     # {profile_id, profile_name, model_name:"ips"}。便捷字段与原始列表二选一。
     ips_enable_group = parser.add_mutually_exclusive_group()
@@ -207,6 +209,8 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
                 dst_addr_is_group=bool(getattr(args, "dst_addr_is_group", False)),
                 service=getattr(args, "service", "any"),
                 service_is_group=bool(getattr(args, "service_is_group", False)),
+                src_dns=getattr(args, "src_dns", "") or None,
+                dst_dns=getattr(args, "dst_dns", "") or None,
                 entry_id=entry_id,
                 sec_obj_data=_load_sec_obj_data(args),
                 ips_enabled=getattr(args, "acl_policy_ips_enabled", None),

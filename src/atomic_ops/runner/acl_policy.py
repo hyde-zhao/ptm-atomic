@@ -60,6 +60,8 @@ def build_acl_policy_payload(
     dst_addr_is_group: bool = False,
     service: str = "any",
     service_is_group: bool = False,
+    src_dns: str | None = None,
+    dst_dns: str | None = None,
     entry_id: int | str | None = 0,
     sec_obj_data: list[dict[str, Any]] | None = None,
     ips_enabled: bool | None = None,
@@ -71,6 +73,9 @@ def build_acl_policy_payload(
 
     entry_id 为 0 时返回 config 的 {val: {...}}（POST 不带顶层 id）；
     entry_id>0 时返回 update 的 {id, val}（PUT 顶层带 id，val 不含 id）。
+
+    src_dns/dst_dns 为域名对象名（domainpool 对象的 name），引用后策略按
+    解析流量匹配；缺省 any 表示不按域名匹配。
 
     full_val（2026-10-26，restore_snapshot 回滚通道）：提供时**整体替换** val，
     不再由散字段构造（上游 atom 的 rollback_apply.input_from=pre_snapshot.full_config）。
@@ -119,9 +124,9 @@ def build_acl_policy_payload(
         "szone": szone,
         "dzone": dzone,
         "src_mac": [{"addr_name": "any"}],
-        "src_dns": [{"dns_name": "any"}],
+        "src_dns": [{"dns_name": src_dns or "any"}],
         "dst_mac": [{"addr_name": "any"}],
-        "dst_dns": [{"dns_name": "any"}],
+        "dst_dns": [{"dns_name": dst_dns or "any"}],
         "src_geo": [],
         "dst_geo": [],
         "name": name,
