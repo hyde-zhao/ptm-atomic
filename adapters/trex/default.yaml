@@ -167,7 +167,9 @@ operations:
         - ptm-atomic run can execute this request only when --execute is explicit.
   tg_send_arp:
     atom_ref: atoms/tg/tg_send_arp.yaml
-    intent: Send ARP requests from a TRex port; pair with tg_start_capture/tg_stop_capture for reply assertions.
+    intent: >-
+      Send ARP requests/replies or IPv6 ND advertisements from a TRex port;
+      pair with tg_start_capture/tg_stop_capture for assertions.
     request:
       method: POST
       path: /api/v1/ops/tg_send_arp
@@ -186,6 +188,10 @@ operations:
         count: "{{ params.count }}"
         pps: "{{ params.pps }}"
         vlan: "{{ params.vlan }}"
+        mode: "{{ params.mode }}"
+        opcode: "{{ params.opcode }}"
+        dst_mac: "{{ params.dst_mac }}"
+        dst_ip: "{{ params.dst_ip }}"
     response:
       success_status:
         - 200

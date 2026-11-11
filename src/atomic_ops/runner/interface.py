@@ -124,6 +124,7 @@ def build_interface_payload(
     ipv4_address_mode: int | None = None,
     ipv6_address_mode: int | None = None,
     ipv6_install_default_route: bool | None = None,
+    op_id: str | None = None,
 ) -> dict[str, Any]:
     interface_kind = _validate_interface_kind(interface_kind)
     mode = _validate_mode(interface_kind, mode)
@@ -158,7 +159,13 @@ def build_interface_payload(
     elif interface_kind == "bond":
         _apply_bond(val, entry_id, bond_id, bond_members or [], bond_mode, bond_lb)
     elif interface_kind == "pppoe":
-        _apply_pppoe(val, entry_id, pppoe_username)
+        # 2026-11-11（问题修复）：fw_update_interface 的回滚场景（env release 把
+        # PPPoE 口转回普通物理口）不要求拨号账号；create（fw_config_interface）
+        # 仍强制 username+password。
+        _apply_pppoe(
+            val, entry_id, pppoe_username,
+            require_username=(op_id != "fw_update_interface"),
+        )
     elif interface_kind == "tunnel":
         _apply_tunnel(
             val, entry_id, tunnel_type, src_addr, dst_addr,
@@ -1030,6 +1037,8 @@ def _apply_pppoe(
     val: dict[str, Any],
     entry_id: str,
     pppoe_username: str | None,
+    *,
+    require_username: bool = True,
 ) -> None:
     # PPPoE 叠加在物理接口上（type=3），另设 pppoe 子对象（username/password）
     # 并将 IPv4 地址模式置为 2（PPPoE 动态获取，对齐 DUT2 TE0_8 已调通配置）。
@@ -1038,6 +1047,17 @@ def _apply_pppoe(
     # 删除，见 run_interface.py 的 --pppoe-password-env）：构建期只放占位符，
     # execute 时由 execute_interface 读取密码环境变量并 RSA 加密后替换，
     # 明文从不进入 payload 构造/输出（对齐 pppoe-config 安全口径）。
+    #
+    # 2026-11-11（问题修复）：fw_update_interface 的**回滚**场景（env release 把
+    # PPPoE 口转回普通物理口，args 只含 {interface_kind: pppoe, mode, ip_address}）
+    # 不需要拨号账号。require_username=False 且 username 为空时：不写 pppoe 子对象、
+    # 不设 type=3、不设 address_mode=2——payload 即普通物理口覆盖式 update，
+    # 设备侧按普通口清除拨号配置与 IP。create（fw_config_interface）仍强制账号。
+    if not require_username and not pppoe_username:
+        # 设备实测（2026-11-11）：update 不带 type 时回 eRequestParam
+        # "接口类型不属于sub、bond、bvi"——普通物理口 update 必须显式带 type=3。
+        val["type"] = 3
+        return
     _validate_non_empty("pppoe_username", pppoe_username or "")
     val["type"] = 3
     val["pppoe"] = {"username": pppoe_username, "password": PPPOE_PASSWORD_PLACEHOLDER}

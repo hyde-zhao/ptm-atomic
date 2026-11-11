@@ -39,12 +39,15 @@ IPMACBIND_ENDPOINTS = {
     "fw_config_ipmacbind": ("POST", "/api/v1/ipmacbind"),
     "fw_update_ipmacbind": ("PUT", "/api/v1/ipmacbind"),
     "fw_verify_ipmacbind": ("GET", "/api/v1/ipmacbind"),
-    "fw_delete_ipmacbind": ("DELETE", "/api/v1/ipmacbind"),
+    # 2026-11-11 DUT1（生产版本）实测：单条 DELETE /api/v1/ipmacbind {"id":"<name>"}
+    # 返回 {"msg":"success"} 但**不生效**（条目仍在）；/api/v1/batch 的 DELETE item
+    # 才真正删除（DUT3 与 DUT1 均验证）。故单删统一改走 batch 通道（单 id item）。
+    "fw_delete_ipmacbind": ("POST", "/api/v1/batch"),
     "fw_delete_batch_ipmacbind": ("POST", "/api/v1/batch"),
 }
 GET_OPS = {"fw_verify_ipmacbind"}
 NO_BODY_OPS = {"fw_verify_ipmacbind"}
-BATCH_OPS = {"fw_delete_batch_ipmacbind"}
+BATCH_OPS = {"fw_delete_ipmacbind", "fw_delete_batch_ipmacbind"}
 IPMACBIND_RESOURCE = "/api/v1/ipmacbind"
 
 MAC_ADDRESS_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$")
@@ -81,8 +84,17 @@ def build_ipmacbind_payload(
 
 
 def build_ipmacbind_delete_payload(*, entry_id: str) -> dict[str, Any]:
+    """单条删除 → /api/v1/batch 单 item（DUT1 单条 DELETE 接口静默不删）。"""
     _validate_non_empty("id", entry_id)
-    return {"id": entry_id}
+    return {
+        "batch": [
+            {
+                "method": "DELETE",
+                "resource": IPMACBIND_RESOURCE,
+                "body": {"id": [str(entry_id)]},
+            }
+        ]
+    }
 
 
 def build_ipmacbind_batch_delete_payload(*, entry_ids: list[str]) -> dict[str, Any]:
@@ -108,10 +120,6 @@ def build_ipmacbind_batch_delete_payload(*, entry_ids: list[str]) -> dict[str, A
 def validate_ipmacbind_payload(payload: dict[str, Any], *, op_id: str) -> dict[str, Any]:
     """执行前静态校验 payload 形状（dry-run/execute 共用）。"""
     if op_id in NO_BODY_OPS:
-        return payload
-    if op_id == "fw_delete_ipmacbind":
-        entry_id = payload.get("id")
-        _validate_non_empty("id", str(entry_id) if entry_id is not None else "")
         return payload
     if op_id in BATCH_OPS:
         return _validate_batch_payload(payload)

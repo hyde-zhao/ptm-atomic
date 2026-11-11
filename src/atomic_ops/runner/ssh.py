@@ -3750,6 +3750,7 @@ def _trace_op_common(
     dry_run: bool,
     result_key: str = "output_raw",
     stdout_ref_label: str,
+    expect_substring: str | None = None,
 ) -> dict[str, Any]:
     if dry_run:
         target_host = _resolve_host(explicit_host=host, base_url=base_url)
@@ -3770,7 +3771,7 @@ def _trace_op_common(
             "session_file": str(session_file),
             "timeout": timeout,
         }
-    return _execute_shell_op(
+    result = _execute_shell_op(
         op_id=op_id,
         transport=transport,
         command=command,
@@ -3785,6 +3786,12 @@ def _trace_op_common(
         credential_env=credential_env or "FW_SSH_PASSWORD",
         timeout=timeout,
     )
+    if expect_substring:
+        return _apply_expect_substring(
+            result, result_key=result_key, op_id=op_id,
+            expect_substring=expect_substring,
+        )
+    return result
 
 
 def build_trace_clear_dry_run(**kwargs: Any) -> dict[str, Any]:

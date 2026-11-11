@@ -161,6 +161,9 @@ def execute_neighbor(
     is_ip6: int = 0,
     verify_tls: bool,
     timeout: float,
+    expect_ip: str = "",
+    expect_mac: str = "",
+    expect_absent: bool = False,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     session_payload = read_session_file(session_file, expect_base_url=base_url)
@@ -191,7 +194,7 @@ def execute_neighbor(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
-    return {
+    result: dict[str, Any] = {
         "op_id": op_id,
         "status": "success",
         "status_code": status_code,
@@ -202,6 +205,46 @@ def execute_neighbor(
         },
         "response": response_payload,
     }
+    # 2026-11-11：邻居表断言（IP-MAC 绑定 ARP 欺骗防护判据）——
+    # expect_ip 指定被攻击 IP，expect_mac 断言其邻居表项 MAC（不匹配 STATE_MISMATCH）。
+    if expect_absent and expect_ip:
+        vals = response_payload.get("vals")
+        rows = vals if isinstance(vals, list) else []
+        present = [r for r in rows if isinstance(r, dict)
+                   and str(r.get("ipAddress") or "") == str(expect_ip)]
+        if present:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"neighbor table still contains ip (expected absent): {expect_ip}",
+                {"field": "expect_absent", "value": expect_ip, "rows": present},
+            )
+        result["neighbor_assert"] = {"ip": expect_ip, "absent": True}
+        return result
+    if expect_ip or expect_mac:
+        vals = response_payload.get("vals")
+        rows = vals if isinstance(vals, list) else []
+        matched = [r for r in rows if isinstance(r, dict)
+                   and str(r.get("ipAddress") or "") == str(expect_ip)]
+        if not matched:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"neighbor table does not contain expected ip: {expect_ip}",
+                {"field": "expect_ip", "value": expect_ip, "is_ip6": is_ip6},
+            )
+        if expect_mac:
+            want = expect_mac.replace("-", ":").lower()
+            got = [str(r.get("physAddress") or "") for r in matched]
+            if not any(g.replace("-", ":").lower() == want for g in got):
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    f"neighbor table mac mismatch for {expect_ip}: expected {expect_mac}, got {got}",
+                    {"field": "expect_mac", "ip": expect_ip,
+                     "expected": expect_mac, "actual": got,
+                     "is_ip6": is_ip6},
+                )
+        result["neighbor_assert"] = {"ip": expect_ip, "mac": expect_mac,
+                                     "rows": matched}
+    return result
 
 
 def _request_url(

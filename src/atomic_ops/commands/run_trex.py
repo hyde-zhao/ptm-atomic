@@ -532,9 +532,24 @@ def _add_send_arp_args(parser: argparse.ArgumentParser) -> None:
                         help="Comma-separated target IPv4 addresses; one ARP request stream per target.")
     parser.add_argument("--sender-ip", help="Sender IPv4 address (defaults to the configured TG interface IP).")
     parser.add_argument("--sender-mac", help="Sender MAC override (defaults to the TRex port hardware MAC).")
-    parser.add_argument("--count", type=int, help="ARP requests per target (1-1000, default 3).")
+    parser.add_argument("--count", type=int, help="Packets per target (1-1000, default 3).")
     parser.add_argument("--pps", type=int, help="Send rate in packets per second (1-10000, default 10).")
     parser.add_argument("--vlan", type=int, help="Optional VLAN tag (1-4094).")
+    parser.add_argument(
+        "--mode",
+        choices=("arp", "nd"),
+        default=None,
+        help="arp (ARP request/reply) or nd (IPv6 neighbour advertisement). Defaults to arp.",
+    )
+    parser.add_argument(
+        "--opcode",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="ARP opcode: 1=request (default), 2=reply (spoofed). Only valid with --mode arp.",
+    )
+    parser.add_argument("--dst-mac", help="Ethernet destination MAC (default ff:ff:ff:ff:ff:ff).")
+    parser.add_argument("--dst-ip", help="IPv6 destination for --mode nd (defaults to each target).")
     _add_payload_args(parser)
 
 
@@ -1229,7 +1244,8 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "txport": getattr(args, "txport", None),
             "targets": [item.strip() for item in str(getattr(args, "targets", "")).split(",") if item.strip()],
         }
-        for key in ("sender_ip", "sender_mac", "count", "pps", "vlan"):
+        for key in ("sender_ip", "sender_mac", "count", "pps", "vlan",
+                    "mode", "opcode", "dst_mac", "dst_ip"):
             value = getattr(args, key, None)
             if value is not None:
                 params[key] = value

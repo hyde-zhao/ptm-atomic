@@ -375,7 +375,7 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(targets, list) or not targets:
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "targets must be a non-empty list of IPv4 addresses.",
+                "targets must be a non-empty list of addresses (IPv4 for mode=arp, IPv6 for mode=nd).",
                 {"field": "targets"},
             )
         payload = {
@@ -383,7 +383,8 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "txport": params.get("txport"),
             "targets": targets,
         }
-        for optional in ("sender_ip", "sender_mac", "count", "pps", "vlan"):
+        for optional in ("sender_ip", "sender_mac", "count", "pps", "vlan",
+                         "mode", "opcode", "dst_mac", "dst_ip"):
             value = params.get(optional)
             if value is not None:
                 payload[optional] = value
@@ -399,6 +400,14 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
         if user_id is not None and user_id != "default":
             payload["user_id"] = user_id
     return validate_trex_payload(op_id, payload)
+
+
+def _is_mac_literal(value: str) -> bool:
+    """6 组十六进制 MAC 校验（容忍 -/: 分隔，大小写不敏感）。"""
+    parts = value.replace("-", ":").lower().split(":")
+    return len(parts) == 6 and all(
+        len(part) == 2 and all(ch in "0123456789abcdef" for ch in part) for part in parts
+    )
 
 
 def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -815,28 +824,70 @@ def validate_trex_payload(op_id: str, payload: dict[str, Any]) -> dict[str, Any]
         if not isinstance(targets, list) or not targets:
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "targets must be a non-empty list of IPv4 addresses.",
+                "targets must be a non-empty list of addresses (IPv4 for mode=arp, IPv6 for mode=nd).",
                 {"field": "targets"},
             )
+        mode = payload.get("mode", "arp")
+        if mode not in ("arp", "nd"):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "mode must be 'arp' or 'nd'.",
+                {"field": "mode", "value": mode},
+            )
+        opcode = payload.get("opcode", 1)
+        if opcode not in (1, 2):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "opcode must be 1 (request) or 2 (reply).",
+                {"field": "opcode", "value": opcode},
+            )
+        if mode == "nd" and opcode != 1:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "opcode only applies to mode='arp'; ND always sends NA.",
+                {"field": "opcode", "value": opcode, "mode": mode},
+            )
+        want_version = 6 if mode == "nd" else 4
         for target in targets:
             try:
-                ip_address(str(target))
+                parsed = ip_address(str(target))
             except (AddressValueError, ValueError):
                 raise RunnerError(
                     "RUNNER_VALIDATION_FAILED",
-                    "targets must contain valid IPv4 addresses.",
+                    "targets must contain valid IP addresses.",
                     {"field": "targets", "value": target},
                 )
-        sender_ip = payload.get("sender_ip")
-        if sender_ip is not None:
+            if parsed.version != want_version:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    f"mode={mode} requires IPv{want_version} target addresses.",
+                    {"field": "targets", "value": target, "mode": mode},
+                )
+        for field_name in ("sender_ip", "dst_ip"):
+            value = payload.get(field_name)
+            if value is None:
+                continue
             try:
-                ip_address(str(sender_ip))
+                parsed = ip_address(str(value))
             except (AddressValueError, ValueError):
                 raise RunnerError(
                     "RUNNER_VALIDATION_FAILED",
-                    "sender_ip must be a valid IPv4 address.",
-                    {"field": "sender_ip", "value": sender_ip},
+                    f"{field_name} must be a valid IP address.",
+                    {"field": field_name, "value": value},
                 )
+            if parsed.version != want_version:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    f"mode={mode} requires IPv{want_version} {field_name}.",
+                    {"field": field_name, "value": value, "mode": mode},
+                )
+        dst_mac = payload.get("dst_mac")
+        if dst_mac is not None and not _is_mac_literal(str(dst_mac)):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "dst_mac must be a 6-octet MAC address.",
+                {"field": "dst_mac", "value": dst_mac},
+            )
         count = payload.get("count")
         if count is not None and not 1 <= int(count) <= 1000:
             raise RunnerError(

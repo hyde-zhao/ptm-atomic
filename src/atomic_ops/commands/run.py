@@ -1139,6 +1139,7 @@ def _run_interface_legacy(args: argparse.Namespace) -> dict[str, Any]:
                 link_type=getattr(args, "link_type"),
                 pvid=int(getattr(args, "pvid")),
                 allow_pass=getattr(args, "allow_pass"),
+                op_id=op_id,
             )
         payload = validate_interface_payload(payload, op_id=op_id)
     if not getattr(args, "execute"):
