@@ -17,6 +17,10 @@ parameters:
     type: int
     required: false
     description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username used for the dig query. Defaults to root because dig runs in the Linux shell; the web session username (admin) lands in the FW CLI interactive shell where dig is unavailable.
   domain:
     type: string
     required: true
@@ -45,6 +49,7 @@ inputs:
   transport: ssh
   host: ""
   port: 22
+  username: root
   domain: example.com
   server: "192.168.101.1"
   qtype: A

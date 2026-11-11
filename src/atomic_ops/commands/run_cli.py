@@ -528,6 +528,11 @@ def _add_dns_diag_args(parser: argparse.ArgumentParser) -> None:
 def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
     _add_transport_args(parser)
     parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (dig runs in the Linux shell, not the FW CLI interactive shell).",
+    )
+    parser.add_argument(
         "--domain",
         required=True,
         help="Domain name resolved by the firewall, e.g. example.com.",
@@ -1898,6 +1903,7 @@ def _run_verify_dns_resolution(args: argparse.Namespace) -> int:
         expected_ip = _split_csv(getattr(args, "expected_ip", None))
         expect_rcode = getattr(args, "expect_rcode", None)
         query_timeout = getattr(args, "query_timeout", None)
+        username = getattr(args, "username", "root")
         if not ctx.get("execute"):
             result = build_dns_resolution_dry_run(
                 base_url=ctx["base_url"],
@@ -1905,6 +1911,7 @@ def _run_verify_dns_resolution(args: argparse.Namespace) -> int:
                 transport=transport,
                 host=host,
                 port=port,
+                username=username,
                 domain=domain,
                 server=server,
                 qtype=qtype,
@@ -1927,6 +1934,7 @@ def _run_verify_dns_resolution(args: argparse.Namespace) -> int:
                 transport=transport,
                 host=host,
                 port=port,
+                username=username,
                 credential_env=credential_env,
                 domain=domain,
                 server=server,

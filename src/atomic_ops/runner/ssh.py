@@ -4198,6 +4198,7 @@ def build_dns_resolution_dry_run(
     transport: str,
     host: str | None,
     port: int | None,
+    username: str | None = None,
     domain: str,
     server: str | None,
     qtype: str,
@@ -4212,7 +4213,7 @@ def build_dns_resolution_dry_run(
     )
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_preview(session_file)
+    effective_username = username or "root"
     command = build_dns_resolution_command(
         domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
     )
@@ -4225,7 +4226,7 @@ def build_dns_resolution_dry_run(
             "command": command,
             "host": target_host,
             "port": target_port,
-            "username": username,
+            "username": effective_username,
             "success_pattern": DNS_RESOLUTION_OUTCOME_PATTERN,
         },
         "domain": domain,
@@ -4247,6 +4248,7 @@ def execute_dns_resolution(
     host: str | None,
     port: int | None,
     credential_env: str,
+    username: str | None = None,
     domain: str,
     server: str | None,
     qtype: str,
@@ -4262,7 +4264,7 @@ def execute_dns_resolution(
     session_payload = read_session_file(session_file)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
     command = build_dns_resolution_command(
         domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
@@ -4274,7 +4276,7 @@ def execute_dns_resolution(
         transport=transport,
         host=target_host,
         port=target_port,
-        username=username,
+        username=effective_username,
         credential=credential,
         command=command,
         timeout=ssh_timeout,
@@ -4328,7 +4330,7 @@ def execute_dns_resolution(
             "command": command,
             "host": target_host,
             "port": target_port,
-            "username": username,
+            "username": effective_username,
         },
         "response": {
             "exit_code": result.exit_code,

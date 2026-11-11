@@ -8703,6 +8703,48 @@ class DnsResolutionVerifyTests(unittest.TestCase):
         )
         self.assertEqual(payload["data"]["expected"], ["1.1.1.1"])
         self.assertEqual(payload["data"]["qtype"], "A")
+        self.assertEqual(payload["data"]["request"]["username"], "root")
+
+    def test_cli_verify_dns_resolution_dry_run_accepts_explicit_username(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", "https://192.0.2.1",
+                 "cli", "verify-dns-resolution", "--username", "ops",
+                 "--domain", "example.com"]
+            )
+        self.assertEqual(exit_code, 0)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["data"]["request"]["username"], "ops")
+
+    def test_execute_dns_resolution_uses_root_despite_admin_session(self) -> None:
+        from atomic_ops.runner import ssh as ssh_runner
+        from atomic_ops.runner.ssh import ShellCommandResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / "session.json"
+            write_session_file(
+                session_file, base_url="https://192.0.2.1", username="admin",
+                session_value="abc123", source_op_id="fw_login_web_management",
+            )
+            captured: dict = {}
+
+            def fake_run_shell(**kwargs):
+                captured.update(kwargs)
+                return ShellCommandResult(stdout=self.SAMPLE_OK, stderr="", exit_code=0)
+
+            with patch("atomic_ops.runner.ssh._run_shell_command", side_effect=fake_run_shell), \
+                 patch.dict(os.environ, {"TEST_FW_CRED": "dummy"}):
+                result = ssh_runner.execute_dns_resolution(
+                    base_url="https://192.0.2.1", session_file=session_file, transport="ssh",
+                    host=None, port=None, credential_env="TEST_FW_CRED",
+                    domain="example.com", server=None, qtype="A",
+                    expected_ip=["1.1.1.1"], expect_rcode=None,
+                    query_timeout=3, timeout=10.0,
+                )
+        self.assertEqual(captured["username"], "root")
+        self.assertEqual(result["request"]["username"], "root")
+        self.assertEqual(result["data"]["verdict"], "PASS")
 
     def test_cli_verify_dns_resolution_dry_run_without_server_uses_system_dns(self) -> None:
         stdout = io.StringIO()

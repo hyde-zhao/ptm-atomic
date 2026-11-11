@@ -8991,5 +8991,6 @@ operations:
         - dig exit code 9 (no servers could be reached / timeout) is a valid outcome and yields the DNS_TIMEOUT verdict unless the caller expected a resolution failure.
         - Only exit codes 0 and 9 with parsable dig output are accepted; other outcomes raise STATE_MISMATCH.
         - The runner MUST shell-escape the domain and server placeholders before executing, and validates the domain, IPv4 server, qtype, and timeout range first.
+        - dig runs in the Linux shell, so the SSH username defaults to root rather than the web session username (admin lands in the FW CLI interactive shell); --username overrides it.
         - Session output is captured into diag_snapshot_ref and never written to the repo.
         - ptm-atomic run can execute this command only when --execute is explicit.
