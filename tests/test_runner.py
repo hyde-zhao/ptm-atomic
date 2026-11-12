@@ -93,6 +93,7 @@ from atomic_ops.runner.policy_route import (
     validate_policy_route_payload,
 )
 from atomic_ops.runner.session import read_session_file, write_session_file
+from atomic_ops.runner.system_log import build_system_log_dry_run, execute_system_log
 from atomic_ops.runner.config_transfer import (
     build_export_payload,
     build_import_handle_payload,
@@ -10418,6 +10419,208 @@ class AclPolicyDomainMatchTests(unittest.TestCase):
             payload["data"]["request"]["payload"]["val"]["dst_dns"],
             [{"dns_name": "阻断对象blocked.example.com"}],
         )
+
+
+class SystemLogQueryTests(unittest.TestCase):
+    """System-log runner：分页/时间窗 URL 与本地校验（2026-11-12 实测 10.113.55.102）。"""
+
+    BASE = "https://192.0.2.1"
+
+    def _session_file(self, temp_dir: str) -> Path:
+        path = Path(temp_dir) / "session.json"
+        write_session_file(
+            path,
+            base_url=self.BASE,
+            username="admin",
+            session_value="abc123",
+            source_op_id="fw_login_web_management",
+        )
+        return path
+
+    def _dry_run(self, **overrides: object) -> dict:
+        kwargs: dict = {
+            "base_url": self.BASE,
+            "auth_header": "Authorization",
+            "page": 1,
+            "size": 10,
+            "timetype": "1h",
+            "starttime": None,
+            "endtime": None,
+            "verify_tls": False,
+            "timeout": 10,
+        }
+        kwargs.update(overrides)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            kwargs["session_file"] = self._session_file(temp_dir)
+            return build_system_log_dry_run(**kwargs)
+
+    def test_dry_run_builds_paginated_url_without_payload(self) -> None:
+        result = self._dry_run()
+        self.assertEqual(result["op_id"], "fw_query_system_log")
+        request = result["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(
+            request["url"],
+            f"{self.BASE}/api/v1/monitor/systemlog?page=1&size=10&timetype=1h",
+        )
+        self.assertIsNone(request["payload"])
+
+    def test_custom_window_carries_both_timestamps(self) -> None:
+        result = self._dry_run(timetype="custom", starttime=1794000000, endtime=1794003600)
+        self.assertEqual(
+            result["request"]["url"],
+            f"{self.BASE}/api/v1/monitor/systemlog"
+            "?page=1&size=10&timetype=custom&starttime=1794000000&endtime=1794003600",
+        )
+
+    def test_custom_window_requires_both_timestamps(self) -> None:
+        for overrides in (
+            {"starttime": 1794000000, "endtime": None},
+            {"starttime": None, "endtime": 1794003600},
+            {"starttime": None, "endtime": None},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(RunnerError) as context:
+                    self._dry_run(timetype="custom", **overrides)
+                self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_custom_window_rejects_zero_and_inverted_ranges(self) -> None:
+        for starttime, endtime in ((0, 1794003600), (1794000000, 0), (1794000000, 1793990000)):
+            with self.subTest(starttime=starttime, endtime=endtime):
+                with self.assertRaises(RunnerError) as context:
+                    self._dry_run(timetype="custom", starttime=starttime, endtime=endtime)
+                self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_invalid_page_size_and_timetype_are_rejected(self) -> None:
+        for overrides in ({"page": 0}, {"size": 0}, {"timetype": "bogus"}, {"page": "x"}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(RunnerError) as context:
+                    self._dry_run(**overrides)
+                self.assertEqual(context.exception.error_code, "RUNNER_VALIDATION_FAILED")
+
+    def test_execute_sends_get_and_adds_entry_count(self) -> None:
+        response = {
+            "count": 2,
+            "vals": [
+                {"ID": 2, "message": "完成归档会话日志, 归档条数: 0", "time": 1794423600},
+                {"ID": 1, "message": "开始归档会话日志", "time": 1794423500},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = self._session_file(temp_dir)
+            with patch(
+                "atomic_ops.runner.system_log.request_json",
+                return_value=(200, response, "{}"),
+            ) as request:
+                result = execute_system_log(
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    page=1,
+                    size=10,
+                    timetype="24h",
+                    starttime=None,
+                    endtime=None,
+                    verify_tls=False,
+                    timeout=10,
+                    expect_substring="归档会话日志",
+                )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["entry_count"], 2)
+        self.assertEqual(result["matched_count"], 2)
+        self.assertEqual(result["response"], response)
+        args, kwargs = request.call_args
+        self.assertEqual(args[0], "GET")
+        self.assertEqual(args[1], f"{self.BASE}/api/v1/monitor/systemlog?page=1&size=10&timetype=24h")
+        self.assertEqual(kwargs["headers"]["Authorization"], "Bearer abc123")
+        self.assertIsNone(kwargs["json_payload"])
+
+    def test_execute_expected_substring_mismatch_raises_state_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = self._session_file(temp_dir)
+            with patch(
+                "atomic_ops.runner.system_log.request_json",
+                return_value=(200, {"count": 1, "vals": [{"message": "other"}]}, "{}"),
+            ):
+                with self.assertRaises(RunnerError) as context:
+                    execute_system_log(
+                        base_url=self.BASE,
+                        session_file=session_file,
+                        auth_header="Authorization",
+                        page=1,
+                        size=10,
+                        timetype="1h",
+                        starttime=None,
+                        endtime=None,
+                        verify_tls=False,
+                        timeout=10,
+                        expect_substring="DHCP",
+                    )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_execute_expected_absent_substring_mismatch_raises_state_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session_file = self._session_file(temp_dir)
+            with patch(
+                "atomic_ops.runner.system_log.request_json",
+                return_value=(200, {"count": 1, "vals": [{"message": "forbidden text"}]}, "{}"),
+            ):
+                with self.assertRaises(RunnerError) as context:
+                    execute_system_log(
+                        base_url=self.BASE,
+                        session_file=session_file,
+                        auth_header="Authorization",
+                        page=1,
+                        size=10,
+                        timetype="1h",
+                        starttime=None,
+                        endtime=None,
+                        verify_tls=False,
+                        timeout=10,
+                        expect_absent_substring="forbidden",
+                    )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+
+class SystemLogCliDryRunTests(unittest.TestCase):
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "system-log", "query", *argv]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "system-log", "query", *argv]
+            )
+        self.assertNotEqual(exit_code, 0)
+        text = stdout.getvalue() if stdout.getvalue().strip() else stderr.getvalue()
+        return json.loads(text)
+
+    def test_query_dry_run_url(self) -> None:
+        payload = self._dry_run(["--page", "1", "--size", "10", "--timetype", "24h"])
+        self.assertEqual(payload["op_id"], "fw_query_system_log")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "GET")
+        self.assertEqual(
+            request["url"],
+            f"{self.BASE}/api/v1/monitor/systemlog?page=1&size=10&timetype=24h",
+        )
+        self.assertIsNone(request["payload"])
+
+    def test_query_custom_requires_timestamps(self) -> None:
+        payload = self._dry_run_error(["--timetype", "custom", "--starttime", "1794000000"])
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
 
 
 if __name__ == "__main__":

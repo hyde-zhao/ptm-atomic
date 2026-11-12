@@ -1,4 +1,10 @@
-"""NGFW system-log query runner for /api/v1/monitor/systemlog."""
+"""NGFW system-log query runner for /api/v1/monitor/systemlog.
+
+Live contract (probed 2026-11-12 on 10.113.55.102): page/size paginate and
+timetype presets filter the log, but the device silently accepts unknown
+timetype values and incomplete custom windows as the unfiltered list, so all
+validation is local. The substring assertions evaluate the returned page only.
+"""
 
 from __future__ import annotations
 
@@ -154,6 +160,7 @@ def execute_system_log(
             "auth": {"name": auth_header, "value": "<session-ref>"},
         },
         "response": response_payload,
+        "entry_count": len(entries),
         "expect_substring": expect_substring,
         "expect_absent_substring": expect_absent_substring,
         "matched_count": len(matched) if matched is not None else None,
@@ -185,9 +192,35 @@ def _request_url(
                 "Custom timetype requires both starttime and endtime.",
                 {"fields": ["starttime", "endtime"]},
             )
-        query["starttime"] = _validate_non_negative_int("starttime", starttime)
-        query["endtime"] = _validate_non_negative_int("endtime", endtime)
+        parsed_start = _validate_timestamp("starttime", starttime)
+        parsed_end = _validate_timestamp("endtime", endtime)
+        if parsed_start > parsed_end:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Custom timetype requires starttime <= endtime.",
+                {"field": "starttime", "starttime": parsed_start, "endtime": parsed_end},
+            )
+        query["starttime"] = parsed_start
+        query["endtime"] = parsed_end
     return f"{normalize_base_url(base_url)}/api/v1/monitor/systemlog?{urlencode(query)}"
+
+
+def _validate_timestamp(field: str, value: int | str | None) -> int:
+    """Validate a custom-window Unix-second timestamp.
+
+    The device treats 0 as "unset": a custom window sent as 0/0 returns the
+    whole unfiltered log instead of an empty 1970 window, so 0 is rejected
+    locally rather than being forwarded as a silent no-op.
+    """
+
+    parsed = _validate_non_negative_int(field, value)
+    if parsed == 0:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "System-log custom timestamp must be positive.",
+            {"field": field, "value": parsed},
+        )
+    return parsed
 
 
 def _validate_non_negative_int(field: str, value: int | str | None) -> int:

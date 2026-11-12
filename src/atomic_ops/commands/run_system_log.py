@@ -38,17 +38,21 @@ def _add_query_args(parser: argparse.ArgumentParser) -> None:
         "--timetype",
         choices=("1h", "24h", "7d", "1m", "custom"),
         default="1h",
-        help="Time window preset; custom requires --starttime and --endtime.",
+        help=(
+            "Time window preset; custom requires --starttime and --endtime. "
+            "The device silently accepts unknown values as the unfiltered list, "
+            "so only these presets are exposed."
+        ),
     )
-    parser.add_argument("--starttime", type=int, help="Unix-second start timestamp (required for custom).")
-    parser.add_argument("--endtime", type=int, help="Unix-second end timestamp (required for custom).")
+    parser.add_argument("--starttime", type=int, help="Positive Unix-second start timestamp (required for custom).")
+    parser.add_argument("--endtime", type=int, help="Positive Unix-second end timestamp (required for custom).")
     parser.add_argument(
         "--expect-substring",
-        help="Fail with STATE_MISMATCH unless at least one entry message contains this substring.",
+        help="Fail with STATE_MISMATCH unless at least one message on the returned page contains this substring.",
     )
     parser.add_argument(
         "--expect-absent-substring",
-        help="Fail with STATE_MISMATCH if any entry message contains this substring.",
+        help="Fail with STATE_MISMATCH if any message on the returned page contains this substring.",
     )
 
 

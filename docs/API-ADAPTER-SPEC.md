@@ -22,6 +22,7 @@
 | v1.6 | 2026-11-09 | meta-dev | Add the DHCP lease monitor queries (`GET /api/v1/dhcpd/lease`, `GET /api/v1/dhcpdv6/lease`) and the shared lease-clear endpoint (`DELETE /api/v1/dhcpreleaseip?type=ipv4\|ipv6`), and document interface address-mode switching in `fw_update_interface` plus the physical-interface `ip6_nd`/`ip6_racfg` scope. |
 | v1.7 | 2026-11-09 | meta-dev | Add the interface status/lease query (`GET /api/v1/intf?intfStats=true`) and the physical-interface enable/disable pair (`PUT /api/v1/intf` read-modify-replay), including the flat row shape and the asynchronous DHCP/DHCPv6 re-acquisition timings measured on 10.113.55.110 GE0_9. |
 | v1.8 | 2026-11-11 | meta-dev | Add per-address DHCP/DHCPv6 lease deletion through `POST /api/v1/batchv2` (`DELETE` sub-request on `/api/v1/dhcpreleaseip`), including the single-element `body.id` rule and the 502 crash shapes measured on 10.113.55.102. |
+| v1.9 | 2026-11-12 | meta-dev | Add the system-log query (`GET /api/v1/monitor/systemlog`) with effective `page`/`size` pagination and `timetype` presets, documenting that unknown presets and incomplete custom windows are silently treated as the unfiltered list, and that substring assertions are page-scoped. |
 
 ## Purpose
 
@@ -298,6 +299,26 @@ The DHCP supplement API document (§1.1 and §2.1/2.2) adds a runtime-status que
 **Rows are flat and `stat` is the payload.** `GET /api/v1/intf?intfStats=true` answers `{"count": N, "vals": [...]}`; each row is the interface object itself, identified by `name` — there is no `id`/`val` wrapper on this GET (unlike the DHCP server lists). Without `intfStats` the `stat` block is absent entirely, which is why the status operation fixes it to true instead of exposing a flag. `stat` carries `is_admin_state_up`, `is_link_state_up`, link speed/duplex/MTU, rx/tx counters and five lease objects: `dhcp_lease`, `dhcpv6_lease`, `ip6ra_lease`, `pppoe_lease`, `pppoev6_lease`. `dhcp_lease`/`dhcpv6_lease` are `{}` when the interface holds no client lease and otherwise carry `host_ip_address`/`lease_lifetime` (v4) or `address`/`validtime`/`preferredtime`/`duid` (v6). The runner adds `interface_count` (length of `vals`) and `client_lease_count` (interfaces with a non-empty `dhcp_lease` or `dhcpv6_lease`) without rewriting the response. Pagination works on this GET: without `page`/`size` every interface is returned (count 43 on .102, 42 on .110), and with them `count` stays the total.
 
 **Enable/disable is a read-modify-replay, not a partial update.** `PUT /api/v1/intf` replaces the whole entry, so the two power operations first `GET /api/v1/intf`, locate the row by `name`, strip the read-only `stat` block (and any `id` echo) and replay the remaining fields as `{"id": name, "val": {...}}` with only `enabled` changed. Live round-trip on 10.113.55.110 GE0_9: the no-op replay (enabled=true) answered `{"msg":"success"}`, proving the body shape is accepted; disabling answered success and within 3 s the row showed `enabled=false`, `stat.is_admin_state_up=false` and both lease objects empty; enabling answered success, the link came up in ~6 s, the IPv4 lease returned in ~15 s and the IPv6 lease in ~18 s. Re-acquisition is therefore asynchronous and success only confirms the PUT — `fw_verify_interface_status` is the confirmation. The operations refuse an empty id (`RUNNER_VALIDATION_FAILED`) and a repeated `--id`, and they accept no configuration flags: restating fields from the command line would risk the same IP-wipe class of failure that `--keep-ip` exists to prevent.
+
+## System Log Profile
+
+The system-log document adds one read-only query, `GET /api/v1/monitor/systemlog`, implemented as `fw_query_system_log` and exposed through `run system-log query`. Probed on 2026-11-12 against 10.113.55.102.
+
+| Parameter | Value |
+|---|---|
+| `page` / `size` | Positive integers; pagination is effective. |
+| `timetype` | One of `1h`, `24h`, `7d`, `1m`, `custom`. |
+| `starttime` / `endtime` | Positive Unix-second timestamps; required with `timetype=custom`, and `starttime` must not exceed `endtime`. |
+
+**Response shape.** The endpoint answers `{"count": <total>, "vals": [...]}`; each entry carries `ID`, `UUID`, `count` (duplicate occurrences of the same message), `level`, `message`, `time` (Unix seconds) and `vsys`. The runner adds `entry_count` (the length of the returned page) and leaves `response` unchanged.
+
+**Pagination is effective.** With `count` fixed at 183, `page=1&size=5` returned IDs `[183, 182, 180, 181, 179]` while `page=2&size=5` returned `[178, 177, 175, 176, 174]`; the total stays in `count` on every page. Unlike the DHCP lease monitor, this endpoint honours pagination, so the runner sends `page` and `size` with every call.
+
+**Unknown time presets fall back silently.** `timetype=bogus` and `timetype=30m` each answered 200 with the same 183-entry list as an omitted `timetype`, and `timetype=1h` answered 0 (no entries within the last hour) while `24h`/`7d`/`1m` answered all 183 stored entries, so the presets themselves do filter. The runner whitelists exactly `1h`/`24h`/`7d`/`1m`/`custom`, because forwarding an unknown preset would silently widen the window instead of failing.
+
+**Custom windows need both bounds.** A `custom` window with `starttime`/`endtime` around a log-free half hour (`2026-11-12 04:00:00`–`04:30:00`) returned 0 entries, proving the window is applied. Without `endtime`, without both bounds, or with `0` timestamps the device answered the full 183-entry list (0 is treated as unset). An inverted window (`starttime > endtime`) returned 0 entries rather than an error. The runner therefore requires both timestamps, rejects `0` and `starttime > endtime` locally, so a malformed window cannot masquerade as "no logs".
+
+**Substring assertions are page-scoped.** `--expect-substring` / `--expect-absent-substring` examine the `message` values of the returned page only; a match on a later page is not seen unless that page is requested. On the live 24h page a positive `--expect-substring 归档会话日志` reported `matched_count=2`, and a substring absent from the page raised `STATE_MISMATCH`.
 
 ## OSPFv2 and Related Profiles
 

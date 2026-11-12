@@ -11,11 +11,11 @@ parameters:
   page:
     type: int
     required: true
-    description: Query page number for the system-log query.
+    description: Query page number for the system-log query (1-based, positive).
   size:
     type: int
     required: true
-    description: Query page size for the system-log query.
+    description: Query page size for the system-log query (positive).
   timetype:
     type: string
     required: true
@@ -23,19 +23,19 @@ parameters:
   starttime:
     type: int
     required: false
-    description: Unix-second start timestamp; required when timetype is custom.
+    description: Positive Unix-second start timestamp; required when timetype is custom and must not exceed endtime.
   endtime:
     type: int
     required: false
-    description: Unix-second end timestamp; required when timetype is custom.
+    description: Positive Unix-second end timestamp; required when timetype is custom and must not precede starttime.
   expect_substring:
     type: string
     required: false
-    description: Fail with STATE_MISMATCH unless at least one entry message contains this substring.
+    description: Fail with STATE_MISMATCH unless at least one message on the returned page contains this substring.
   expect_absent_substring:
     type: string
     required: false
-    description: Fail with STATE_MISMATCH if any entry message contains this substring.
+    description: Fail with STATE_MISMATCH if any message on the returned page contains this substring.
 inputs:
   session_ref: "<session-ref>"
   page: 1
@@ -49,6 +49,7 @@ returns:
   data:
     observed_log_ref: "<system-log-ref>"
     count: 0
+    entry_count: 0
     state_status: valid
     expires_at: null
   error_type: NONE
@@ -65,8 +66,10 @@ error_types:
   - UNKNOWN_ERROR
 preconditions:
   - External orchestration holds a valid session_ref or runner session file.
-  - When timetype is custom, both starttime and endtime must be provided as Unix-second timestamps.
+  - When timetype is custom, both starttime and endtime must be provided as positive Unix-second timestamps whose start does not exceed the end.
 postconditions:
+  - The response count is the total number of matching entries and vals holds the requested page.
+  - Substring assertions evaluate the messages on the returned page only; a match on another page requires requesting that page.
   - System-log entries and diagnostic references are available to the caller.
 tags:
   - firewall
