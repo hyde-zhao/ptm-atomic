@@ -1,0 +1,76 @@
+schema_version: "1.1"
+op_id: fw_verify_dhcpv6_lease
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_dhcpv6_lease
+description: Query IPv6 DHCP leases through /api/v1/dhcpdv6/lease.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be dhcpv6 for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Lease query envelope. condition selects the filter kind (all, intf, ip);
+      intf is required for condition=intf; ip is required for condition=ip;
+      pageNo and pageSize are optional and only sent when both are given.
+      GET sends no JSON body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: dhcpv6
+  params:
+    condition: all
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<dhcpv6-lease-state-ref>"
+    leases_ref: "<dhcpv6-lease-list-ref>"
+    lease_count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: dhcpv6_lease_query_returns_vals
+      input_ref: "<dhcpv6-lease-query-result-ref>"
+      expected_result: 'the device returns {"vals": [...]} rows; each IPv6 lease row carries ip, starts, ends and duid (no mac and no client-hostname, unlike the IPv4 sibling).'
+    - name: dhcpv6_lease_filter_is_applied
+      input_ref: "<dhcpv6-lease-filter-ref>"
+      expected_result: condition=all sends no intf or ip; condition=intf requires intf; condition=ip requires ip. Any other combination is rejected locally, because the device silently answers a full unfiltered list instead of reporting a bad filter.
+  summary_ref: "<dhcpv6-lease-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Query result and diagnostic references are available to the caller.
+  - The rows arrive under vals (the DHCPv6 server list uses data, but this lease endpoint uses vals); there is no count field and lease_count is the list length.
+  - Pagination is only sent when both pageNo and pageSize are given; pagination was measured as ineffective on the sibling IPv4 endpoint.
+  - An empty vals list is a valid observation (no active leases), not an error.
+tags:
+  - firewall
+  - dhcpv6
+  - lease
+  - monitor
+  - verification
+aliases:
+  - dhcpv6-lease
+  - dhcpv6-lease-monitor
+  - ipv6-dhcp-lease
+since_version: "1.21.0"

@@ -188,6 +188,20 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_abf_policy_args,
         ),
         CommandSpec(
+            name="verify-dns-resolution",
+            help="Resolve a domain from the firewall with its python3 DNS client and verify the answer over SSH.",
+            description="Send a UDP DNS query through the device python3 standard library and compare the answer against expected IPs, a required rcode, or the documented failure/NODATA semantics.",
+            handler=_run_verify_dns_resolution,
+            add_args=_add_dns_resolution_args,
+        ),
+        CommandSpec(
+            name="verify-ngfw-health",
+            help="Verify vpp/agent processes over SSH plus the web plane probe.",
+            description="pgrep vpp and agent over SSH and probe GET /api/v1/intf, reporting per-component results.",
+            handler=_run_verify_ngfw_health,
+            add_args=_add_verify_ngfw_health_args,
+        ),
+        CommandSpec(
             name="verify-iplink-etcd",
             help="Query iplink backend etcd config over SSH/Telnet (etcdctl get .../iplink/<name>).",
             description="Read an iplink entry's backend etcd config over SSH or Telnet.",
@@ -214,6 +228,90 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             description="Verify an iplink-group entry's reachability status key in etcd over SSH or Telnet.",
             handler=_run_verify_iplink_group_status_etcd,
             add_args=_add_verify_iplink_group_status_etcd_args,
+        ),
+        CommandSpec(
+            name="verify-nat-snat-etcd",
+            help="Query SNAT44 rule backend etcd config over SSH/Telnet (etcdctl get .../snat44/<id>).",
+            description="Read a SNAT44 rule's backend etcd config and optionally assert a substring.",
+            handler=_run_verify_nat_snat_etcd,
+            add_args=_add_verify_nat_snat_etcd_args,
+        ),
+        CommandSpec(
+            name="verify-nat-snat-vpp",
+            help="Query SNAT44 VPP tables over SSH/Telnet (vppctl show nat44 ...).",
+            description="Read a SNAT44-related VPP table (acl rule/static mappings/interfaces/addresses/sessions) and optionally assert a substring.",
+            handler=_run_verify_nat_snat_vpp,
+            add_args=_add_verify_nat_snat_vpp_args,
+        ),
+        CommandSpec(
+            name="verify-nat-dnat-etcd",
+            help="Query DNAT44 rule backend etcd config over SSH/Telnet (etcdctl get .../iterate/dnat/<id>).",
+            description="Read a DNAT44 rule's backend etcd config and optionally assert a substring.",
+            handler=_run_verify_nat_dnat_etcd,
+            add_args=_add_verify_nat_snat_etcd_args,
+        ),
+        CommandSpec(
+            name="verify-nat-static-etcd",
+            help="Query STATIC NAT rule backend etcd config over SSH/Telnet (etcdctl get .../staticnat44/<id>).",
+            description="Read a static NAT rule's backend etcd config and optionally assert a substring.",
+            handler=_run_verify_nat_static_etcd,
+            add_args=_add_verify_nat_snat_etcd_args,
+        ),
+        CommandSpec(
+            name="verify-nat-dnat44-etcd",
+            help="Query server-load backend etcd config over SSH/Telnet (etcdctl get .../dnat44/<id>).",
+            description="Read a server-load rule's backend etcd config and optionally assert a substring.",
+            handler=_run_verify_nat_dnat44_etcd,
+            add_args=_add_verify_nat_snat_etcd_args,
+        ),
+        CommandSpec(
+            name="verify-ippool-etcd",
+            help="Query NAT address-pool backend etcd config over SSH/Telnet (etcdctl get .../v1/ippool/<name>).",
+            description="Read a NAT address pool's backend etcd config and optionally assert a substring.",
+            handler=_run_verify_ippool_etcd,
+            add_args=_add_verify_ippool_args,
+        ),
+        CommandSpec(
+            name="verify-ippool-vpp",
+            help="Query a NAT address pool over SSH/Telnet (vppctl show ippool name <name>).",
+            description="Read a NAT address pool's VPP entry and optionally assert a substring.",
+            handler=_run_verify_ippool_vpp,
+            add_args=_add_verify_ippool_args,
+        ),
+        CommandSpec(
+            name="verify-ipmac-etcd",
+            help="Query the IP-MAC binding backend etcd table over SSH/Telnet (etcdctl get .../v1/ipmacbilist).",
+            description="Read the IP-MAC binding backend etcd table and optionally assert a substring.",
+            handler=_run_verify_ipmac_etcd,
+            add_args=_add_verify_ipmac_args,
+        ),
+        CommandSpec(
+            name="verify-ipmac-vpp",
+            help="Query IP-MAC bindings via VPP over SSH/Telnet (vppctl show acl-plugin macip acl).",
+            description="Read the IP-MAC binding VPP ACL table and optionally assert a substring.",
+            handler=_run_verify_ipmac_vpp,
+            add_args=_add_verify_ipmac_args,
+        ),
+        CommandSpec(
+            name="trace-clear",
+            help="Clear VPP trace buffer over SSH/Telnet (vppctl clear trace).",
+            description="Clear the VPP trace buffer before starting a new trace session.",
+            handler=_run_trace_clear,
+            add_args=_add_trace_basic_args,
+        ),
+        CommandSpec(
+            name="trace-add",
+            help="Start VPP packet tracing over SSH/Telnet (vppctl trace add <node> <count> [filters]).",
+            description="Add a VPP trace on a node (e.g. dpdk-input) with optional filters.",
+            handler=_run_trace_add,
+            add_args=_add_trace_add_args,
+        ),
+        CommandSpec(
+            name="trace-show",
+            help="Show VPP trace output over SSH/Telnet (vppctl show trace).",
+            description="Read the VPP trace output to inspect the packet path through nodes.",
+            handler=_run_trace_show,
+            add_args=_add_trace_basic_args,
         ),
     )
 
@@ -459,6 +557,61 @@ def _add_dns_diag_args(parser: argparse.ArgumentParser) -> None:
         choices=("ping", "traceroute"),
         required=True,
         help="Diagnostic command: ping -c 3 <domain> or traceroute <domain>.",
+    )
+
+
+def _add_dns_resolution_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (the DNS query runs in the Linux shell, not the FW CLI interactive shell).",
+    )
+    parser.add_argument(
+        "--domain",
+        required=True,
+        help="Domain name resolved by the firewall, e.g. example.com.",
+    )
+    parser.add_argument(
+        "--server",
+        help="DNS server queried by the on-device UDP client; omit to use the first nameserver in /etc/resolv.conf.",
+    )
+    parser.add_argument(
+        "--qtype",
+        default="A",
+        help="Query type: A, AAAA, CNAME, MX, TXT, NS, or PTR. Defaults to A.",
+    )
+    parser.add_argument(
+        "--expected-ip",
+        dest="expected_ip",
+        help="Comma-separated IPv4 addresses expected in the answer; or one of any, fail, 0.0.0.0, not-static, responsive.",
+    )
+    parser.add_argument(
+        "--expect-rcode",
+        dest="expect_rcode",
+        help="Require this DNS rcode, e.g. NOERROR, NXDOMAIN, or REFUSED.",
+    )
+    parser.add_argument(
+        "--query-timeout",
+        dest="query_timeout",
+        type=int,
+        default=3,
+        help="UDP query timeout in seconds (1-30). Defaults to 3.",
+    )
+
+
+def _add_verify_ngfw_health_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (process checks run in the Linux shell, not the FW CLI interactive shell).",
+    )
+    parser.add_argument(
+        "--install-status-ref",
+        dest="install_status_ref",
+        required=True,
+        help="Non-sensitive reference produced by the installation stage; echoed back as the idempotency key.",
     )
 
 
@@ -1438,6 +1591,658 @@ def _run_verify_iplink_group_status_etcd(args: argparse.Namespace) -> int:
                 credential_env=credential_env,
                 name=name,
                 state=state,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+# ── NAT44 SNAT 只读校验（etcd / vppctl）──────────────────
+
+
+NAT_SNAT_VPP_TABLE_CHOICES = (
+    "acl-rule",
+    "static-mappings",
+    "dnat-rule",
+    "interfaces",
+    "addresses",
+    "sessions",
+)
+
+
+def _add_verify_nat_snat_etcd_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--id",
+        dest="rule_id",
+        required=True,
+        help="SNAT44 rule id substituted into /vnf-agent/.../nat/v2/snat44/<id>.",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _run_verify_nat_snat_etcd(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_nat_snat_etcd_dry_run,
+        execute_verify_nat_snat_etcd,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        rule_id = getattr(args, "rule_id")
+        expect_substring = getattr(args, "expect_substring", None)
+        if not ctx.get("execute"):
+            result = build_verify_nat_snat_etcd_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                rule_id=rule_id,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_nat_snat_etcd(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                rule_id=rule_id,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_nat_snat_vpp_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--table",
+        choices=NAT_SNAT_VPP_TABLE_CHOICES,
+        default="acl-rule",
+        help="VPP NAT table to read. Defaults to acl-rule.",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the VPP output; mismatch raises STATE_MISMATCH.",
+    )
+    parser.add_argument(
+        "--expect-absent-substring",
+        help="Optional substring that must NOT appear in the VPP output; presence raises STATE_MISMATCH. "
+             "Used to assert a deleted/disabled NAT static mapping is gone.",
+    )
+
+
+def _run_verify_nat_snat_vpp(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_nat_snat_vpp_dry_run,
+        execute_verify_nat_snat_vpp,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        table = getattr(args, "table", "acl-rule")
+        expect_substring = getattr(args, "expect_substring", None)
+        expect_absent_substring = getattr(args, "expect_absent_substring", None)
+        if not ctx.get("execute"):
+            result = build_verify_nat_snat_vpp_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                table=table,
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_nat_snat_vpp(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                table=table,
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_nat_etcd_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_nat_dnat_etcd_dry_run,
+        execute_verify_nat_dnat_etcd,
+        build_verify_nat_static_etcd_dry_run,
+        execute_verify_nat_static_etcd,
+        build_verify_nat_dnat44_etcd_dry_run,
+        execute_verify_nat_dnat44_etcd,
+    )
+
+    funcs = {
+        "dnat": (build_verify_nat_dnat_etcd_dry_run, execute_verify_nat_dnat_etcd),
+        "static": (build_verify_nat_static_etcd_dry_run, execute_verify_nat_static_etcd),
+        "dnat44": (build_verify_nat_dnat44_etcd_dry_run, execute_verify_nat_dnat44_etcd),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        rule_id = getattr(args, "rule_id")
+        expect_substring = getattr(args, "expect_substring", None)
+        if not ctx.get("execute"):
+            result = build_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                rule_id=rule_id,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                rule_id=rule_id,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_nat_dnat_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_nat_etcd_family(args, "dnat")
+
+
+def _run_verify_nat_static_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_nat_etcd_family(args, "static")
+
+
+def _run_verify_nat_dnat44_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_nat_etcd_family(args, "dnat44")
+
+
+def _add_verify_ippool_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl/vppctl require root privileges).",
+    )
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="NAT address-pool name substituted into .../v1/ippool/<name> or show ippool name <name>.",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--path",
+        default=None,
+        help=(
+            "etcd key path. Defaults to /vnf-agent/vpp1/config/vpp/v1/ipmacbilist; "
+            "DUT3 (2026-11-10) actually stores per-entry keys under "
+            "/vnf-agent/vpp1/config/vpp/v1/ipmacbind/<name> — use --prefix to query them."
+        ),
+    )
+    parser.add_argument(
+        "--prefix",
+        action="store_true",
+        help="Query by prefix (--key-only/--print-value-only + --prefix) instead of an exact key.",
+    )
+    parser.add_argument(
+        "--keys-only",
+        action="store_true",
+        help="Only list matching etcd keys (implies --prefix).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _run_verify_ipmac_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_ipmac_etcd_dry_run,
+        execute_verify_ipmac_etcd,
+        build_verify_ipmac_vpp_dry_run,
+        execute_verify_ipmac_vpp,
+    )
+
+    funcs = {
+        "etcd": (build_verify_ipmac_etcd_dry_run, execute_verify_ipmac_etcd),
+        "vpp": (build_verify_ipmac_vpp_dry_run, execute_verify_ipmac_vpp),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        expect_substring = getattr(args, "expect_substring", None)
+        extra = {}
+        if kind == "etcd":
+            extra = {
+                "path": getattr(args, "path", None),
+                "prefix": bool(getattr(args, "prefix", False)),
+                "keys_only": bool(getattr(args, "keys_only", False)),
+            }
+        if not ctx.get("execute"):
+            result = build_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+                **extra,
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+                **extra,
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_ipmac_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_ipmac_family(args, "etcd")
+
+
+def _run_verify_ipmac_vpp(args: argparse.Namespace) -> int:
+    return _run_verify_ipmac_family(args, "vpp")
+
+
+def _add_trace_basic_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the trace output; mismatch raises STATE_MISMATCH.")
+    parser.add_argument(
+        "--not-expect-substring",
+        help="Optional substring that must NOT appear in the trace output; presence raises STATE_MISMATCH "
+             "(2026-11-11: IPMAC 优先级用例需要断言报文不经过 fwsession/policy 节点).")
+
+
+def _add_trace_add_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--node", default="dpdk-input", help="VPP node to trace (default dpdk-input).")
+    parser.add_argument("--count", type=int, default=1000, help="Max packets to trace (default 1000).")
+    parser.add_argument("--intf", help="Filter: interface name (intf <name>).")
+    parser.add_argument("--l2-mac", help="Filter: L2 MAC (l2_mac <mac>).")
+    parser.add_argument("--l3-proto", help="Filter: L3 protocol (l3_proto <proto>).")
+    parser.add_argument("--l3-ip", help="Filter: L3 IP (l3_ip <ip>).")
+    parser.add_argument("--src-ip", help="Filter: source IP (src_ip <ip>).")
+    parser.add_argument("--dst-ip", help="Filter: destination IP (dst_ip <ip>).")
+    parser.add_argument("--l4-port", help="Filter: L4 port (l4_port <port>).")
+    parser.add_argument("--src-port", help="Filter: source port (src_port <port>).")
+    parser.add_argument("--dst-port", help="Filter: destination port (dst_port <port>).")
+    parser.add_argument("--pkt-len", help="Filter: packet length range as '<start> <end>'.")
+
+
+def _run_trace_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_trace_add_dry_run,
+        execute_trace_add,
+        build_trace_clear_dry_run,
+        execute_trace_clear,
+        build_trace_show_dry_run,
+        execute_trace_show,
+    )
+
+    funcs = {
+        "clear": (build_trace_clear_dry_run, execute_trace_clear),
+        "add": (build_trace_add_dry_run, execute_trace_add),
+        "show": (build_trace_show_dry_run, execute_trace_show),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        base_kwargs = {
+            "base_url": ctx["base_url"],
+            "session_file": session_file,
+            "transport": getattr(args, "transport", DEFAULT_TRANSPORT),
+            "host": getattr(args, "host", None),
+            "port": getattr(args, "port", None),
+            "username": getattr(args, "username", None),
+            "timeout": float(ctx.get("timeout", 10.0)),
+        }
+        extra = {}
+        if kind == "show":
+            extra = {
+                "expect_substring": getattr(args, "expect_substring", None),
+                "not_expect_substring": getattr(args, "not_expect_substring", None),
+            }
+        elif kind == "add":
+            extra = {
+                "node": getattr(args, "node", None) or "dpdk-input",
+                "count": int(getattr(args, "count", 1000) or 1000),
+                "intf": getattr(args, "intf", None),
+                "l2_mac": getattr(args, "l2_mac", None),
+                "l3_proto": getattr(args, "l3_proto", None),
+                "l3_ip": getattr(args, "l3_ip", None),
+                "src_ip": getattr(args, "src_ip", None),
+                "dst_ip": getattr(args, "dst_ip", None),
+                "l4_port": getattr(args, "l4_port", None),
+                "src_port": getattr(args, "src_port", None),
+                "dst_port": getattr(args, "dst_port", None),
+                "pkt_len": getattr(args, "pkt_len", None),
+            }
+        if not ctx.get("execute"):
+            result = build_fn(**base_kwargs, credential_env=None, **extra)
+        else:
+            credential_env = (
+                getattr(args, "credential_env", None)
+                or _default_credential_env(getattr(args, "username", None))
+            )
+            result = execute_fn(**base_kwargs, credential_env=credential_env, **extra)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_trace_clear(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "clear")
+
+
+def _run_trace_add(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "add")
+
+
+def _run_trace_show(args: argparse.Namespace) -> int:
+    return _run_trace_family(args, "show")
+
+
+def _run_verify_ippool_family(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_ippool_etcd_dry_run,
+        execute_verify_ippool_etcd,
+        build_verify_ippool_vpp_dry_run,
+        execute_verify_ippool_vpp,
+    )
+
+    funcs = {
+        "etcd": (build_verify_ippool_etcd_dry_run, execute_verify_ippool_etcd),
+        "vpp": (build_verify_ippool_vpp_dry_run, execute_verify_ippool_vpp),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        name = getattr(args, "name")
+        expect_substring = getattr(args, "expect_substring", None)
+        if not ctx.get("execute"):
+            result = build_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                name=name,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_fn(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                name=name,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_ippool_etcd(args: argparse.Namespace) -> int:
+    return _run_verify_ippool_family(args, "etcd")
+
+
+def _run_verify_ippool_vpp(args: argparse.Namespace) -> int:
+    return _run_verify_ippool_family(args, "vpp")
+
+
+def _run_verify_dns_resolution(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_dns_resolution_dry_run,
+        execute_dns_resolution,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        domain = getattr(args, "domain")
+        server = getattr(args, "server", None)
+        qtype = getattr(args, "qtype")
+        expected_ip = _split_csv(getattr(args, "expected_ip", None))
+        expect_rcode = getattr(args, "expect_rcode", None)
+        query_timeout = getattr(args, "query_timeout", None)
+        username = getattr(args, "username", "root")
+        if not ctx.get("execute"):
+            result = build_dns_resolution_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                domain=domain,
+                server=server,
+                qtype=qtype,
+                expected_ip=expected_ip,
+                expect_rcode=expect_rcode,
+                query_timeout=query_timeout,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_dns_resolution(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                domain=domain,
+                server=server,
+                qtype=qtype,
+                expected_ip=expected_ip,
+                expect_rcode=expect_rcode,
+                query_timeout=query_timeout,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _split_csv(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [entry.strip() for entry in str(raw).split(",") if entry.strip()]
+
+
+def _run_verify_ngfw_health(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ngfw_health import (
+        build_verify_ngfw_health_dry_run,
+        execute_verify_ngfw_health,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        install_status_ref = getattr(args, "install_status_ref")
+        username = getattr(args, "username", "root")
+        if not ctx.get("execute"):
+            result = build_verify_ngfw_health_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                install_status_ref=install_status_ref,
+                username=username,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_verify_ngfw_health(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                install_status_ref=install_status_ref,
+                username=username,
                 timeout=float(ctx.get("timeout", 10.0)),
             )
         _write_output(_to_run_envelope(result), output_format)

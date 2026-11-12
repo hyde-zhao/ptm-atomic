@@ -1,0 +1,83 @@
+schema_version: "1.1"
+op_id: fw_query_system_log
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_query_system_log
+description: Query NGFW system-log entries with pagination and time window.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  page:
+    type: int
+    required: true
+    description: Query page number for the system-log query (1-based, positive).
+  size:
+    type: int
+    required: true
+    description: Query page size for the system-log query (positive).
+  timetype:
+    type: string
+    required: true
+    description: Time window preset; one of 1h, 24h, 7d, 1m, or custom.
+  starttime:
+    type: int
+    required: false
+    description: Positive Unix-second start timestamp; required when timetype is custom and must not exceed endtime.
+  endtime:
+    type: int
+    required: false
+    description: Positive Unix-second end timestamp; required when timetype is custom and must not precede starttime.
+  expect_substring:
+    type: string
+    required: false
+    description: Fail with STATE_MISMATCH unless at least one message on the returned page contains this substring.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Fail with STATE_MISMATCH if any message on the returned page contains this substring.
+inputs:
+  session_ref: "<session-ref>"
+  page: 1
+  size: 10
+  timetype: 1h
+  expect_substring: ""
+  expect_absent_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_log_ref: "<system-log-ref>"
+    count: 0
+    entry_count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - When timetype is custom, both starttime and endtime must be provided as positive Unix-second timestamps whose start does not exceed the end.
+postconditions:
+  - The response count is the total number of matching entries and vals holds the requested page.
+  - Substring assertions evaluate the messages on the returned page only; a match on another page requires requesting that page.
+  - System-log entries and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - monitor
+  - system_log
+  - diagnostics
+aliases:
+  - sys-log
+  - system-log
+  - systemlog
+since_version: "1.20.0"

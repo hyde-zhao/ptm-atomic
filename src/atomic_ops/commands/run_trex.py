@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 from typing import Any
 
@@ -92,6 +93,13 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_stop_capture_args,
                         ),
                         CommandSpec(
+                            name="send-arp",
+                            help="Send ARP requests from a TRex port.",
+                            description="Send ARP requests for one or more target IPs; pair with start-capture/stop-capture to assert replies.",
+                            handler=_run_send_arp,
+                            add_args=_add_send_arp_args,
+                        ),
+                        CommandSpec(
                             name="release-ports",
                             help="Release TRex ports previously acquired by a user.",
                             description="Release TRex ports held by a user_id (all or a subset).",
@@ -113,11 +121,57 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             add_args=_add_verify_ownership_args,
                         ),
                         CommandSpec(
+                            name="verify-health",
+                            help="Query trex-api health snapshot and verify engine reachability.",
+                            description=(
+                                "Composite-status health check: ASTF instance RPC probes, port "
+                                "link/status, running stateful streams and the runtime-state "
+                                "restore summary. Fails locally (STATE_INVALID style) unless "
+                                "status == 'ok'; use --allow-degraded to only read the snapshot."
+                            ),
+                            handler=_run_verify_health,
+                            add_args=_add_verify_health_args,
+                        ),
+                        CommandSpec(
                             name="config-stateful-interface",
                             help="Configure ASTF interfaces and learn gateway MACs.",
                             description="Configure ASTF IPv4 or IPv6 interfaces (set_l3_mode) and learn gateway MAC addresses via ARP.",
                             handler=_run_config_stateful_interface,
                             add_args=_add_config_stateful_interface_args,
+                        ),
+                        CommandSpec(
+                            name="config-stateful-virtual-interfaces",
+                            help="Create ASTF namespace virtual interfaces.",
+                            description=(
+                                "Create Linux namespace nodes (virtual interfaces) on ASTF ports. "
+                                "Service mode is enabled for the batch and restored afterwards."
+                            ),
+                            handler=_run_config_stateful_virtual_interfaces,
+                            add_args=_add_config_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="delete-stateful-virtual-interfaces",
+                            help="Delete ASTF namespace virtual interfaces.",
+                            description="Delete namespace nodes by port+mac (targeted remove_node).",
+                            handler=_run_delete_stateful_virtual_interfaces,
+                            add_args=_add_delete_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="verify-stateful-virtual-interfaces",
+                            help="Query ASTF namespace virtual interfaces.",
+                            description="Read namespace nodes and their IP/VLAN/MAC information.",
+                            handler=_run_verify_stateful_virtual_interfaces,
+                            add_args=_add_verify_stateful_virtual_interfaces_args,
+                        ),
+                        CommandSpec(
+                            name="resolve-stateful-gateway",
+                            help="Resolve ASTF gateways via ARP/ND.",
+                            description=(
+                                "Resolve explicit gateway targets via ARP (IPv4) or ND (IPv6) "
+                                "and return the DMAC for each target."
+                            ),
+                            handler=_run_resolve_stateful_gateway,
+                            add_args=_add_resolve_stateful_gateway_args,
                         ),
                         CommandSpec(
                             name="apply-stateful-template",
@@ -154,6 +208,20 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             ),
                             handler=_run_start_pcap_stream,
                             add_args=_add_start_pcap_stream_args,
+                        ),
+                        CommandSpec(
+                            name="switch-stateful-profile",
+                            help="Switch the ASTF profile and (re)start traffic.",
+                            description=(
+                                "Composite operation: idempotent stop, drain wait "
+                                "(settle-ms), apply any deployed ASTF template with "
+                                "tunables, then start stateful traffic. Use it to switch "
+                                "between templates (e.g. udp-dnat <-> http-simple) or to "
+                                "restart the same profile without a Transmitting-state "
+                                "apply failure. Apply failure aborts before start."
+                            ),
+                            handler=_run_switch_stateful_profile,
+                            add_args=_add_switch_stateful_profile_args,
                         ),
                         CommandSpec(
                             name="verify-stateful-metrics",
@@ -334,6 +402,19 @@ def _add_verify_loss_args(parser: argparse.ArgumentParser) -> None:
             "(0 and 100 stay strict; omitted = 0)."
         ),
     )
+    parser.add_argument(
+        "--stats-source",
+        choices=("auto", "flow_capture", "port_stats"),
+        default=None,
+        help=(
+            "Statistics source for loss verification. auto (default): flow-filtered "
+            "counters when capture ran, otherwise TRex port counters. flow_capture: "
+            "require flow-filtered counters (fail if capture did not run). port_stats: "
+            "force port counters, e.g. BVI forwarding where the capture filter matches "
+            "no business packets; mixes background packets and yields no rx_by_port "
+            "breakdown (mutually exclusive with --expect-ports)."
+        ),
+    )
 
 
 def _add_capture_common_args(parser: argparse.ArgumentParser) -> None:
@@ -381,6 +462,57 @@ def _add_stop_capture_args(parser: argparse.ArgumentParser) -> None:
                         help="At least one captured packet must have this destination MAC (case-insensitive). "
                              "Used for static-ARP DMAC-rewrite assertions; requires the capture port to be "
                              "acquired (promiscuous) or the frame to be broadcast.")
+    # 2026-10-26 DNAT P2：客户端本地断言（trex-api 不认这两个字段，故不下发，只在
+    # 拿到 packets[] 后本地判定；避免受 TG 部署版本影响）。
+    parser.add_argument("--check-no-arp", action="store_true", default=None,
+                        help="Client-side check: no ARP packets may be present in the capture.")
+    parser.add_argument("--check-arp-target-ips",
+                        help="Client-side check: comma-separated ARP target IPs; each must appear at least "
+                             "once among captured ARP packets.")
+    parser.add_argument("--check-arp-reply-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; each must appear at least "
+                             "once among captured ARP **replies** (arp_op=2). Use this after tg_send_arp to "
+                             "assert the DUT answered, without being confused by background ARP requests.")
+    parser.add_argument("--check-arp-request-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; each must appear at least "
+                             "once among captured ARP **requests** (arp_op=1, i.e. gratuitous ARP).")
+    parser.add_argument("--check-no-arp-request-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; none may appear among "
+                             "captured ARP requests (arp_op=1). Use to assert no gratuitous ARP was sent.")
+    parser.add_argument("--check-no-arp-reply-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; none may appear among "
+                             "captured ARP replies (arp_op=2). Use to assert the DUT did not answer ARP.")
+    # 2026-11-06 HA 主备 ARP：按 ARP 载荷 sender MAC 断言（arp_sender_mac）。
+    # 虚 MAC 场景下 eth_src 仍是物理 MAC、而 ARP 载荷 sender MAC 为虚 MAC，
+    # 故「只有主机响应」「虚 MAC 响应」必须看 arp_sender_mac 而非 eth_src。
+    parser.add_argument("--check-arp-reply-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; each must appear "
+                             "at least once among captured ARP replies (arp_op=2).")
+    parser.add_argument("--check-no-arp-reply-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; none may appear "
+                             "among captured ARP replies (arp_op=2). Use to assert the backup did not answer.")
+    parser.add_argument("--check-arp-request-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; each must appear "
+                             "at least once among captured ARP requests (arp_op=1, gratuitous ARP).")
+    parser.add_argument("--check-no-arp-request-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; none may appear "
+                             "among captured ARP requests (arp_op=1).")
+    parser.add_argument("--check-dst-ip-min",
+                        help="Client-side check: comma-separated 'IP=MIN' entries; each destination IP "
+                             "must appear at least MIN times among captured packets (load-balance nodes).")
+    parser.add_argument("--check-dst-ip-max",
+                        help="Client-side check: comma-separated 'IP=MAX' entries; each destination IP "
+                             "must appear at most MAX times among captured packets (removed node = 0).")
+    parser.add_argument("--check-dst-ip-count", type=int,
+                        help="Client-side check: exactly this many distinct destination IPs must appear "
+                             "among captured packets (server-load hash pinning / multi-node spread).")
+    parser.add_argument("--check-dst-ip-count-min", type=int,
+                        help="Client-side check: at least this many distinct destination IPs must appear "
+                             "among captured packets (pool address spread when the per-flow mapping is "
+                             "not deterministic across runs).")
+    parser.add_argument("--check-dst-ip-count-cidr",
+                        help="Restrict destination-IP counting to this CIDR (e.g. 11.1.1.0/24); "
+                             "background IPv6/broadcast packets outside the CIDR are ignored.")
     _add_payload_args(parser)
 
 
@@ -392,7 +524,52 @@ def _run_stop_capture(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_stop_capture")
 
 
+def _add_send_arp_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", required=True, help="Comma-separated TRex port IDs occupied by this operation.")
+    parser.add_argument("--txport", required=True, help="TRex port ID that transmits the ARP requests.")
+    parser.add_argument("--targets", required=True,
+                        help="Comma-separated target IPv4 addresses; one ARP request stream per target.")
+    parser.add_argument("--sender-ip", help="Sender IPv4 address (defaults to the configured TG interface IP).")
+    parser.add_argument("--sender-mac", help="Sender MAC override (defaults to the TRex port hardware MAC).")
+    parser.add_argument("--count", type=int, help="Packets per target (1-1000, default 3).")
+    parser.add_argument("--pps", type=int, help="Send rate in packets per second (1-10000, default 10).")
+    parser.add_argument("--vlan", type=int, help="Optional VLAN tag (1-4094).")
+    parser.add_argument(
+        "--mode",
+        choices=("arp", "nd"),
+        default=None,
+        help="arp (ARP request/reply) or nd (IPv6 neighbour advertisement). Defaults to arp.",
+    )
+    parser.add_argument(
+        "--opcode",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="ARP opcode: 1=request (default), 2=reply (spoofed). Only valid with --mode arp.",
+    )
+    parser.add_argument("--dst-mac", help="Ethernet destination MAC (default ff:ff:ff:ff:ff:ff).")
+    parser.add_argument("--dst-ip", help="IPv6 destination for --mode nd (defaults to each target).")
+    _add_payload_args(parser)
+
+
+def _run_send_arp(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_send_arp")
+
+
 def _add_verify_ownership_args(parser: argparse.ArgumentParser) -> None:
+    _add_payload_args(parser)
+
+
+def _add_verify_health_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-degraded",
+        action="store_true",
+        help=(
+            "Only read the health snapshot; do not fail when status is "
+            "degraded/down (default: require status == 'ok')."
+        ),
+    )
     _add_payload_args(parser)
 
 
@@ -416,17 +593,53 @@ def _add_config_stateful_interface_args(parser: argparse.ArgumentParser) -> None
     _add_payload_args(parser)
 
 
+def _add_config_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interfaces: port, mac, ip/gateway, ipv6/gwv6, vlan.")
+    _add_payload_args(parser)
+
+
+def _add_delete_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--interfaces", required=True,
+                        help="JSON array of virtual interface keys: port, mac.")
+    _add_payload_args(parser)
+
+
+def _add_verify_stateful_virtual_interfaces_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", default=None,
+                        help="Comma-separated logical port names to query (default: TE2_1,TE2_3).")
+    _add_payload_args(parser)
+
+
+def _add_resolve_stateful_gateway_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--targets", required=True,
+                        help="JSON array of targets: family, port, src_ip, gateway, vlan, src_mac, refresh.")
+    _add_payload_args(parser)
+
+
 def _add_apply_stateful_template_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
         "--template",
         required=True,
-        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services).",
+        help="Pre-defined ASTF template name (http-simple, http-multi, http-attack, ftp-auth, p2p-replay, dns-query, ftp-download, mixed-services, udp-dnat).",
     )
     parser.add_argument(
         "--tunables",
         default=None,
         help="JSON string of template-specific tunables (e.g. '{\"fsize\": 500}').",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports). "
+            "Kept separate from template tunables."
+        ),
     )
     _add_payload_args(parser)
 
@@ -455,6 +668,11 @@ def _add_start_custom_l7_stream_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help="JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports).",
+    )
     parser.add_argument(
         "--duration",
         type=int,
@@ -501,6 +719,52 @@ def _add_start_pcap_stream_args(parser: argparse.ArgumentParser) -> None:
     _add_payload_args(parser)
 
 
+def _add_switch_stateful_profile_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument(
+        "--template",
+        required=False,
+        default=None,
+        help=(
+            "Any ASTF template registered on trex-api (e.g. udp-dnat, http-simple, "
+            "mixed-services). Required unless --payload-json/--payload-file is given."
+        ),
+    )
+    parser.add_argument(
+        "--tunables",
+        default=None,
+        help=(
+            "JSON object of template-specific tunables, passed unchanged to "
+            "tg_apply_stateful_template (e.g. '{\"client_ip\":\"83.0.0.2\"}')."
+        ),
+    )
+    parser.add_argument("--mult", type=int, default=1, help="CPS multiplier (default 1).")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=30,
+        help="Duration in seconds (-1 = continuous until stopped). Defaults to 30.",
+    )
+    parser.add_argument(
+        "--scenario",
+        default=None,
+        help=(
+            "JSON object of scenario plan (mode=routed|nat; nat.vip/backend/ports), "
+            "passed to the apply step."
+        ),
+    )
+    parser.add_argument(
+        "--settle-ms",
+        type=int,
+        default=1500,
+        help=(
+            "Drain wait in milliseconds between the idempotent stop and apply "
+            "(0-10000, default 1500)."
+        ),
+    )
+    _add_payload_args(parser)
+
+
 def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
     _add_user_id_arg(parser)
     parser.add_argument(
@@ -508,6 +772,17 @@ def _add_verify_stateful_metrics_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="Maximum allowed loss ratio. If omitted, only returns stats.",
+    )
+    parser.add_argument(
+        "--port-max-loss",
+        type=float,
+        default=None,
+        help=(
+            "Maximum allowed PORT-level loss as a percentage (0-100), judged by "
+            "two-way per-port reconciliation (port0 tx vs port1 rx and vice "
+            "versa). Independent of --max-loss (L7 throughput). If omitted, the "
+            "port_loss diagnostic section is still returned but not judged."
+        ),
     )
     _add_payload_args(parser)
 
@@ -565,8 +840,28 @@ def _run_verify_ownership(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_verify_ownership")
 
 
+def _run_verify_health(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_health")
+
+
 def _run_config_stateful_interface(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_config_stateful_interface")
+
+
+def _run_config_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_config_stateful_virtual_interfaces")
+
+
+def _run_delete_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_delete_stateful_virtual_interfaces")
+
+
+def _run_verify_stateful_virtual_interfaces(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_verify_stateful_virtual_interfaces")
+
+
+def _run_resolve_stateful_gateway(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_resolve_stateful_gateway")
 
 
 def _run_apply_stateful_template(args: argparse.Namespace) -> int:
@@ -583,6 +878,10 @@ def _run_start_custom_l7_stream(args: argparse.Namespace) -> int:
 
 def _run_start_pcap_stream(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_start_pcap_stream")
+
+
+def _run_switch_stateful_profile(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_switch_stateful_profile")
 
 
 def _run_verify_stateful_metrics(args: argparse.Namespace) -> int:
@@ -634,6 +933,7 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
             )
+            _apply_local_capture_checks(op_id, args, result)
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
@@ -641,6 +941,267 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
             CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: dict[str, Any]) -> None:
+    """在客户端评估 trex-api 未支持的 capture 断言（2026-10-26 DNAT P2）。
+
+    trex-api 的 check_* 由服务端评估并回显 checks[]；新增断言需要升级 TG 服务，
+    而现场部署存在漂移（见 [[tg-trexapi-deploy-drift]]）。这里利用响应中已有的
+    packets[]（含 is_arp / arp_target_ip）在 CLI 侧判定，不影响既有 check_* 通道。
+    """
+    if op_id != "tg_stop_capture":
+        return
+    no_arp = getattr(args, "check_no_arp", None)
+    target_ips = getattr(args, "check_arp_target_ips", None)
+    reply_sender_ips = getattr(args, "check_arp_reply_sender_ips", None)
+    request_sender_ips = getattr(args, "check_arp_request_sender_ips", None)
+    no_request_sender_ips = getattr(args, "check_no_arp_request_sender_ips", None)
+    no_reply_sender_ips = getattr(args, "check_no_arp_reply_sender_ips", None)
+    reply_sender_macs = getattr(args, "check_arp_reply_sender_macs", None)
+    no_reply_sender_macs = getattr(args, "check_no_arp_reply_sender_macs", None)
+    request_sender_macs = getattr(args, "check_arp_request_sender_macs", None)
+    no_request_sender_macs = getattr(args, "check_no_arp_request_sender_macs", None)
+    dst_min = getattr(args, "check_dst_ip_min", None)
+    dst_max = getattr(args, "check_dst_ip_max", None)
+    dst_count = getattr(args, "check_dst_ip_count", None)
+    dst_count_min = getattr(args, "check_dst_ip_count_min", None)
+    if (not no_arp and not target_ips and not reply_sender_ips and not request_sender_ips
+            and not no_request_sender_ips and not no_reply_sender_ips
+            and not reply_sender_macs and not no_reply_sender_macs
+            and not request_sender_macs and not no_request_sender_macs
+            and not dst_min and not dst_max and dst_count is None
+            and dst_count_min is None):
+        return
+    data = result.get("response") or {}
+    packets = data.get("packets") or []
+    arp_packets = [p for p in packets if isinstance(p, dict) and p.get("is_arp")]
+    local_checks: list[dict[str, Any]] = result.setdefault("local_checks", [])
+    if no_arp:
+        if arp_packets:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains ARP packets but none were expected.",
+                {"op_id": op_id, "arp_count": len(arp_packets),
+                 "arp_target_ips": [p.get("arp_target_ip") for p in arp_packets]},
+            )
+        local_checks.append({"name": "no_arp", "passed": True, "expected": 0, "actual": 0})
+    if target_ips:
+        wanted = [item.strip() for item in str(target_ips).split(",") if item.strip()]
+        actual = [p.get("arp_target_ip") for p in arp_packets]
+        missing = [item for item in wanted if item not in actual]
+        if missing:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP target IP(s).",
+                {"op_id": op_id, "expected": wanted, "actual": actual, "missing": missing},
+            )
+        local_checks.append({"name": "arp_target_ips", "passed": True,
+                             "expected": wanted, "actual": actual})
+    if reply_sender_ips:
+        wanted_reply = [item.strip() for item in str(reply_sender_ips).split(",") if item.strip()]
+        reply_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 2]
+        missing_reply = [item for item in wanted_reply if item not in reply_senders]
+        if missing_reply:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP reply sender IP(s).",
+                {"op_id": op_id, "expected": wanted_reply,
+                 "actual": reply_senders, "missing": missing_reply},
+            )
+        local_checks.append({"name": "arp_reply_sender_ips", "passed": True,
+                             "expected": wanted_reply, "actual": reply_senders})
+    if request_sender_ips:
+        wanted_req = [item.strip() for item in str(request_sender_ips).split(",") if item.strip()]
+        request_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 1]
+        missing_req = [item for item in wanted_req if item not in request_senders]
+        if missing_req:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP request sender IP(s) (gratuitous ARP).",
+                {"op_id": op_id, "expected": wanted_req,
+                 "actual": request_senders, "missing": missing_req},
+            )
+        local_checks.append({"name": "arp_request_sender_ips", "passed": True,
+                             "expected": wanted_req, "actual": request_senders})
+    if no_request_sender_ips:
+        forbidden = [item.strip() for item in str(no_request_sender_ips).split(",") if item.strip()]
+        request_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 1]
+        hits = [item for item in forbidden if item in request_senders]
+        if hits:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP request sender IP(s) (gratuitous ARP should be absent).",
+                {"op_id": op_id, "forbidden": forbidden,
+                 "actual": request_senders, "hits": hits},
+            )
+        local_checks.append({"name": "no_arp_request_sender_ips", "passed": True,
+                             "expected": forbidden, "actual": request_senders})
+    if no_reply_sender_ips:
+        forbidden_reply = [item.strip() for item in str(no_reply_sender_ips).split(",") if item.strip()]
+        reply_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 2]
+        hits_reply = [item for item in forbidden_reply if item in reply_senders]
+        if hits_reply:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP reply sender IP(s) (DUT should not answer).",
+                {"op_id": op_id, "forbidden": forbidden_reply,
+                 "actual": reply_senders, "hits": hits_reply},
+            )
+        local_checks.append({"name": "no_arp_reply_sender_ips", "passed": True,
+                             "expected": forbidden_reply, "actual": reply_senders})
+    # 2026-11-06 HA：ARP 载荷 sender MAC 断言（虚 MAC 场景 eth_src 为物理 MAC，
+    # ARP 载荷 sender MAC 才是虚 MAC；备机不响应则其物理 MAC 不应出现在应答中）。
+    if reply_sender_macs:
+        wanted_macs = [m.strip().lower() for m in str(reply_sender_macs).split(",") if m.strip()]
+        reply_macs = [str(p.get("arp_sender_mac") or "").lower()
+                      for p in arp_packets if p.get("arp_op") == 2]
+        missing_macs = [m for m in wanted_macs if m not in reply_macs]
+        if missing_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP reply sender MAC(s).",
+                {"op_id": op_id, "expected": wanted_macs,
+                 "actual": reply_macs, "missing": missing_macs},
+            )
+        local_checks.append({"name": "arp_reply_sender_macs", "passed": True,
+                             "expected": wanted_macs, "actual": reply_macs})
+    if no_reply_sender_macs:
+        forbidden_macs = [m.strip().lower() for m in str(no_reply_sender_macs).split(",") if m.strip()]
+        reply_macs = [str(p.get("arp_sender_mac") or "").lower()
+                      for p in arp_packets if p.get("arp_op") == 2]
+        hits_macs = [m for m in forbidden_macs if m in reply_macs]
+        if hits_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP reply sender MAC(s) (backup must not answer).",
+                {"op_id": op_id, "forbidden": forbidden_macs,
+                 "actual": reply_macs, "hits": hits_macs},
+            )
+        local_checks.append({"name": "no_arp_reply_sender_macs", "passed": True,
+                             "expected": forbidden_macs, "actual": reply_macs})
+    if request_sender_macs:
+        wanted_req_macs = [m.strip().lower() for m in str(request_sender_macs).split(",") if m.strip()]
+        request_macs = [str(p.get("arp_sender_mac") or "").lower()
+                        for p in arp_packets if p.get("arp_op") == 1]
+        missing_req_macs = [m for m in wanted_req_macs if m not in request_macs]
+        if missing_req_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP request sender MAC(s) (gratuitous ARP).",
+                {"op_id": op_id, "expected": wanted_req_macs,
+                 "actual": request_macs, "missing": missing_req_macs},
+            )
+        local_checks.append({"name": "arp_request_sender_macs", "passed": True,
+                             "expected": wanted_req_macs, "actual": request_macs})
+    if no_request_sender_macs:
+        forbidden_req_macs = [m.strip().lower() for m in str(no_request_sender_macs).split(",") if m.strip()]
+        request_macs = [str(p.get("arp_sender_mac") or "").lower()
+                        for p in arp_packets if p.get("arp_op") == 1]
+        hits_req_macs = [m for m in forbidden_req_macs if m in request_macs]
+        if hits_req_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP request sender MAC(s).",
+                {"op_id": op_id, "forbidden": forbidden_req_macs,
+                 "actual": request_macs, "hits": hits_req_macs},
+            )
+        local_checks.append({"name": "no_arp_request_sender_macs", "passed": True,
+                             "expected": forbidden_req_macs, "actual": request_macs})
+    if dst_min or dst_max or dst_count is not None or dst_count_min is not None:
+        counts: dict[str, int] = {}
+        cidr_raw = getattr(args, "check_dst_ip_count_cidr", None)
+        count_cidr = None
+        if cidr_raw:
+            try:
+                count_cidr = ipaddress.ip_network(str(cidr_raw), strict=False)
+            except ValueError as exc:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "check_dst_ip_count_cidr must be a valid CIDR.",
+                    {"op_id": op_id, "value": cidr_raw},
+                ) from exc
+        for p in packets:
+            if isinstance(p, dict):
+                ip = p.get("dst_ip")
+                if not ip:
+                    continue
+                if count_cidr is not None:
+                    try:
+                        if ipaddress.ip_address(ip) not in count_cidr:
+                            continue
+                    except ValueError:
+                        continue
+                counts[ip] = counts.get(ip, 0) + 1
+
+        def _parse_pairs(raw: str) -> list[tuple[str, int]]:
+            pairs: list[tuple[str, int]] = []
+            for item in str(raw).split(","):
+                item = item.strip()
+                if not item:
+                    continue
+                if "=" not in item:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture checks must use IP=COUNT entries.",
+                        {"op_id": op_id, "entry": item},
+                    )
+                ip, _, count = item.partition("=")
+                try:
+                    pairs.append((ip.strip(), int(count)))
+                except ValueError as exc:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "Destination-IP capture check count is not an integer.",
+                        {"op_id": op_id, "entry": item},
+                    ) from exc
+            return pairs
+
+        if dst_min:
+            wanted_min = _parse_pairs(dst_min)
+            low = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_min
+                   if counts.get(ip, 0) < n]
+            if low:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture is missing expected destination-IP packets.",
+                    {"op_id": op_id, "expected_min": wanted_min, "actual": counts,
+                     "below_min": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in low]},
+                )
+            local_checks.append({"name": "dst_ip_min", "passed": True,
+                                 "expected": wanted_min, "actual": counts})
+        if dst_max:
+            wanted_max = _parse_pairs(dst_max)
+            high = [(ip, n, counts.get(ip, 0)) for ip, n in wanted_max
+                    if counts.get(ip, 0) > n]
+            if high:
+                raise RunnerError(
+                    "STATE_MISMATCH",
+                    "Capture has more packets than expected for a destination IP.",
+                    {"op_id": op_id, "expected_max": wanted_max, "actual": counts,
+                     "above_max": [{"ip": ip, "expected": n, "actual": a} for ip, n, a in high]},
+                )
+            local_checks.append({"name": "dst_ip_max", "passed": True,
+                                 "expected": wanted_max, "actual": counts})
+        if dst_count is not None and len(counts) != dst_count:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture destination-IP distinct count does not match.",
+                {"op_id": op_id, "expected_count": dst_count, "actual": counts},
+            )
+        if dst_count is not None:
+            local_checks.append({"name": "dst_ip_count", "passed": True,
+                                 "expected": dst_count, "actual": len(counts)})
+        if dst_count_min is not None and len(counts) < dst_count_min:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture destination-IP distinct count is below minimum.",
+                {"op_id": op_id, "expected_min_count": dst_count_min,
+                 "actual_count": len(counts), "actual": counts},
+            )
+        if dst_count_min is not None:
+            local_checks.append({"name": "dst_ip_count_min", "passed": True,
+                                 "expected_min": dst_count_min, "actual": len(counts)})
 
 
 def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
@@ -675,6 +1236,19 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
                     if key == "check_arp_sender_ips" and isinstance(value, str):
                         value = [item.strip() for item in value.split(",") if item.strip()]
                     params[key] = value
+        return params
+    if op_id == "tg_send_arp":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "ports": _parse_ports(getattr(args, "ports", "")),
+            "txport": getattr(args, "txport", None),
+            "targets": [item.strip() for item in str(getattr(args, "targets", "")).split(",") if item.strip()],
+        }
+        for key in ("sender_ip", "sender_mac", "count", "pps", "vlan",
+                    "mode", "opcode", "dst_mac", "dst_ip"):
+            value = getattr(args, key, None)
+            if value is not None:
+                params[key] = value
         return params
     if op_id == "tg_query_port_status":
         params: dict[str, Any] = {"user_id": getattr(args, "user_id", "default")}
@@ -726,6 +1300,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             tolerance = getattr(args, "tolerance", None)
             if tolerance is not None:
                 params["tolerance"] = tolerance
+            stats_source = getattr(args, "stats_source", None)
+            if stats_source is not None:
+                params["stats_source"] = stats_source
         return params
     if op_id == "tg_delete_traffic_template":
         return {"user_id": getattr(args, "user_id", "default"), "template": getattr(args, "template", None)}
@@ -733,6 +1310,27 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         return {
             "user_id": getattr(args, "user_id", "default"),
             "interfaces": _parse_interfaces(getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_config_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_delete_stateful_virtual_interfaces":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "interfaces": _parse_json_list("interfaces", getattr(args, "interfaces", "")),
+        }
+    if op_id == "tg_verify_stateful_virtual_interfaces":
+        params = {"user_id": getattr(args, "user_id", "default")}
+        ports_str = getattr(args, "ports", None)
+        if ports_str:
+            params["ports"] = _parse_ports(ports_str)
+        return params
+    if op_id == "tg_resolve_stateful_gateway":
+        return {
+            "user_id": getattr(args, "user_id", "default"),
+            "targets": _parse_json_list("targets", getattr(args, "targets", "")),
         }
     if op_id == "tg_apply_stateful_template":
         params: dict[str, Any] = {
@@ -742,6 +1340,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = json.loads(tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_start_stateful_stream":
         return {
@@ -759,6 +1360,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
         tunables_str = getattr(args, "tunables", None)
         if tunables_str:
             params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
         return params
     if op_id == "tg_start_pcap_stream":
         return {
@@ -770,12 +1374,32 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "client_ip": getattr(args, "client_ip", None),
             "server_ip": getattr(args, "server_ip", None),
         }
+    if op_id == "tg_switch_stateful_profile":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "template": getattr(args, "template", None),
+            "mult": getattr(args, "mult", 1),
+            "duration": getattr(args, "duration", 30),
+            "settle_ms": getattr(args, "settle_ms", 1500),
+        }
+        tunables_str = getattr(args, "tunables", None)
+        if tunables_str:
+            params["tunables"] = _parse_json_object("tunables", tunables_str)
+        scenario_str = getattr(args, "scenario", None)
+        if scenario_str:
+            params["scenario"] = _parse_json_object("scenario", scenario_str)
+        return params
     if op_id == "tg_verify_stateful_metrics":
         params = {"user_id": getattr(args, "user_id", "default")}
         max_loss = getattr(args, "max_loss", None)
         if max_loss is not None:
             params["max_loss"] = max_loss
+        port_max_loss = getattr(args, "port_max_loss", None)
+        if port_max_loss is not None:
+            params["port_max_loss"] = port_max_loss
         return params
+    if op_id == "tg_verify_health":
+        return {"require_ok": not getattr(args, "allow_degraded", False)}
     if op_id in {"tg_stop_stateful_stream", "tg_delete_stateful_template"}:
         return {"user_id": getattr(args, "user_id", "default")}
     return {}
@@ -841,6 +1465,24 @@ def _parse_json_object(field: str, value: str) -> dict[str, Any]:
             "RUNNER_VALIDATION_FAILED",
             f"{field} must be a JSON object.",
             {"field": field, "type": type(parsed).__name__},
+        )
+    return parsed
+
+
+def _parse_json_list(field: str, value: str) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array.",
+            {"field": field, "reason": exc.msg},
+        ) from exc
+    if not isinstance(parsed, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            f"{field} must be a JSON array of objects.",
+            {"field": field},
         )
     return parsed
 

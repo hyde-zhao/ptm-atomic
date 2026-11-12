@@ -36,7 +36,7 @@ returns:
       applied_ref: "<dns-proxy-server-batch-delete-result-ref>"
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
-idempotent: true
+idempotent: false
 side_effect: destructive
 timeout_ms: 30000
 error_types:

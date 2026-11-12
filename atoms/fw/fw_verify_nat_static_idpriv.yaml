@@ -1,0 +1,77 @@
+schema_version: "1.1"
+op_id: fw_verify_nat_static_idpriv
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_nat_static_idpriv
+description: Query the static NAT priority id sequence through /api/v1/staticidpriv.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be nat for this operation.
+  page:
+    type: int
+    required: false
+    description: Positive page number (default 1).
+  size:
+    type: int
+    required: false
+    description: Positive page size (default 300).
+  nat_type:
+    type: string
+    required: false
+    description: NAT protocol type; only nat44 is supported.
+  expect_order:
+    type: json
+    required: false
+    description: Optional full ordered rule-id list; mismatch raises STATE_MISMATCH.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: nat
+  page: 1
+  size: 300
+  nat_type: nat44
+  expect_order: []
+side_effect: observation
+returns:
+  status: success
+  data:
+    order: ["5", "1", "2"]
+    count: 3
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - UNKNOWN_ERROR
+verification:
+  kind: capacity_domain
+  rules:
+    - name: nat_static_idpriv_returns_order
+      input_ref: "<nat-static-idpriv-query-result-ref>"
+      expected_result: The device returns count and vals as an ordered list of rule-id strings.
+  summary_ref: "<nat-static-idpriv-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - The ordered rule-id list mirrors the order of GET /api/v1/natstatic vals[].
+tags:
+  - firewall
+  - nat
+  - static
+  - priority
+  - verification
+aliases:
+  - nat-static-idpriv
+  - nat-static-priority-verify
+since_version: "1.8.1"

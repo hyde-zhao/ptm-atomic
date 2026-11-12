@@ -11,6 +11,7 @@ five-tuple is reused across runs.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -68,6 +69,10 @@ def build_session_verify_dry_run(
     filters: dict[str, Any],
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
+    expect_min_count: int | None = None,
+    expect_max_count: int | None = None,
 ) -> dict[str, Any]:
     method, path = SESSION_ENDPOINTS["fw_verify_session"]
     return {
@@ -81,6 +86,10 @@ def build_session_verify_dry_run(
             "content_type": "application/json",
             "payload": None,
         },
+        "expect_substring": expect_substring,
+        "expect_absent_substring": expect_absent_substring,
+        "expect_min_count": expect_min_count,
+        "expect_max_count": expect_max_count,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -98,6 +107,10 @@ def execute_session_verify(
     filters: dict[str, Any],
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
+    expect_absent_substring: str | None = None,
+    expect_min_count: int | None = None,
+    expect_max_count: int | None = None,
 ) -> dict[str, Any]:
     _validate_positive_int("page", page)
     _validate_positive_int("size", size)
@@ -143,6 +156,58 @@ def execute_session_verify(
     }
     # 兑现 atom returns.data 契约：提取会话摘要（含 rxzone/txzone 安全域字段）。
     result.update(_extract_session_summary(response_payload))
+    if expect_substring or expect_absent_substring:
+        haystack = json.dumps(response_payload, ensure_ascii=False)
+        if expect_substring and expect_substring not in haystack:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Session query response does not contain the expected substring.",
+                {
+                    "op_id": "fw_verify_session",
+                    "expect_substring": expect_substring,
+                    "response_excerpt": haystack[:2000],
+                },
+            )
+        if expect_absent_substring and expect_absent_substring in haystack:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Session query response contains the substring that was expected to be absent.",
+                {
+                    "op_id": "fw_verify_session",
+                    "expect_absent_substring": expect_absent_substring,
+                    "response_excerpt": haystack[:2000],
+                },
+            )
+        result["expect_substring"] = expect_substring
+        result["expect_absent_substring"] = expect_absent_substring
+        result["matched"] = True
+    # 数值关联断言：服务器负载多节点分担无法用固定比例断言，用例按
+    # natdip 过滤后用 count 下限/上限收敛（2026-10-26 服务器负载 P2）。
+    if expect_min_count is not None or expect_max_count is not None:
+        observed = response_payload.get("count") if isinstance(response_payload, dict) else None
+        if not isinstance(observed, int):
+            raise RunnerError(
+                "RUNNER_RESPONSE_INVALID",
+                "Session query response has no integer count for count assertions.",
+                {"op_id": "fw_verify_session", "count": observed},
+            )
+        if expect_min_count is not None and observed < expect_min_count:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Session query count is below the expected minimum.",
+                {"op_id": "fw_verify_session", "count": observed,
+                 "expect_min_count": expect_min_count},
+            )
+        if expect_max_count is not None and observed > expect_max_count:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Session query count exceeds the expected maximum.",
+                {"op_id": "fw_verify_session", "count": observed,
+                 "expect_max_count": expect_max_count},
+            )
+        result["expect_min_count"] = expect_min_count
+        result["expect_max_count"] = expect_max_count
+        result["count_matched"] = True
     return result
 
 

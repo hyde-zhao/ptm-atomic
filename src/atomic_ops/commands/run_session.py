@@ -61,6 +61,31 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--action", default="", help="Session action filter (permit/deny).")
     parser.add_argument("--policy-id", default="", help="Policy id filter.")
     parser.add_argument("--app-name", default="", help="Application name filter.")
+    # 转换后五元组过滤（sessioninfo 原生支持 natsip/natdip/natsport/natdport）：
+    # SNAT/DNAT 转换结果断言需要按转换后地址精确收敛到被测流。
+    parser.add_argument("--natsip", default="", help="Post-NAT source address filter.")
+    parser.add_argument("--natdip", default="", help="Post-NAT destination address filter.")
+    parser.add_argument("--natsport", type=int, default=0, help="Post-NAT source port filter (0 = no filter).")
+    parser.add_argument("--natdport", type=int, default=0, help="Post-NAT destination port filter (0 = no filter).")
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the JSON-serialized session response; mismatch raises STATE_MISMATCH.",
+    )
+    parser.add_argument(
+        "--expect-absent-substring",
+        help="Optional substring that must NOT appear in the JSON-serialized session response; presence raises STATE_MISMATCH.",
+    )
+    parser.add_argument(
+        "--expect-min-count",
+        type=int,
+        help="Optional lower bound for the session response count; fewer matches raise STATE_MISMATCH. "
+             "Use with filters (e.g. --natdip) to assert per-node load distribution.",
+    )
+    parser.add_argument(
+        "--expect-max-count",
+        type=int,
+        help="Optional upper bound for the session response count; more matches raise STATE_MISMATCH.",
+    )
 
 
 def _add_clear_args(parser: argparse.ArgumentParser) -> None:
@@ -92,8 +117,16 @@ def _run_verify(args: argparse.Namespace) -> int:
                 "action": getattr(args, "action", ""),
                 "policyId": getattr(args, "policy_id", ""),
                 "appName": getattr(args, "app_name", ""),
+                "natsip": getattr(args, "natsip", ""),
+                "natdip": getattr(args, "natdip", ""),
+                "natsport": getattr(args, "natsport", 0),
+                "natdport": getattr(args, "natdport", 0),
             }
         )
+        expect_substring = getattr(args, "expect_substring", None)
+        expect_absent_substring = getattr(args, "expect_absent_substring", None)
+        expect_min_count = getattr(args, "expect_min_count", None)
+        expect_max_count = getattr(args, "expect_max_count", None)
 
         if not ctx.get("execute"):
             result = build_session_verify_dry_run(
@@ -102,6 +135,10 @@ def _run_verify(args: argparse.Namespace) -> int:
                 page=page, size=size, is_ip6=is_ip6, filters=filters,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
+                expect_min_count=expect_min_count,
+                expect_max_count=expect_max_count,
             )
         else:
             result = execute_session_verify(
@@ -110,6 +147,10 @@ def _run_verify(args: argparse.Namespace) -> int:
                 page=page, size=size, is_ip6=is_ip6, filters=filters,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
+                expect_min_count=expect_min_count,
+                expect_max_count=expect_max_count,
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0

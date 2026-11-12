@@ -1,0 +1,117 @@
+schema_version: "1.1"
+op_id: tg_switch_stateful_profile
+device_type: tg
+description: >-
+  Switch the ASTF profile and (re)start traffic: idempotent stop, drain wait,
+  apply any template, then start.
+adapter_contract_ref: adapters/trex/default.yaml#/operations/tg_switch_stateful_profile
+parameters:
+  user_id:
+    type: string
+    required: false
+    description: TRex multi-user owner id. Defaults to "default".
+  template:
+    type: string
+    required: true
+    description: >-
+      Any ASTF template registered on trex-api (e.g. udp-dnat, http-simple,
+      mixed-services). The runner keeps no template whitelist; an unknown name
+      fails at the apply step with the service's RESOURCE_NOT_FOUND.
+  tunables:
+    type: json
+    required: false
+    description: >-
+      Template-specific tunables JSON object, passed unchanged to
+      tg_apply_stateful_template.
+  scenario:
+    type: json
+    required: false
+    description: >-
+      Scenario plan JSON object (mode=routed|nat; nat.vip/backend/ports).
+      Kept separate from template tunables. transparent is reserved for STL.
+  mult:
+    type: int
+    required: false
+    description: CPS multiplier. Defaults to 1.
+  duration:
+    type: int
+    required: false
+    description: >-
+      Run duration in seconds. >0 = timed, -1 = continuous until stop.
+      Defaults to 30.
+  settle_ms:
+    type: int
+    required: false
+    description: >-
+      Drain wait in milliseconds between the idempotent stop and apply
+      (0-10000, default 1500). The ASTF engine may still report
+      "Invalid state: Transmitting" right after stop; the runner waits this
+      long, and retries apply once after another wait if that state error
+      occurs.
+returns:
+  status: success
+  data:
+    user_id: default
+    template: udp-dnat
+    tunables:
+      client_ip: 83.0.0.2
+      nflows: 100
+    mult: 1
+    duration: -1
+    settle_ms: 1500
+    stop:
+      op_id: tg_stop_stateful_stream
+      status: success
+      status_code: 200
+      response:
+        user_id: default
+        stopped: true
+    apply:
+      op_id: tg_apply_stateful_template
+      status: success
+      status_code: 200
+      response:
+        template: udp-dnat
+        status: applied
+    start:
+      op_id: tg_start_stateful_stream
+      status: success
+      status_code: 200
+      response:
+        state: running
+  error_type: INVALID_PARAM
+  diag_snapshot_ref: ""
+idempotent: false
+side_effect: traffic_runtime
+rollback_strategy:
+  type: inverse_op
+  op_id: tg_stop_stateful_stream
+  snapshot_required: false
+  required_inputs:
+    - user_id
+  notes: Stop terminates the stateful stream and clears runtime state.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 60000
+error_types:
+  - INVALID_PARAM
+  - RESOURCE_NOT_FOUND
+  - STATE_MISMATCH
+  - DEVICE_UNREACHABLE
+  - TIMEOUT
+  - INTERNAL_ERROR
+preconditions:
+  - ASTF interfaces have been configured via tg_config_stateful_interface.
+  - The trex-astf.service is running and its RPC port is reachable.
+postconditions:
+  - Any previous stateful stream for the user is stopped.
+  - The requested ASTF profile is loaded and stateful traffic is running.
+  - If the apply step fails, no start request is sent.
+tags:
+  - traffic
+  - trex
+  - stateful
+  - stream
+  - profile
+  - composite
+since_version: "1.11.0"

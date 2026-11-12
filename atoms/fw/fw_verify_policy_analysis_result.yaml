@@ -1,0 +1,82 @@
+schema_version: "1.1"
+op_id: fw_verify_policy_analysis_result
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_policy_analysis_result
+description: Verify policy-analysis summary counts (GET /api/v1/policy_analysis/result?module_name=).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module_name:
+    type: string
+    required: true
+    description: Analysis module; SNAT44 is ip4snat.
+  expect_redundancy_count:
+    type: int
+    required: false
+    description: Expected redundancy_count.
+  expect_hide_count:
+    type: int
+    required: false
+    description: Expected hide_count.
+  expect_merge_count:
+    type: int
+    required: false
+    description: Expected merge_count.
+  expect_expiration_count:
+    type: int
+    required: false
+    description: Expected expiration_count.
+  expect_ignore_count:
+    type: int
+    required: false
+    description: Expected ignore_count.
+  expect_disable_count:
+    type: int
+    required: false
+    description: Expected disable_count.
+  expect_missed_count:
+    type: int
+    required: false
+    description: Expected missed_count.
+  expect_conflict_count:
+    type: int
+    required: false
+    description: Expected conflict_count.
+inputs:
+  session_ref: "<session-ref>"
+  module_name: ip4snat
+side_effect: observation
+returns:
+  status: success
+  data:
+    module_name: ip4snat
+    counts:
+      redundancy_count: 0
+      hide_count: 0
+      merge_count: 0
+      expiration_count: 0
+      ignore_count: 0
+      disable_count: 0
+      missed_count: 0
+      conflict_count: 0
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+tags:
+  - firewall
+  - policy
+  - analysis
+aliases:
+  - policy-analysis-result

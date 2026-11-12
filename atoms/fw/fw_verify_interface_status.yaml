@@ -1,0 +1,83 @@
+schema_version: "1.1"
+op_id: fw_verify_interface_status
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_interface_status
+description: Query interface runtime status, counters and client DHCP/DHCPv6 leases through GET /api/v1/intf?intfStats=true.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be interface_status for this operation.
+  page:
+    type: int
+    required: false
+    description: Optional positive page number for the status query.
+  size:
+    type: int
+    required: false
+    description: Optional positive page size for the status query.
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: interface_status
+  page: 1
+  size: 40
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<interface-status-ref>"
+    interface_status_ref: "<interface-status-list-ref>"
+    interface_count: 0
+    client_lease_count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+verification:
+  kind: capacity_domain
+  rules:
+    - name: interface_status_query_carries_intf_stats
+      input_ref: "<interface-status-query-ref>"
+      expected_result: The request is GET /api/v1/intf with intfStats=true. Without intfStats the device omits the whole stat block, so the lease data would silently be missing.
+    - name: interface_status_rows_are_flat
+      input_ref: "<interface-status-query-result-ref>"
+      expected_result: 'Each vals row is a flat interface object identified by name (there is no id/val wrapper on this GET) and carries stat with is_admin_state_up, is_link_state_up, rx/tx counters, dhcp_lease and dhcpv6_lease.'
+    - name: client_lease_objects_are_empty_when_absent
+      input_ref: "<interface-status-lease-ref>"
+      expected_result: 'dhcp_lease and dhcpv6_lease are empty objects, not null, when the interface holds no dynamic client lease; a DHCP client carries host_ip_address/lease_lifetime (IPv4) or address/validtime/duid (IPv6).'
+  summary_ref: "<interface-status-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Interface status rows and diagnostic references are available to the caller.
+  - intfStats is fixed to true by this operation and is not caller-controlled.
+  - GET without page and size returns every interface (count is the total); page=N&size=M returns that page of vals while count keeps the total (measured 2026-11-09).
+  - interface_count is the length of vals; client_lease_count counts interfaces whose stat carries a non-empty dhcp_lease or dhcpv6_lease.
+  - An empty vals list is a valid observation (no interfaces returned), not an error.
+tags:
+  - firewall
+  - interface
+  - status
+  - monitor
+  - dhcp
+  - dhcpv6
+  - verification
+aliases:
+  - interface-status
+  - interface-stats
+  - interface-lease-status
+since_version: "1.22.0"

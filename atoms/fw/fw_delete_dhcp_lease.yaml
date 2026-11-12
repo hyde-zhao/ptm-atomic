@@ -1,0 +1,82 @@
+schema_version: "1.1"
+op_id: fw_delete_dhcp_lease
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_dhcp_lease
+description: Delete one IPv4 DHCP lease by address through POST /api/v1/batchv2.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be dhcp for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Single IPv4 lease address, in the ip field. The address is validated as IPv4
+      locally and sent as a one-element body.id list inside one DELETE batch item
+      whose resource is /api/v1/dhcpreleaseip. Exactly one address is accepted per
+      call: the device silently drops every id after the first when several share
+      one body.id list, and an empty list or a string id makes the management
+      service answer 502.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: dhcp
+  params:
+    ip: 3.3.7.10
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    status_code: 200
+    ip: 3.3.7.10
+    batch_ids:
+      - 3.3.7.10
+    response_ref: "<dhcp-lease-delete-result-ref>"
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: >-
+    A released lease cannot be restored through this repository. The client
+    re-acquires an address from the DHCP server, so the recovered state is a new
+    lease, not the pre-delete lease.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: medium
+  categories:
+    - dhcp
+    - capacity_domain
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - 'The device accepted the batch request and answered {"BatchResult": [{"id": "<ip>", "data": "success"}]}.'
+  - 'Success confirms only that the request was accepted, not that a lease was deleted. Measured on 2026-11-11: deleting a live lease (3.3.7.10) removed it from the lease list immediately, but a repeat delete, an address that never existed, and (on the same endpoint) an IPv6 address each also answered 200 with data success, so confirm the effect with fw_verify_dhcp_lease.'
+  - 'The batch item carries a single-element body.id list. Two ids in one item make the device echo only the first and silently omit the rest, so this operation never sends more than one address; call it once per address.'
+  - 'The runner rejects an empty address, a malformed address and an address of the other family before any request leaves. An empty id list or a string id crashes the management service (nginx 502), which is why those shapes never reach the device.'
+tags:
+  - firewall
+  - dhcp
+  - lease
+  - delete
+  - monitor
+aliases:
+  - dhcp-lease-delete
+  - delete-dhcp-lease
+  - release-dhcp-lease-by-ip
+since_version: "1.22.0"

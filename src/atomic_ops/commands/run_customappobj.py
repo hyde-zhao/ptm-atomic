@@ -113,6 +113,23 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="istagcustom filter, 0 for preset application tree, 1 for custom tags (default 0).",
     )
+    parser.add_argument(
+        "--app-id",
+        default="",
+        help=(
+            "按应用 id 本地过滤（AppCustom/AppStatic 两类中的条目）；空=不过滤。"
+            "设备 API 的 searchkeyword 只匹配名称，不支持按 id 检索，故 id 过滤在 runner 本地完成。"
+        ),
+    )
+    parser.add_argument(
+        "--scope",
+        choices=("custom", "preset", "all"),
+        default="all",
+        help=(
+            "应用范围本地过滤：custom=AppCustom（自定义应用）；preset=AppClass/AppGroup/AppStatic"
+            "（预定义应用树）；all=全部四类（默认）。"
+        ),
+    )
 
 
 def _run_customappobj_config(args: argparse.Namespace) -> int:
@@ -160,6 +177,8 @@ def _run_customappobj(args: argparse.Namespace, op_id: str) -> int:
         session_file = resolve_session_file(ctx.get("session_file"))
         search_keyword = getattr(args, "search_keyword", "") or ""
         istagcustom = int(getattr(args, "tag_custom", 0))
+        app_id = getattr(args, "app_id", "") or ""
+        scope = getattr(args, "scope", "all") or "all"
         payload: dict[str, Any] | None
 
         if op_id == "fw_config_customappobj":
@@ -240,6 +259,8 @@ def _run_customappobj(args: argparse.Namespace, op_id: str) -> int:
                 payload=payload,
                 search_keyword=search_keyword,
                 istagcustom=istagcustom,
+                app_id=app_id,
+                scope=scope,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
             )
@@ -252,6 +273,8 @@ def _run_customappobj(args: argparse.Namespace, op_id: str) -> int:
                 payload=payload,
                 search_keyword=search_keyword,
                 istagcustom=istagcustom,
+                app_id=app_id,
+                scope=scope,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
             )

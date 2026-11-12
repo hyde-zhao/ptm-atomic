@@ -84,6 +84,22 @@ parameters:
     type: string
     required: false
     description: Application name filter.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the JSON-serialized session response; mismatch raises STATE_MISMATCH.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Optional substring that must NOT appear in the JSON-serialized session response; presence raises STATE_MISMATCH.
+  expect_min_count:
+    type: int
+    required: false
+    description: Optional lower bound for the session response count; fewer matches raise STATE_MISMATCH. Use with filters such as natdip to assert per-node load distribution.
+  expect_max_count:
+    type: int
+    required: false
+    description: Optional upper bound for the session response count; more matches raise STATE_MISMATCH.
 inputs:
   session_ref: "<session-ref>"
   page: 1
@@ -105,6 +121,10 @@ inputs:
   natdport: 0
   vlanid: ""
   app_name: ""
+  expect_substring: ""
+  expect_absent_substring: ""
+  expect_min_count: null
+  expect_max_count: null
 side_effect: observation
 returns:
   status: success

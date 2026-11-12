@@ -1,0 +1,29 @@
+schema_version: "1.1"
+op_id: tg_verify_stateful_virtual_interfaces
+device_type: tg
+description: Query ASTF Linux namespace virtual interfaces (read-only).
+adapter_contract_ref: adapters/trex/default.yaml#/operations/tg_verify_stateful_virtual_interfaces
+parameters:
+  user_id:
+    type: string
+    required: false
+    description: TRex multi-user owner id (default "default").
+  ports:
+    type: list
+    required: false
+    description: Logical ports to query; defaults to the instance's configured port pair.
+returns:
+  status: success
+  data:
+    interfaces: []
+    count: 0
+  error_type: NONE
+  diag_snapshot_ref: ""
+idempotent: true
+side_effect: observation
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types: [INVALID_PARAM, DEVICE_UNREACHABLE, TIMEOUT, INTERNAL_ERROR]
+tags: [traffic, trex, stateful, interface, namespace, query]
+since_version: "1.7.0"

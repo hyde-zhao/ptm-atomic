@@ -1,0 +1,102 @@
+schema_version: "1.1"
+op_id: fw_cli_trace_add
+device_type: fw
+transport: ssh
+description: Start VPP packet tracing over SSH or Telnet (vppctl trace add node count filters).
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vppctl requires root privileges.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password.
+  node:
+    type: string
+    required: false
+    description: VPP node to trace. Defaults to dpdk-input.
+  count:
+    type: int
+    required: false
+    description: Maximum packets to trace. Defaults to 1000.
+  intf:
+    type: string
+    required: false
+    description: Optional interface filter (intf <name>).
+  l2_mac:
+    type: string
+    required: false
+    description: Optional L2 MAC filter (l2_mac <mac>).
+  l3_proto:
+    type: string
+    required: false
+    description: Optional L3 protocol filter (l3_proto <proto>).
+  l3_ip:
+    type: string
+    required: false
+    description: Optional L3 IP filter (l3_ip <ip>).
+  src_ip:
+    type: string
+    required: false
+    description: Optional source IP filter (src_ip <ip>).
+  dst_ip:
+    type: string
+    required: false
+    description: Optional destination IP filter (dst_ip <ip>).
+  l4_port:
+    type: string
+    required: false
+    description: Optional L4 port filter (l4_port <port>).
+  src_port:
+    type: string
+    required: false
+    description: Optional source port filter (src_port <port>).
+  dst_port:
+    type: string
+    required: false
+    description: Optional destination port filter (dst_port <port>).
+  pkt_len:
+    type: string
+    required: false
+    description: Optional packet length range as start-end (pkt_len <start> <end>).
+inputs:
+  transport: ssh
+  host: "<host>"
+returns:
+  status: success
+  data:
+    output_raw: "<trace-result-ref>"
+  error_type: NONE
+idempotent: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - observation
+gate:
+  required: false
+tags:
+  - firewall
+  - vpp
+  - trace
+  - observation
+since_version: "1.7.0"

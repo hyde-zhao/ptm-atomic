@@ -1,64 +1,132 @@
 schema_version: "1.1"
 op_id: fw_verify_black_white_list
 device_type: fw
-description: Verify list entry configuration contract result for NGFW capacity.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_black_white_list
+description: Query and verify NGFW black/white/domain list entries, or history records.
 parameters:
-  config_result_ref:
+  session_ref:
     type: string
     required: false
-    description: Non-sensitive reference to the related configuration result.
-  config_result:
+    description: Non-sensitive session reference from the runner session file.
+  config_domain:
+    type: string
+    required: true
+    description: Must be black_white_list.
+  list_type:
+    type: string
+    required: false
+    description: black (default), white, or domain.
+  view:
+    type: string
+    required: false
+    description: config (default), record, or global (DNS global switch, list_type=domain).
+  family:
+    type: string
+    required: false
+    description: ipv4, ipv6, mac, domain, or all.
+  page:
+    type: int
+    required: false
+    description: Query page (default 1).
+  size:
+    type: int
+    required: false
+    description: Query page size (default 100).
+  entry_id:
+    type: string
+    required: false
+    description: Numeric entry/record id.
+  entry_name:
+    type: string
+    required: false
+    description: Whitelist name.
+  src_addr:
+    type: string
+    required: false
+    description: Source address/name filter.
+  dst_addr:
+    type: string
+    required: false
+    description: Destination address/name filter.
+  domain_name:
+    type: string
+    required: false
+    description: DNS blacklist domain filter.
+  proto:
+    type: int
+    required: false
+    description: Protocol number.
+  desc:
+    type: string
+    required: false
+    description: Description filter.
+  record_uuid:
+    type: string
+    required: false
+    description: History record UUID.
+  record_id:
+    type: int
+    required: false
+    description: History record ID.
+  expected_count:
+    type: int
+    required: false
+    description: Expected matched entry count.
+  expected_enable:
+    type: bool
+    required: false
+    description: Expected DNS global switch state (view=global only).
+  expected_fields:
     type: json
     required: false
-    description: Inline non-sensitive configuration result envelope.
-  verification_rules:
-    type: list
-    required: true
-    description: Rules used to check list entry configuration state.
-  expected_entry_ref:
-    type: string
-    required: true
-    description: Expected list entry reference.
+    description: Expected field values per matched entry.
+  expected_entries:
+    type: json
+    required: false
+    description: Expected entry objects.
+  fail_on_empty:
+    type: bool
+    required: false
+    description: Fail when no entry matches.
 inputs:
-  state_ref: "<state-ref>"
-  config_result_ref: "<list-config-result-ref>"
   config_domain: black_white_list
+  list_type: black
+  view: config
+  family: all
+  page: 1
+  size: 100
+side_effect: observation
 returns:
   status: success
   data:
-    verification_summary_ref: "<list-verification-summary-ref>"
-    verification_status: passed
-    manual_handling_ref: "<manual-handling-ref>"
+    count: 0
+    matched_count: 0
+    entries: []
+    pages: 1
+    raw_ref: "<blacklist-query-result-ref>"
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
 idempotent: true
+dry_run_supported: true
+risk_level: low
 timeout_ms: 30000
 error_types:
   - NONE
   - VALIDATION_FAILED
-  - CONFIG_RESULT_MISSING
-  - STATE_MISMATCH
-  - MANUAL_HANDLING_REQUIRED
-verification:
-  kind: capacity_domain
-  rules:
-    - name: list_state_matches
-      input_ref: "<list-config-result-ref>"
-      expected_result: list type, entry, action, and scope references match
-  summary_ref: "<list-verification-summary-ref>"
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - NOT_FOUND
+  - MULTIPLE_MATCHES
 preconditions:
-  - A related list configuration result reference is available.
+  - A valid session reference exists.
 postconditions:
-  - Verification summary and diagnostic references are available to the caller.
-  - Any failed check is reported for manual handling.
+  - Matched entries/records and raw response references are available.
 tags:
   - firewall
-  - capacity
   - black_white_list
   - verification
 aliases:
   - blacklist
   - whitelist
-  - url-filter
-  - url-filtering
-since_version: "1.1.0"
+  - dns-blacklist
+since_version: "1.10.0"

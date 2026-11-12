@@ -161,6 +161,10 @@ def raise_if_device_session_rejected(
 # 2026-09-20 自 trex.py 迁出到本模块（FW 族也要用；trex.py 再导出保持兼容）。
 IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     "tg_stop_traffic_stream": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 2026-10-30：ASTF 停流同构 —— trex-api 在无运行流时答 RESOURCE_NOT_FOUND
+    # 「no running stateful stream for user <id>」；跨用例重复停流、组合 op 的
+    # 前置 stop 都会碰到，语义同为「目标状态已达成」。
+    "tg_stop_stateful_stream": frozenset({"RESOURCE_NOT_FOUND"}),
     # FW 删除族：创建步回滚与用例清理步重复删除同一对象时设备报「不存在」
     # （2026-09-20 实测三类 err_code，见 RESOURCE_NOT_FOUND_ERR_CODES 段）
     "fw_delete_policy_route": frozenset({"RESOURCE_NOT_FOUND"}),
@@ -172,6 +176,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # CLEANUP_FAILED 假阳性（策略配置 run-20260921-174814 实测 4 条）。
     "fw_delete_nat_snat": frozenset({"RESOURCE_NOT_FOUND"}),
     "fw_delete_nat_dnat": frozenset({"RESOURCE_NOT_FOUND"}),
+    # 服务器负载删除（2026-10-23 探针，见 NAT44 工作区 api-contract-serverload.md）：
+    # 删除不存在 id 答 400 eRequestParam「Couldn't found <id> from DB」，与 snat/dnat
+    # 同码同文案（通用码 + 全局 marker），故与两者同登记。
+    "fw_delete_nat_serverload": frozenset({"RESOURCE_NOT_FOUND"}),
+    # NAT 地址池（2026-10-22 探针，见 api-contract-ippool.md）：删除不存在 id 与
+    # 删除空 id 均答 400 eObjGetNoExist，属明确集合（非通用参数码），无需文案佐证。
+    "fw_delete_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
     # 修改类（2026-09-21 实测）：回滚 restore_snapshot 恢复配置时对象已不存在
     # （400 ePolicyRouteIdNotExist「修改ipv4策略路由N失败，策略路由不存在」）——
     # 对象既已不在，无物可恢复即无需恢复，不构成残留。执行期负例不受影响：

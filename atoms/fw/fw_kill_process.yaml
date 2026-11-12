@@ -2,7 +2,7 @@ schema_version: "1.1"
 op_id: fw_kill_process
 device_type: fw
 transport: ssh
-description: Kill the vpp/dnsmasq/agent process by pid with kill -9 over SSH; the process auto-restarts.
+description: Kill the vpp/dnsmasq/agent process with kill -9 over SSH; the process auto-restarts. pid is optional and auto-resolved via pgrep on the process name when omitted.
 adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_kill_process
 parameters:
   transport:
@@ -23,8 +23,8 @@ parameters:
     description: Process being killed; one of vpp, dnsmasq, or agent.
   pid:
     type: string
-    required: true
-    description: Process id to kill; obtain it via fw_verify_process_state.
+    required: false
+    description: Process id to kill. Optional; when omitted the runner resolves the pid automatically via pgrep on the process name (same pattern as fw_verify_process_state). When provided, obtain it via fw_verify_process_state.
 inputs:
   transport: ssh
   host: ""
@@ -72,7 +72,7 @@ gate:
     - parameter_digest
 preconditions:
   - Device management SSH service is reachable with a root-capable credential via the runner credential env var.
-  - The pid was obtained by fw_verify_process_state; gate evidence exists before this destructive kill is used.
+  - An explicit pid (if used) was obtained by fw_verify_process_state; otherwise the runner resolves the pid via pgrep before executing. Gate evidence exists before this destructive kill is used.
   - Process restart after kill is expected and part of the test intent.
 postconditions:
   - The process is killed and restarted automatically by the device supervisor; a follow-up fw_verify_process_state can confirm the new pid.

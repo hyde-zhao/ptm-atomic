@@ -1,0 +1,74 @@
+schema_version: "1.1"
+op_id: fw_verify_ddns_status
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_ddns_status
+description: Verify a domain's DDNS status through GET /api/v1/ddnsstatus and match the reported entry state.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  domain:
+    type: string
+    required: true
+    description: DDNS domain whose status entry is verified, e.g. ddns.example.com.
+  expected_state:
+    type: string
+    required: true
+    description: Expected DDNS entry state; one of success or registered. Both words are accepted as healthy device vocabulary until the product mapping is confirmed.
+inputs:
+  session_ref: "<session-ref>"
+  domain: ddns.example.com
+  expected_state: success
+side_effect: observation
+returns:
+  status: success
+  data:
+    domain: ddns.example.com
+    expected_state: success
+    ddns_status:
+      status: success
+    observed_status: success
+    verdict: PASS
+    matched: true
+    reason: the DDNS entry for ddns.example.com reports success.
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_DEVICE_UNREACHABLE
+  - RUNNER_RESPONSE_INVALID
+risk:
+  level: low
+  categories:
+    - dns
+    - verification
+verification:
+  kind: capacity_domain
+  rules:
+    - name: ddns_status_matches_expectation
+      input_ref: "<ddns-status-result-ref>"
+      expected_result: verdict is PASS when the matched DDNS entry reports a healthy status (success or registered); DDNS_NOT_CONFIGURED, DDNS_NEVER_REFRESHED, DDNS_STATUS_MISMATCH, and DDNS_TIMEOUT are reported in data.verdict with matched false instead of failing the operation.
+  summary_ref: "<ddns-status-verification-summary-ref>"
+preconditions:
+  - A valid web session file (or session_ref) exists for the device management API.
+  - The DDNS entry under verification is configured on the device; otherwise the DDNS_NOT_CONFIGURED verdict is reported.
+postconditions:
+  - The raw DDNS status payload and the verdict are reported in data; nothing is written to the repo.
+  - A device that does not answer in time yields the DDNS_TIMEOUT verdict instead of failing the operation.
+tags:
+  - firewall
+  - dns
+  - ddns
+  - verification
+aliases:
+  - ddns-status-verify
+  - ddns-status-check
+  - verify-ddns-status
+  - ddns-registration-verify
+since_version: "1.10.0"
