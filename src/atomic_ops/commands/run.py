@@ -512,6 +512,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_security_zone as run_security_zone
     from atomic_ops.commands import run_acl_policy as run_acl_policy
     from atomic_ops.commands import run_acl_policy_group as run_acl_policy_group
+    from atomic_ops.commands import run_local_policy as run_local_policy
     from atomic_ops.commands import run_domain_object as run_domain_object
     from atomic_ops.commands import run_interface as run_interface
     from atomic_ops.commands import run_ospf as run_ospf
@@ -645,6 +646,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             help="Domain object operations.",
             description="Domain object (domainpool) configuration, delete, and verify operations.",
             children=run_domain_object.build_subtree(),
+        ),
+        CommandGroup(
+            name="local-policy",
+            help="Local control policy operations.",
+            description="Local control policy (localpolicy) config, update, delete, verify and priority operations over IPv4 and IPv6.",
+            children=run_local_policy.build_subtree(),
         ),
         CommandGroup(
             name="interface",
