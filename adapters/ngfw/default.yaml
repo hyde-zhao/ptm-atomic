@@ -197,6 +197,68 @@ operations:
         - stat carries link state, rx/tx counters and the dhcp_lease / dhcpv6_lease objects (empty objects when the interface holds no client dynamic lease).
         - GET without page and size returns every interface while count stays the total; page=N&size=M returns that page of vals (measured 2026-11-09).
         - Entries are flat and identified by name; this GET has no id/val wrapper.
+  fw_verify_traffic_statistics:
+    atom_ref: atoms/fw/fw_verify_traffic_statistics.yaml
+    intent: Query live per-interface traffic rates with IPv4/IPv6/unknown breakdown.
+    request:
+      method: GET
+      path: /api/v1/monitor/intfspeed
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        starttime: "{{ params.starttime }}"
+        endtime: "{{ params.endtime }}"
+        timetype: "1h"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <traffic-statistics-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The device returns every interface in one response; the runner filters by interface_name client-side (the WUI page does the same).
+        - timetype is fixed to 1h, the only value observed in the 2026-11-12 WUI recording; starttime/endtime default to the last 3600 seconds.
+        - Rows carry send_speed/recive_speed plus ip4_/ip6_/unknown_ rate splits; these are rates, not cumulative counters.
+  fw_verify_traffic_history:
+    atom_ref: atoms/fw/fw_verify_traffic_history.yaml
+    intent: Query historical traffic statistics by report type, flow type and time window.
+    request:
+      method: POST
+      path: /api/v1/statistics/traffic
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          page: "{{ params.page }}"
+          size: "{{ params.size }}"
+          language: ""
+          report_type: "{{ params.report_type }}"
+          flow_type: "{{ params.flow_type }}"
+          time_begin: "{{ params.time_begin }}"
+          time_end: "{{ params.time_end }}"
+          timetype: "{{ params.timetype }}"
+          filter: "{{ params.filter }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <traffic-history-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - POST here only carries query parameters; the operation is read-only (side_effect observation), not a configuration write.
+        - 'report_type values: sipReport|dipReport|intfReport|appReport|userReport|policyReport|protoReport. The WUI "service" tab maps to protoReport; there is no separate protocol tab.'
+        - 'flow_type values: total|up|down|session (the WUI "statistics content" selector).'
+        - 'timetype values: 1h|24h|3d|7d|1m|custom; custom requires explicit time_begin/time_end.'
+        - Historical data is inserted every 5 minutes and only after sessions end or are cleared, so assertions need to allow for that delay.
   fw_delete_interface:
     atom_ref: atoms/fw/fw_delete_interface.yaml
     intent: Build a single-interface delete request by query id.
