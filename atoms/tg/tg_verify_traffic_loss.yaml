@@ -58,6 +58,9 @@ returns:
     passed: true
     tx_packets: 500
     rx_packets: 500
+    tx_bytes: 32000
+    rx_bytes: 32000
+    bytes_source: port_stats
     loss: 0
     loss_ratio: 0
     max_loss: 0
