@@ -270,6 +270,11 @@ def build_acl_policy_delete_payload(*, entry_id: int | str) -> dict[str, int]:
     return {"id": _validate_positive_int("id", entry_id)}
 
 
+def build_acl_policy_hitcount_reset_payload(*, entry_id: int | str) -> dict[str, int]:
+    # 默认策略 id=0 也允许清零；故用非负校验，与 delete 的正数校验区分。
+    return {"id": _validate_non_negative_int("id", entry_id)}
+
+
 def build_acl_policy_batch_delete_payload(
     *,
     entry_ids: list[str],
@@ -595,7 +600,8 @@ def _request_url(
             }
             url = f"{url}?{urlencode(query)}"
     elif op_id in DELETE_OPS:
-        entry_id = str((payload or {}).get("id") or "")
+        entry = (payload or {}).get("id")
+        entry_id = "" if entry is None else str(entry)
         _validate_non_empty("id", entry_id)
         url = f"{url}?{urlencode({'id': entry_id})}"
     return url

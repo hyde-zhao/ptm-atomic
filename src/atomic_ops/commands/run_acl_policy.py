@@ -167,6 +167,7 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
         build_acl_policy_batch_delete_payload,
         build_acl_policy_delete_payload,
         build_acl_policy_dry_run,
+        build_acl_policy_hitcount_reset_payload,
         build_acl_policy_payload,
         execute_acl_policy,
         validate_acl_policy_payload,
@@ -229,8 +230,10 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
                 ips_profile_name=getattr(args, "ips_profile_name", None),
                 full_val=full_val,
             )
-        elif op_id in ("fw_delete_acl_policy", "fw_reset_acl_policy_hitcount"):
+        elif op_id == "fw_delete_acl_policy":
             payload = build_acl_policy_delete_payload(entry_id=_single_arg(args, "id"))
+        elif op_id == "fw_reset_acl_policy_hitcount":
+            payload = build_acl_policy_hitcount_reset_payload(entry_id=_single_arg(args, "id"))
         elif op_id == "fw_delete_batch_acl_policy":
             payload = build_acl_policy_batch_delete_payload(
                 entry_ids=_arg_list(args, "id"),
