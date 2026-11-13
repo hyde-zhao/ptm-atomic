@@ -157,8 +157,12 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dst-addr", help="Tunnel destination endpoint address (tunnel kind only).")
     parser.add_argument("--gre-tunnel-type", type=int, default=1, help="GRE tunnel_type field (gre only).")
     parser.add_argument("--gre-key", type=int, default=None, help="GRE key field (gre only; omitted by default — some device models' GreLink lacks this field and rejects it).")
-    parser.add_argument("--gre-check-sum", action="store_true", default=False, help="Enable GRE checksum (gre only).")
-    parser.add_argument("--gre-keepalive-enable", action="store_true", default=False, help="Enable GRE keepalive (gre only).")
+    # 2026-11-13：GRE 布尔开关改为三态（None=未传 / True / False）。
+    # 用例显式 False 必须可下发（此前单侧 store_true 被静默丢弃，载荷变 None）。
+    parser.add_argument("--gre-check-sum", action=argparse.BooleanOptionalAction,
+                        default=None, help="Enable/disable GRE checksum (gre only).")
+    parser.add_argument("--gre-keepalive-enable", action=argparse.BooleanOptionalAction,
+                        default=None, help="Enable/disable GRE keepalive (gre only).")
     parser.add_argument("--ip6-nd-prefix", action="append", default=None, help="IPv6 ND prefix for val.ip6_nd.ip_prefix (bvi/sub/physical), e.g. 66::/96. May be repeated. Omitted from the payload when not set.")
     parser.add_argument("--ip6-racfg-suppress", type=int, help="val.ip6_racfg.suppress flag, 0 or 1 (bvi/sub/physical). Omitted from the payload when not set.")
     # 地址获取方式（val.ipv[46]_address_mode_config.address_mode）：
@@ -704,8 +708,8 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                     dst_addr=getattr(args, "dst_addr"),
                     gre_tunnel_type=int(getattr(args, "gre_tunnel_type", 1)),
                     gre_key=getattr(args, "gre_key", None),
-                    gre_check_sum=bool(getattr(args, "gre_check_sum", False)),
-                    gre_keepalive_enable=bool(getattr(args, "gre_keepalive_enable", False)),
+                    gre_check_sum=getattr(args, "gre_check_sum", None),
+                    gre_keepalive_enable=getattr(args, "gre_keepalive_enable", None),
                     ip6_nd_prefixes=list(getattr(args, "ip6_nd_prefix") or []) or None,
                     ip6_racfg_suppress=getattr(args, "ip6_racfg_suppress"),
                     ipv4_gateway=getattr(args, "ipv4_gateway", None),
