@@ -2,11 +2,14 @@
 
 WUI「流量监控」页两个只读查询接口：
 
-    run statistics live      设备健康统计的实时接口速率（含 IPv4/IPv6/未知分类）
-    run statistics history   历史流量统计（维度 × 统计内容 × 周期）
+    run statistics live            实时接口速率（窗口态 5 分钟采样 / 秒级 id=N）
+    run statistics interface-stat  接口状态与累计收发计数（REST 精确对账口径）
+    run statistics history         历史流量统计（维度 × 统计内容 × 周期）
 
-契约由 web-capture 录制（2026-11-12，DUT1 10.113.55.162）确认：
-- live：GET /api/v1/monitor/intfspeed?starttime=&endtime=&timetype=
+契约由 web-capture 录制（2026-11-12）+ 总览页接口实测（2026-11-13）确认：
+- live（窗口态）：GET /api/v1/monitor/intfspeed?starttime=&endtime=&timetype=
+- live（秒级）：GET /api/v1/monitor/intfspeed?id=<采样间隔秒>[&name=<接口>]
+- interface-stat：GET /api/v1/intf/stat（if_index/link 状态/累计 rx/tx + ip4/ip6/unknown 分类）
 - history：POST /api/v1/statistics/traffic（POST 仅用于传参，语义只读）
 
 默认 dry-run 只打印请求计划；--execute 才向设备发查询。
@@ -28,6 +31,7 @@ from atomic_ops.runner.statistics import (
     build_history_payload,
     build_live_query,
     execute_history,
+    execute_interface_stat,
     execute_live,
 )
 
@@ -48,13 +52,30 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                     name="live",
                     help="Query live per-interface traffic rates (IPv4/IPv6/unknown).",
                     description=(
-                        "Query GET /api/v1/monitor/intfspeed for the last 1h window. "
-                        "Rows carry send/recive rates split into ip4_*, ip6_* and "
-                        "unknown_* counters; --interface filters rows client-side by "
-                        "interface name (the device API returns every interface)."
+                        "Query GET /api/v1/monitor/intfspeed. Window form (default): "
+                        "starttime/endtime/timetype, ~5-minute samples per interface; "
+                        "rows carry send/recive rates split into ip4_*, ip6_* and "
+                        "unknown_* counters, --interface filters rows client-side. "
+                        "Second-level form: --sample-interval N sends id=N (device "
+                        "sample interval in seconds) with optional --interface as the "
+                        "server-side name filter -- the dashboard live curve uses this."
                     ),
                     handler=_run_live,
                     add_args=_add_live_args,
+                ),
+                CommandSpec(
+                    name="interface-stat",
+                    help="Query interface status and cumulative rx/tx counters.",
+                    description=(
+                        "Query GET /api/v1/intf/stat: per interface if_index, "
+                        "is_admin_state_up/is_link_state_up, link_speed, l2_address and "
+                        "cumulative counters (rx/tx packets+bytes with ip4_*/ip6_*/"
+                        "unknown_* breakdown). Counters are device totals excluding CRC "
+                        "-- a REST-side precise reconciliation source (equivalent to "
+                        "vppctl ip4-rx/ip4-tx). --interface filters rows by name."
+                    ),
+                    handler=_run_interface_stat,
+                    add_args=_add_interface_stat_args,
                 ),
                 CommandSpec(
                     name="history",
@@ -77,6 +98,14 @@ def build_subtree() -> tuple[CommandGroup, ...]:
 
 def _add_live_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
+        "--sample-interval",
+        type=int,
+        help=(
+            "Second-level form: device sample interval in seconds (sent as id=N, "
+            "window ~60 points). Omit for the window form (5-minute samples)."
+        ),
+    )
+    parser.add_argument(
         "--starttime", type=int, help="Window start, epoch seconds (default: now-1h)."
     )
     parser.add_argument(
@@ -86,6 +115,14 @@ def _add_live_args(parser: argparse.ArgumentParser) -> None:
         "--interface",
         action="append",
         help="Interface name to keep (repeatable, e.g. --interface TE0_7).",
+    )
+
+
+def _add_interface_stat_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--interface",
+        action="append",
+        help="Interface name to keep (repeatable, e.g. --interface TE0_25).",
     )
 
 
@@ -134,11 +171,15 @@ def _run_live(args: argparse.Namespace) -> int:
                 output_format,
             )
         session_file = resolve_session_file(ctx.get("session_file"))
+        sample_interval = getattr(args, "sample_interval", None)
+        interfaces = getattr(args, "interface", None)
         query = build_live_query(
             starttime=getattr(args, "starttime", None),
             endtime=getattr(args, "endtime", None),
+            sample_interval=sample_interval,
+            # 秒级形态：单接口过滤交给服务端（name=）；多接口仍走客户端过滤。
+            interface_name=(interfaces[0] if sample_interval is not None and interfaces else None),
         )
-        interfaces = getattr(args, "interface", None)
         if not ctx.get("execute"):
             result = {
                 "op_id": "fw_verify_traffic_statistics",
@@ -161,6 +202,59 @@ def _run_live(args: argparse.Namespace) -> int:
                 session_file=session_file,
                 auth_header=ctx.get("auth_header", "Authorization"),
                 query=query,
+                interface_names=interfaces,
+                verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(
+                exc.error_code,
+                exc.message,
+                exc.details,
+                retryable=exc.retryable,
+                suggestion=exc.suggestion,
+            ),
+            output_format,
+        )
+
+
+def _run_interface_stat(args: argparse.Namespace) -> int:
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("verify_tls"):
+            write_warning(
+                {
+                    "warning_code": "TLS_VERIFY_DISABLED",
+                    "message": "Device TLS verification is disabled.",
+                },
+                output_format,
+            )
+        session_file = resolve_session_file(ctx.get("session_file"))
+        interfaces = getattr(args, "interface", None)
+        if not ctx.get("execute"):
+            result = {
+                "op_id": "fw_verify_interface_stat",
+                "status": "dry_run",
+                "execute_required": True,
+                "request": {
+                    "method": "GET",
+                    "url": ctx["base_url"].rstrip("/") + "/api/v1/intf/stat",
+                    "auth": {"name": ctx.get("auth_header", "Authorization"), "value": "<session-ref>"},
+                    "interface_filter": interfaces or None,
+                },
+                "session_file": str(session_file),
+                "verify_tls": bool(ctx.get("verify_tls")),
+                "timeout": float(ctx.get("timeout", 10.0)),
+            }
+        else:
+            result = execute_interface_stat(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                auth_header=ctx.get("auth_header", "Authorization"),
                 interface_names=interfaces,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),

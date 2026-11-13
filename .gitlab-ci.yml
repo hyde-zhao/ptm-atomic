@@ -1,0 +1,16 @@
+# 合并前门禁（2026-11-13）
+# 目标：MR/main 必须全量单测通过（与 ptm-team 同款策略，测试命令用本仓 tests/）。
+stages:
+  - test
+
+unit-tests:
+  stage: test
+  image: python:3.12
+  before_script:
+    - python -m pip install --quiet uv
+  script:
+    - find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+    - uv run --with pytest --with pyyaml --with paramiko pytest tests -q
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main"'

@@ -113,8 +113,8 @@ def build_interface_payload(
     dst_addr: str | None = None,
     gre_tunnel_type: int = 1,
     gre_key: int | None = None,
-    gre_check_sum: bool = False,
-    gre_keepalive_enable: bool = False,
+    gre_check_sum: bool | None = None,
+    gre_keepalive_enable: bool | None = None,
     ip6_nd_prefixes: list[str] | None = None,
     ip6_racfg_suppress: int | None = None,
     ipv4_gateway: str | None = None,
@@ -1114,8 +1114,8 @@ def _apply_tunnel(
     *,
     gre_tunnel_type: int,
     gre_key: int | None,
-    gre_check_sum: bool,
-    gre_keepalive_enable: bool,
+    gre_check_sum: bool | None,
+    gre_keepalive_enable: bool | None,
 ) -> None:
     # 透传：tunnel id 格式不做强校验（DUT 校验无效值），仅保留业务约束。
     if tunnel_type not in TUNNEL_TYPE_CODES:
@@ -1136,10 +1136,11 @@ def _apply_tunnel(
         }
         if gre_key is not None:
             gre_val["key"] = _validate_non_negative_int("gre_key", gre_key)
-        if gre_check_sum:
-            gre_val["check_sum"] = True
-        if gre_keepalive_enable:
-            gre_val["keepalive_enable"] = True
+        # 2026-11-13：显式 False 也要下发（False ≠ 未传；True/False 均来自用例意图）
+        if gre_check_sum is not None:
+            gre_val["check_sum"] = bool(gre_check_sum)
+        if gre_keepalive_enable is not None:
+            gre_val["keepalive_enable"] = bool(gre_keepalive_enable)
         val["gre"] = gre_val
     else:
         val["ipip"] = {"src_addr": src_addr, "dst_addr": dst_addr}

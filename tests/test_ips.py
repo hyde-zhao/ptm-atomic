@@ -441,7 +441,8 @@ class IpsCliDryRunTests(_CliHarness):
         self.assertEqual(request["url"], f"{BASE_URL}/api/v1/appsec/ips/rules")
         self.assertEqual(request["payload"]["val"]["name"], "test1")
 
-    def test_rule_verify_dry_run_sends_json_body(self) -> None:
+    def test_rule_verify_dry_run_sends_query(self) -> None:
+        """2026-10-21 实机：GET 查询只认 URL query string（JSON body 被忽略）。"""
         exit_code, payload, _stderr = self._cli(
             ["ips", "rule", "verify", "--page", "1", "--size", "10", "--level", "2", "--direct", "1"]
         )
@@ -449,8 +450,9 @@ class IpsCliDryRunTests(_CliHarness):
         assert payload is not None
         request = payload["data"]["request"]
         self.assertEqual(request["method"], "GET")
-        self.assertEqual(request["payload"]["page"], "1")
-        self.assertEqual(request["payload"]["level"], "2")
+        self.assertEqual(request["query"]["page"], "1")
+        self.assertEqual(request["query"]["level"], "2")
+        self.assertIsNone(request.get("payload"))
 
     def test_rule_verify_selected_ids(self) -> None:
         exit_code, payload, _stderr = self._cli(
@@ -458,7 +460,7 @@ class IpsCliDryRunTests(_CliHarness):
         )
         self.assertEqual(exit_code, 0)
         assert payload is not None
-        self.assertEqual(payload["data"]["request"]["payload"], {"id": ["1600", "3783"]})
+        self.assertEqual(payload["data"]["request"]["query"], {"id": ["1600", "3783"]})
 
     def test_profile_config_val_json_dry_run(self) -> None:
         val = json.dumps(
@@ -734,7 +736,8 @@ class IpsCliDryRunTests(_CliHarness):
 
 
 class IpsExecuteTests(unittest.TestCase):
-    def test_get_rule_query_sends_json_body(self) -> None:
+    def test_get_rule_query_sends_query_params(self) -> None:
+        """2026-10-21 实机：GET 查询走 params（id=1600），JSON body 为 None。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             session_file = _make_session(temp_dir)
             with patch(
@@ -751,7 +754,8 @@ class IpsExecuteTests(unittest.TestCase):
                     timeout=10,
                 )
         self.assertEqual(request.call_args[0][0], "GET")
-        self.assertEqual(request.call_args.kwargs["json_payload"], {"id": ["1600"]})
+        self.assertIsNone(request.call_args.kwargs["json_payload"])
+        self.assertEqual(request.call_args.kwargs["params"], {"id": ["1600"]})
         self.assertEqual(result["rule_ids"], [1600])
 
     def test_batch_delete_result_summary(self) -> None:
@@ -1030,6 +1034,7 @@ class IpsDeleteIdempotencyTests(unittest.TestCase):
         )
 
     def test_delete_rule_duplicate_maps_to_resource_not_found(self) -> None:
+        """2026-10-22：重复删除按幂等成功归一（不再抛错）。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             session_file = _make_session(temp_dir)
             with patch(
@@ -1040,21 +1045,19 @@ class IpsDeleteIdempotencyTests(unittest.TestCase):
                     "{}",
                 ),
             ):
-                with self.assertRaises(RunnerError) as context:
-                    execute_ips(
-                        op_id="fw_delete_ips_rule",
-                        base_url=BASE_URL,
-                        session_file=session_file,
-                        auth_header="Authorization",
-                        payload={"id": "1"},
-                        verify_tls=False,
-                        timeout=10,
-                    )
-        details = context.exception.details
-        self.assertEqual(details["error_type"], "RESOURCE_NOT_FOUND")
-        self.assertTrue(details["idempotent"])
+                result = execute_ips(
+                    op_id="fw_delete_ips_rule",
+                    base_url=BASE_URL,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    payload={"id": "1"},
+                    verify_tls=False,
+                    timeout=10,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result.get("idempotent"))
         self.assertEqual(
-            details["idempotent_source"], "atoms/fw/fw_delete_ips_rule.yaml#idempotent"
+            result["idempotent_source"], "atoms/fw/fw_delete_ips_rule.yaml#idempotent"
         )
 
     def test_single_delete_uses_query_not_json_body(self) -> None:
@@ -1108,6 +1111,7 @@ class IpsDeleteIdempotencyTests(unittest.TestCase):
         self.assertEqual(result["ips_profile_id"], "1000")
 
     def test_delete_profile_duplicate_maps_to_resource_not_found(self) -> None:
+        """2026-10-22：重复删除 profile 同样按幂等成功归一。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             session_file = _make_session(temp_dir)
             with patch(
@@ -1118,19 +1122,17 @@ class IpsDeleteIdempotencyTests(unittest.TestCase):
                     "{}",
                 ),
             ):
-                with self.assertRaises(RunnerError) as context:
-                    execute_ips(
-                        op_id="fw_delete_ips_profile",
-                        base_url=BASE_URL,
-                        session_file=session_file,
-                        auth_header="Authorization",
-                        payload={"id": "1001"},
-                        verify_tls=False,
-                        timeout=10,
-                    )
-        details = context.exception.details
-        self.assertEqual(details["error_type"], "RESOURCE_NOT_FOUND")
-        self.assertTrue(details["idempotent"])
+                result = execute_ips(
+                    op_id="fw_delete_ips_profile",
+                    base_url=BASE_URL,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    payload={"id": "1001"},
+                    verify_tls=False,
+                    timeout=10,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result.get("idempotent"))
 
 
 class LogManagementTests(unittest.TestCase):
