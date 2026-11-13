@@ -24,6 +24,9 @@ SUPPORTED_TRANSPORTS = ("ssh", "telnet")
 DEFAULT_TRANSPORT = "ssh"
 # cli 族操作的凭据与 web 登录共用同一组 admin 凭据，默认键名取 FW_WEB_PASSWORD
 DEFAULT_CREDENTIAL_ENV = "FW_SSH_PASSWORD"  # 2026-10-23: cli 族统一 root Linux shell（admin 会落 TGFW CLI）
+# Web 会话（admin）凭据键：_default_credential_env 的非 root 回退必须用它，
+# 不能复用 DEFAULT_CREDENTIAL_ENV（后者已被 cli 族改成 root 的 SSH 口令）。
+WEB_CREDENTIAL_ENV = "FW_WEB_PASSWORD"
 # vppctl 相关操作需要 root 权限，root 凭据默认键名取 FW_SSH_PASSWORD（与 web 登录 admin 凭据不同）
 MAC_AGE_CREDENTIAL_ENV = "FW_SSH_PASSWORD"
 
@@ -44,7 +47,7 @@ def _default_credential_env(username: str | None) -> str:
     # root（Linux shell / vppctl）-> FW_SSH_PASSWORD；其余（Web 会话 admin，含未声明
     # ``--username`` 的 op）-> FW_WEB_PASSWORD。显式 ``--credential-env`` 始终优先。
     """
-    return MAC_AGE_CREDENTIAL_ENV if (username or "").strip() == "root" else DEFAULT_CREDENTIAL_ENV
+    return MAC_AGE_CREDENTIAL_ENV if (username or "").strip() == "root" else WEB_CREDENTIAL_ENV
 
 
 def _add_transport_args(parser: argparse.ArgumentParser) -> None:
