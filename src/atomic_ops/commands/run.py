@@ -518,6 +518,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ospf as run_ospf
     from atomic_ops.commands import run_ospfv3 as run_ospfv3
     from atomic_ops.commands import run_iplink as run_iplink
+    from atomic_ops.commands import run_collab_group as run_collab_group
     from atomic_ops.commands import run_iptun as run_iptun
     from atomic_ops.commands import run_nat as run_nat
     from atomic_ops.commands import run_ipsec as run_ipsec
@@ -674,6 +675,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_ospfv3.build_subtree(),
         ),
         *run_iplink.build_subtree(),
+        *run_collab_group.build_subtree(),
         *run_iptun.build_subtree(),
         *run_nat.build_subtree(),
         *run_policy_analysis.build_subtree(),

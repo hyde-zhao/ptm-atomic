@@ -1,0 +1,66 @@
+schema_version: "1.1"
+op_id: fw_verify_collaboration_group
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_collaboration_group
+description: Query NGFW interface collaboration groups with optional client-side name/id filters.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  name:
+    type: string
+    required: false
+    description: Optional exact-match filter on the collaboration-group name.
+  id:
+    type: int
+    required: false
+    description: Optional exact-match filter on the numeric collaboration-group id.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: collaboration_group
+  name: ""
+  id: 0
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<collaboration-group-state-ref>"
+    full_config_ref: "<collaboration-group-full-config-ref>"
+    count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: collaboration_group_query_returns_entries
+      input_ref: "<collaboration-group-query-result-ref>"
+      expected_result: GET /api/v1/collaboration_group returns vals entries with id, name, desc and all_intfs; name/id filters are applied client-side.
+  summary_ref: "<collaboration-group-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - Collaboration-group query result and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - capacity
+  - collaboration-group
+  - interface
+  - verification
+aliases:
+  - collaboration-group
+  - interface-collaboration-group
+  - collab-group
+since_version: "1.21.0"

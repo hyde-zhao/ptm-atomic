@@ -2059,6 +2059,113 @@ operations:
         - Query values are page, size, and optional key.
         - GET requests send no JSON body.
         - key performs a fuzzy name search when provided.
+  fw_config_collaboration_group:
+    atom_ref: atoms/fw/fw_config_collaboration_group.yaml
+    intent: Build an interface-collaboration-group create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/collaboration_group
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          all_intfs: "{{ params.all_intfs }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <collaboration-group-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - all_intfs is a list of 2 to 8 existing interface names.
+        - 'The create response is only {"msg":"success"} and carries no id; resolve the numeric id through fw_verify_collaboration_group.'
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_collaboration_group:
+    atom_ref: atoms/fw/fw_update_collaboration_group.yaml
+    intent: Build an interface-collaboration-group update request from a validated atom parameter set.
+    request:
+      method: PUT
+      path: /api/v1/collaboration_group
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          all_intfs: "{{ params.all_intfs }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <collaboration-group-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT updates an existing collaboration group identified by the top-level numeric id.
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_collaboration_group:
+    atom_ref: atoms/fw/fw_delete_collaboration_group.yaml
+    intent: Build an interface-collaboration-group delete request by numeric id.
+    request:
+      method: DELETE
+      path: /api/v1/collaboration_group
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <collaboration-group-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses the numeric id as a query value and sends no JSON body.
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_collaboration_group:
+    atom_ref: atoms/fw/fw_verify_collaboration_group.yaml
+    intent: Build an interface-collaboration-group query request.
+    request:
+      method: GET
+      path: /api/v1/collaboration_group
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <collaboration-group-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET requests send no JSON body and accept no server-side filters.
+        - 'The response is {"vals": [{"id", "name", "desc", "all_intfs"}]}; name/id filters are applied client-side.'
   fw_delete_batch_iplink:
     atom_ref: atoms/fw/fw_delete_batch_iplink.yaml
     intent: Build a batch request that deletes multiple iplink entries.
