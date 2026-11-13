@@ -23,7 +23,17 @@ parameters:
   interface_name:
     type: string
     required: false
-    description: Interface name to keep (repeatable in CLI). Rows are filtered client-side because the device API returns every interface.
+    description: Interface name to keep (repeatable in CLI). In the window form rows are filtered client-side (the API returns every interface); in the second-level form (sample_interval set) the first name is sent as the server-side name filter.
+  sample_interval:
+    type: int
+    required: false
+    description: >-
+      Second-level form switch (2026-11-13 dashboard contract): device sample
+      interval in seconds, sent as GET /api/v1/monitor/intfspeed?id=<N> (window
+      ~60 points). Omit for the window form (starttime/endtime/timetype, ~5-minute
+      samples per interface, which reads 0 unless traffic crosses a 5-minute
+      boundary). With sample_interval + interface_name the device filters by name;
+      returned rows carry an empty name field which the runner backfills.
 inputs:
   session_ref: "<session-ref>"
   query_domain: traffic_statistics
@@ -62,6 +72,9 @@ error_types:
 verification:
   kind: diagnostics
   rules:
+    - name: second_level_form_has_60_points
+      input_ref: "<traffic-statistics-ref>"
+      expected_result: With sample_interval=N the response carries roughly 60 points spaced N seconds apart for the selected interface (or the device aggregate when no name is given); rates reflect the last N-second interval."
     - name: live_rows_are_per_interface_time_series
       input_ref: "<traffic-statistics-ref>"
       expected_result: Each vals row is one interface sample carrying name/time, total send/recive rates, and the ip4_/ip6_/unknown_ rate split; the aggregate row is named "intf".
