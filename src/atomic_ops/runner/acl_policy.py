@@ -27,6 +27,11 @@ ACL_POLICY_BASE_PATHS = {
     "ipv6": "/api/v1/ip6policy/fwaclconf",
 }
 ACL_POLICY_BATCH_PATH = "/api/v1/batch"
+# 2026-11-13：命中计数清零路径（policy_type 选择地址族）
+ACL_POLICY_HITCOUNT_PATHS = {
+    "ipv4": "/api/v1/ip4policy/fwaclpolicyhitcount",
+    "ipv6": "/api/v1/ip6policy/fwaclpolicyhitcount",
+}
 # 默认 policy_group 过滤值（中文"全部"），由 urlencode 自动转义
 DEFAULT_POLICY_GROUP = "全部"
 
@@ -34,10 +39,11 @@ ACL_POLICY_METHODS = {
     "fw_config_acl_policy": "POST",
     "fw_update_acl_policy": "PUT",
     "fw_delete_acl_policy": "DELETE",
+    "fw_reset_acl_policy_hitcount": "DELETE",
     "fw_verify_acl_policy": "GET",
 }
 GET_OPS = {"fw_verify_acl_policy"}
-DELETE_OPS = {"fw_delete_acl_policy"}
+DELETE_OPS = {"fw_delete_acl_policy", "fw_reset_acl_policy_hitcount"}
 BATCH_OPS = {"fw_delete_batch_acl_policy"}
 NO_BODY_OPS = GET_OPS | DELETE_OPS
 POLICY_TYPES = {"ipv4", "ipv6"}
@@ -611,6 +617,9 @@ def _method(op_id: str) -> str:
 def _path(op_id: str, policy_type: str) -> str:
     if op_id == "fw_delete_batch_acl_policy":
         return ACL_POLICY_BATCH_PATH
+    if op_id == "fw_reset_acl_policy_hitcount":
+        policy_type = _validate_policy_type(policy_type)
+        return ACL_POLICY_HITCOUNT_PATHS[policy_type]
     return _policy_resource(policy_type)
 
 

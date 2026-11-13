@@ -3189,6 +3189,32 @@ operations:
         - The top-level id must be resolved by a fw_verify_acl_policy query before update; the device does not look up policies by name on PUT.
         - Live endpoint, session material, and credentials must come from runner input.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_reset_acl_policy_hitcount:
+    atom_ref: atoms/fw/fw_reset_acl_policy_hitcount.yaml
+    intent: Reset a control-policy hit count to zero by id.
+    request:
+      method: DELETE
+      path: /api/v1/ip4policy/fwaclpolicyhitcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <acl-policy-hitcount-reset-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses id as a query value and sends no JSON body.
+        - "policy_type selects the request path: ipv4 uses /api/v1/ip4policy/fwaclpolicyhitcount and ipv6 uses /api/v1/ip6policy/fwaclpolicyhitcount."
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
   fw_delete_acl_policy:
     atom_ref: atoms/fw/fw_delete_acl_policy.yaml
     intent: Build a control-policy delete request by id.

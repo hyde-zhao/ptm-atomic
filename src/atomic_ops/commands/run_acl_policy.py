@@ -29,6 +29,7 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         CommandSpec(name="config", help="Create a control policy.", description="Create an NGFW IPv4 or IPv6 control policy.", handler=_run_config, add_args=_add_common_args),
         CommandSpec(name="update", help="Update a control policy.", description="Update an NGFW control policy by id.", handler=_run_update, add_args=_add_update_args),
         CommandSpec(name="delete", help="Delete a control policy.", description="Delete a control policy by id.", handler=_run_delete, add_args=_add_delete_args),
+        CommandSpec(name="reset-hitcount", help="Reset a control-policy hit count.", description="Reset an NGFW control-policy hit count to zero by id.", handler=_run_reset_hitcount, add_args=_add_reset_hitcount_args),
         CommandSpec(name="delete-batch", help="Delete multiple control policies.", description="Batch-delete control policies by id.", handler=_run_delete_batch, add_args=_add_delete_args),
         CommandSpec(name="verify", help="Verify control policies.", description="Query NGFW control policies.", handler=_run_verify, add_args=_add_verify_args),
     )
@@ -115,6 +116,11 @@ def _add_delete_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--id", required=True, action="append", help="Control-policy id to delete. May be repeated for batch operations.")
 
 
+def _add_reset_hitcount_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_type(parser)
+    parser.add_argument("--id", required=True, help="Control-policy id whose hit count is reset to zero.")
+
+
 def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     _add_policy_type(parser)
     parser.add_argument("--page", type=int, default=1, help="Paginated query page (filter mode).")
@@ -140,6 +146,11 @@ def _run_update(args: argparse.Namespace) -> int:
 def _run_delete(args: argparse.Namespace) -> int:
     _require_arg(args, "id")
     return _run_acl_policy(args, "fw_delete_acl_policy")
+
+
+def _run_reset_hitcount(args: argparse.Namespace) -> int:
+    _require_arg(args, "id")
+    return _run_acl_policy(args, "fw_reset_acl_policy_hitcount")
 
 
 def _run_delete_batch(args: argparse.Namespace) -> int:
@@ -218,7 +229,7 @@ def _run_acl_policy(args: argparse.Namespace, op_id: str) -> int:
                 ips_profile_name=getattr(args, "ips_profile_name", None),
                 full_val=full_val,
             )
-        elif op_id == "fw_delete_acl_policy":
+        elif op_id in ("fw_delete_acl_policy", "fw_reset_acl_policy_hitcount"):
             payload = build_acl_policy_delete_payload(entry_id=_single_arg(args, "id"))
         elif op_id == "fw_delete_batch_acl_policy":
             payload = build_acl_policy_batch_delete_payload(
