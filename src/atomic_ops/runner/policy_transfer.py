@@ -89,6 +89,7 @@ def execute_export_ip4policy(*, base_url: str, session_file: Path, auth_header: 
         "op_id": op_id,
         "status": "success",
         "filename": filename,
+        "basename": Path(filename).name,
         "path": str(out),
         "size": len(d.content),
         "module": module,
