@@ -1877,7 +1877,8 @@ def _add_verify_policy_analysis_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:    _add_transport_args(parser)
+def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
     parser.add_argument(
         "--path",
         default=None,
