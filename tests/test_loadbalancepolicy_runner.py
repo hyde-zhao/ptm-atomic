@@ -33,6 +33,12 @@ def test_build_payload_mode_mapping_and_interfaces() -> None:
     )
     assert weight_payload["val"]["mode"] == 2
 
+    # 2026-11-16 用户口径：mode=4 为**主备模式**（mode=2 是权重模式）
+    backup_payload = lb.build_loadbalancepolicy_payload(
+        name="lb3", mode="backup", interfaces=[_iface("GE1_3"), _iface("GE1_4", priority=2)]
+    )
+    assert backup_payload["val"]["mode"] == 4
+
 
 def test_build_payload_requires_interfaces_and_valid_mode() -> None:
     with pytest.raises(RunnerError) as ei:

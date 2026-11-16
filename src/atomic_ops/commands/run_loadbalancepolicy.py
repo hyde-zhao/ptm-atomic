@@ -68,9 +68,9 @@ def _add_config_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", help="Policy val.name. Required unless --payload-json/--payload-file is given.")
     parser.add_argument(
         "--mode",
-        choices=("band", "weight"),
+        choices=("band", "weight", "backup"),
         default="weight",
-        help="Load-balance mode: band (按带宽) or weight (按权重). Default weight.",
+        help="Load-balance mode: band (按带宽 1) / weight (按权重 2) / backup (主备 4). Default weight.",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--enable", dest="enable", action="store_true", default=True, help="Enable policy (default).")

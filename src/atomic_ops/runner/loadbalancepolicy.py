@@ -46,8 +46,9 @@ DELETE_OPS = {"fw_delete_loadbalancepolicy"}
 NO_BODY_OPS = GET_OPS | DELETE_OPS
 LOADBALANCE_RESOURCE = "/api/v1/loadbalancepolicy"
 POLICY_ROUTE_RESOURCE = "/api/v1/policyroute"
-MODE_MAP = {"band": 1, "weight": 2}
-MODE_REVERSE = {1: "band", 2: "weight"}
+# mode：1=band（按带宽）/ 2=weight（按权重）/ 4=backup（主备，用户口径 2026-11-16）
+MODE_MAP = {"band": 1, "weight": 2, "backup": 4, "active-standby": 4, "master-backup": 4}
+MODE_REVERSE = {1: "band", 2: "weight", 4: "backup"}
 
 
 def _validate_non_empty(field: str, value: str) -> str:
@@ -98,7 +99,7 @@ def build_loadbalancepolicy_payload(
         if mode_key not in MODE_MAP:
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "loadbalancepolicy mode must be one of band|weight (or 1|2).",
+                "loadbalancepolicy mode must be one of band|weight|backup (or 1|2|4).",
                 {"field": "mode", "value": mode},
             )
         mode_value = MODE_MAP[mode_key]
@@ -107,7 +108,7 @@ def build_loadbalancepolicy_payload(
         if mode_value not in MODE_REVERSE:
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "loadbalancepolicy mode integer must be 1 (band) or 2 (weight).",
+                "loadbalancepolicy mode integer must be 1 (band), 2 (weight) or 4 (backup).",
                 {"field": "mode", "value": mode_value},
             )
     items: list[dict[str, Any]] = []
