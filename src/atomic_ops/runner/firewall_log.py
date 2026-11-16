@@ -19,6 +19,7 @@ from atomic_ops.runner.session import read_session_file
 
 SUCCESS_STATUS = {200}
 FIREWALL_LOG_ENDPOINT = ("GET", "/api/v1/monitor/firewalllog")
+DELETE_LOG_ENDPOINT = ("DELETE", "/api/v1/deletelog")
 TIME_TYPES = {"1h", "24h", "7d", "1m", "custom", "all"}
 
 FILTER_KEYS = ("policyid", "action", "sip", "dip", "sport", "dport", "proto",
@@ -144,4 +145,56 @@ def execute_firewall_log(
             "params": params,
         },
         "response": response_payload if isinstance(response_payload, dict) else {},
+    }
+
+
+def build_clear_firewall_log_dry_run(*, base_url: str, session_file: Path,
+                                     auth_header: str, logtype: str, tbl_type: str,
+                                     verify_tls: bool, timeout: float) -> dict[str, Any]:
+    params = {"logtype": logtype, "tbl_type": tbl_type}
+    return {
+        "op_id": "fw_clear_firewall_log",
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": DELETE_LOG_ENDPOINT[0],
+            "url": normalize_base_url(base_url).rstrip("/") + DELETE_LOG_ENDPOINT[1]
+                   + "?" + urlencode(params),
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "payload": None,
+        },
+        "query": params,
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_clear_firewall_log(*, base_url: str, session_file: Path, auth_header: str,
+                               logtype: str, tbl_type: str, verify_tls: bool,
+                               timeout: float) -> dict[str, Any]:
+    op_id = "fw_clear_firewall_log"
+    params = {"logtype": logtype, "tbl_type": tbl_type}
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    value = str(session_payload["session_value"])
+    headers = {"Content-Type": "application/json",
+               auth_header: f"Bearer {value}" if auth_header == "Authorization" else value}
+    status, response, _t = request_json(
+        DELETE_LOG_ENDPOINT[0],
+        normalize_base_url(base_url).rstrip("/") + DELETE_LOG_ENDPOINT[1] + "?" + urlencode(params),
+        headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls,
+    )
+    if status not in SUCCESS_STATUS:
+        raise_if_device_session_rejected(status, response)
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Clear firewall-log did not return success.",
+                          {"op_id": op_id, "status_code": status, "response": response})
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "logtype": logtype,
+        "tbl_type": tbl_type,
+        "request": {"method": DELETE_LOG_ENDPOINT[0], "path": DELETE_LOG_ENDPOINT[1],
+                    "params": params},
+        "response": response if isinstance(response, dict) else {},
+        "status_code": status,
     }

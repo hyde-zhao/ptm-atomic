@@ -2506,6 +2506,29 @@ operations:
         - The runner reads the full logger list first and preserves all other fields.
         - logger vpppolicypluginlog = 控制策略日志；localacllog = 本地控制策略日志。
 
+  fw_clear_firewall_log:
+    atom_ref: atoms/fw/fw_clear_firewall_log.yaml
+    intent: Clear the ACL application-control log store.
+    request:
+      method: DELETE
+      path: /api/v1/deletelog
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <firewall-log-clear-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are logtype=firewalllog and tbl_type=realtime; no JSON body.
+        - Destructive to stored logs; used only for deterministic log verification.
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
