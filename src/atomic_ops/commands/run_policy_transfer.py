@@ -58,11 +58,17 @@ def _run_export(args: argparse.Namespace) -> int:
         if not ctx.get("verify_tls"):
             write_warning({"warning_code": "TLS_VERIFY_DISABLED",
                            "message": "Device TLS verification is disabled."}, output_format)
-        result = execute_export_ip4policy(
-            base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
-            auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
-            output_path=args.output, verify_tls=bool(ctx.get("verify_tls")),
-            timeout=float(ctx.get("timeout", 10.0)))
+        if not ctx.get("execute"):
+            result = {"op_id": "fw_export_ip4policy", "status": "dry_run",
+                      "execute_required": True,
+                      "request": {"method": "GET", "path": "/api/v1/dataexport",
+                                  "type": args.module, "output": args.output}}
+        else:
+            result = execute_export_ip4policy(
+                base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
+                auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
+                output_path=args.output, verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)))
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
@@ -78,11 +84,18 @@ def _run_import(args: argparse.Namespace) -> int:
         if not ctx.get("verify_tls"):
             write_warning({"warning_code": "TLS_VERIFY_DISABLED",
                            "message": "Device TLS verification is disabled."}, output_format)
-        result = execute_import_ip4policy(
-            base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
-            auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
-            file_path=args.file_path, skip_dup=bool(args.skip_dup),
-            verify_tls=bool(ctx.get("verify_tls")), timeout=float(ctx.get("timeout", 10.0)))
+        if not ctx.get("execute"):
+            result = {"op_id": "fw_import_ip4policy", "status": "dry_run",
+                      "execute_required": True,
+                      "request": {"method": "POST", "path": "/api/v1/dataimport",
+                                  "file": args.file_path, "module": args.module,
+                                  "skip_dup": bool(args.skip_dup)}}
+        else:
+            result = execute_import_ip4policy(
+                base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
+                auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
+                file_path=args.file_path, skip_dup=bool(args.skip_dup),
+                verify_tls=bool(ctx.get("verify_tls")), timeout=float(ctx.get("timeout", 10.0)))
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
