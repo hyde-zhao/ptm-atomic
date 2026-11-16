@@ -23,6 +23,8 @@
 | v1.7 | 2026-11-09 | meta-dev | Add the interface status/lease query (`GET /api/v1/intf?intfStats=true`) and the physical-interface enable/disable pair (`PUT /api/v1/intf` read-modify-replay), including the flat row shape and the asynchronous DHCP/DHCPv6 re-acquisition timings measured on 10.113.55.110 GE0_9. |
 | v1.8 | 2026-11-11 | meta-dev | Add per-address DHCP/DHCPv6 lease deletion through `POST /api/v1/batchv2` (`DELETE` sub-request on `/api/v1/dhcpreleaseip`), including the single-element `body.id` rule and the 502 crash shapes measured on 10.113.55.102. |
 | v1.9 | 2026-11-12 | meta-dev | Add the system-log query (`GET /api/v1/monitor/systemlog`) with effective `page`/`size` pagination and `timetype` presets, documenting that unknown presets and incomplete custom windows are silently treated as the unfiltered list, and that substring assertions are page-scoped. |
+| v1.10 | 2026-11-12 | meta-dev | Add the ISP address-pool family (`/api/v1/ippool`, `/api/v1/ip6pool` with `type=7`, prefixed `IPV4_ISP`/`IPV6_ISP` ids) and the ISP route family (`/api/v1/isproute`), including the pool-name dependency, the literal `is_ip6=true` listing rule, the silent `preference=0` coercion and the no-op route PUT; extend object import/export to `ispippool`/`ispip6pool`. |
+| v1.11 | 2026-11-13 | meta-dev | Record the end-to-end ISP import/export verification on 10.113.55.102: template layout, additive import semantics (control pool survives a repeat import), the asynchronous export-file download race, and the management-plane restart observed after each ISP import. |
 
 ## Purpose
 
@@ -319,6 +321,38 @@ The system-log document adds one read-only query, `GET /api/v1/monitor/systemlog
 **Custom windows need both bounds.** A `custom` window with `starttime`/`endtime` around a log-free half hour (`2026-11-12 04:00:00`–`04:30:00`) returned 0 entries, proving the window is applied. Without `endtime`, without both bounds, or with `0` timestamps the device answered the full 183-entry list (0 is treated as unset). An inverted window (`starttime > endtime`) returned 0 entries rather than an error. The runner therefore requires both timestamps, rejects `0` and `starttime > endtime` locally, so a malformed window cannot masquerade as "no logs".
 
 **Substring assertions are page-scoped.** `--expect-substring` / `--expect-absent-substring` examine the `message` values of the returned page only; a match on a later page is not seen unless that page is requested. On the live 24h page a positive `--expect-substring 归档会话日志` reported `matched_count=2`, and a substring absent from the page raised `STATE_MISMATCH`.
+
+## ISP Pool and ISP Route Profile
+
+The ISP routing document adds two address-pool endpoints and one route endpoint. All operations were probed on 2026-11-12 against 10.113.55.102; temporary entries used the `atomprobe` prefix and were removed afterwards.
+
+| Operation | Method | Path | Selector |
+|---|---|---|---|
+| `fw_config_isp_ippool` / `fw_config_isp_ip6pool` | `POST` | `/api/v1/ippool` / `/api/v1/ip6pool` | `val.name` (raw), `val.type=7` |
+| `fw_update_isp_ippool` / `fw_update_isp_ip6pool` | `PUT` | same | `id` (raw name), `val.type=7` |
+| `fw_delete_isp_ippool` / `fw_delete_isp_ip6pool` | `DELETE` | same | `id=IPV4_ISP<name>` / `id=IPV6_ISP<name>` query |
+| `fw_delete_batch_isp_ippool` / `fw_delete_batch_isp_ip6pool` | `POST` | `/api/v1/batch` | one `DELETE` item, `body.id=[prefixed ids]` |
+| `fw_verify_isp_ippool` / `fw_verify_isp_ip6pool` | `GET` | same | `type=7`, `page`, `size` |
+| `fw_config_isp_route` | `POST` | `/api/v1/isproute` | `val.name` = pool name, `val.is_ip6`, next-hop or interface |
+| `fw_delete_isp_route` | `DELETE` | `/api/v1/isproute` | `id=<numeric route id>` query |
+| `fw_delete_batch_isp_route` | `POST` | `/api/v1/batch` | one `DELETE` item, `body.id=[numeric ids]` |
+| `fw_verify_isp_route` | `GET` | `/api/v1/isproute` | `is_ip6=true|false`, `page`, `size` |
+
+**ISP pools share the NAT pool endpoints and are separated only by `type`.** `POST`/`PUT /api/v1/ippool` and `/api/v1/ip6pool` carry `type: 7` for ISP libraries (`type: 5` is the NAT form). `GET ?type=7` returns the user ISP pools with `config_source: 0`; the literal `type=ISP` instead returns only predefined libraries (`config_source: 18`), so the runner always sends the numeric form. A pool needs at least one `ranges` (`{start,end}`) or `networks` (`{ipaddr,mask}`) entry — an empty pool answers a request-parameter error — and networks-only pools are accepted. IPv6 ranges must be IPv6 addresses and the start must not exceed the end.
+
+**The stored id is prefixed, the request id is not.** After `POST` with `name: POOL_A`, the device lists the entry under `IPV4_ISPPOOL_A` (prefix `IPV4_ISP`, no separator) or `IPV6_ISPPOOL_A` for the v6 endpoint. `PUT` takes the raw name as top-level `id`, while single `DELETE` takes the prefixed id as a query value. The runner accepts either form from the caller and normalizes: it prefixes for delete and strips the prefix from `val.name` on update. A repeat delete answers `eObjGetNoExist`, mapped to `RESOURCE_NOT_FOUND` under the idempotent delete contract.
+
+**Batch delete carries all ids in one item.** Unlike the DHCPv4 server delete (whose `/api/v1/batchv2` handler silently drops ids after the first), one `POST /api/v1/batch` item with `method=DELETE`, `resource=/api/v1/ippool` (or `/api/v1/ip6pool`) and a multi-id `body.id` list deletes every listed pool; this was verified with two ids in one item. The runner's `build_batch_delete_payload` carrier is therefore `single_item`, and only the prefixed ids are accepted.
+
+**ISP routes are selected by an existing ISP pool name.** `POST /api/v1/isproute` takes `val.name` = the raw ISP pool name; a name without a matching pool of the same family answers 400 with field `ispPool` ("ISP地址库不存在该ISP地址库"). Supplying both `name` and an explicit `ispPool` field with a different value answers "ISP路由参数异常", so the adapter exposes no separate pool selector. Exactly one of `next_hop_addr` or `outgoing_interface` is required (the device rejects both together and neither); the next-hop family must match `is_ip6`; `preference` is 1..255 and defaults to 1; `health_check` is optional, shaped `{"type":"iplink","name":"<name>"}`, and is not validated against existing IP-link objects (a nonexistent name was accepted). Multiple routes may share one pool name. The device returns `{"msg":"success"}` on create with no id, so rollback resolves the id through `fw_verify_isp_route`.
+
+**IPv6 routes need the literal `is_ip6=true`.** `GET /api/v1/isproute` lists IPv4 routes by default; the v6 routes appear only with `is_ip6=true` (`is_ip6=1` is treated as false and returns the v4 list). The runner sends the literal string from its `is_ip6` switch and marks the family-matched rows. `?id=<numeric>` returns the route detail with the prefixed pool name.
+
+**`preference=0` is silently stored as 1.** The device accepts `0` and reads it back as `1`, and rejects `256`; the runner therefore validates 1..255 locally so intent and stored state cannot drift silently. **`PUT /api/v1/isproute` is a no-op**: it answers 200 with an empty body and leaves the route unchanged, so no route update operation is exposed. **Single delete takes the numeric id**; a repeat delete answers 400 `eRequestParamWithDetail` "未找到ISP路由", recorded as an op-specific `RESOURCE_NOT_FOUND` marker. Batch delete with a multi-id single item works the same as the pool family.
+
+**Object import/export understands `ispippool` and `ispip6pool`.** On 10.113.55.102 the shared transfer endpoints accepted `uploadType=ispippool|ispip6pool` for `PUT /api/v1/ip4policy/exportpolicy` (template at `temp/ispippool_tmp.xlsx`), `module_type` for `POST /api/v1/dataimport`, and `type` for `GET /api/v1/dataexport` (`exportDir/ispippool_<ts>.xlsx`). The generic transfer atoms and their module whitelists were extended rather than adding ISP-specific transfer operations.
+
+**ISP import was verified end-to-end on 2026-11-13.** The downloaded templates are 10,308-byte xlsx files with sheets "IPv4地址"/"IPv6地址", header row `名称*`/`IP地址*`/`描述`, and data from row 5; the IP cell takes subnets or ranges separated by newlines. Importing a row (`atomprobe_imp_v4`, network `198.20.0.0/24` plus range `198.20.1.1-198.20.1.6`, desc) and the v6 equivalent created `IPV4_ISPatomprobe_imp_v4` / `IPV6_ISPatomprobe_imp_v6` within seconds and the rows survived a device restart. The import is additive: a control pool created through `POST /api/v1/ippool` and absent from the imported file survived a repeat import, so `is_skip_dup=true` imports do not replace the module table. An immediate `GET /api/v1/downloadfile` after a `dataexport` trigger can race the asynchronous file generation and return an empty body or a stale template; repeating the trigger or re-downloading the returned `exportDir/...` id a few seconds later returns the real xlsx. Live observation: each ISP import attempt on this firmware was followed within about one minute by management-plane unreachability (502/no TCP, recovered after roughly 4-5 minutes), so the adapter notes mark ISP imports as maintenance-window operations to be followed by a health and landed-row check.
 
 ## OSPFv2 and Related Profiles
 

@@ -505,6 +505,8 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ippool_group as run_ippool_group
     from atomic_ops.commands import run_ippool as run_ippool
     from atomic_ops.commands import run_ip6pool_group as run_ip6pool_group
+    from atomic_ops.commands import run_isp_pool as run_isp_pool
+    from atomic_ops.commands import run_isp_route as run_isp_route
     from atomic_ops.commands import run_timeobject as run_timeobject
     from atomic_ops.commands import run_policy_route as run_policy_route
     from atomic_ops.commands import run_session as run_session
@@ -608,6 +610,24 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             help="IPv6 address group operations.",
             description="IPv6 address group configuration, update, delete, batch-delete, and verify operations.",
             children=run_ip6pool_group.build_subtree(),
+        ),
+        CommandGroup(
+            name="isp-ippool",
+            help="IPv4 ISP address-pool operations.",
+            description="IPv4 ISP address-pool (type=7) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_isp_pool.build_subtree("ipv4"),
+        ),
+        CommandGroup(
+            name="isp-ip6pool",
+            help="IPv6 ISP address-pool operations.",
+            description="IPv6 ISP address-pool (type=7) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_isp_pool.build_subtree("ipv6"),
+        ),
+        CommandGroup(
+            name="isproute",
+            help="ISP route operations.",
+            description="ISP route configuration, delete, batch-delete, and verify operations.",
+            children=run_isp_route.build_subtree(),
         ),
         CommandGroup(
             name="time-object",

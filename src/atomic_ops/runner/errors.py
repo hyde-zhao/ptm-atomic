@@ -183,6 +183,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # NAT 地址池（2026-10-22 探针，见 api-contract-ippool.md）：删除不存在 id 与
     # 删除空 id 均答 400 eObjGetNoExist，属明确集合（非通用参数码），无需文案佐证。
     "fw_delete_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
+    # ISP 地址库（2026-11-12 探针，10.113.55.102）：重复删除按缓存名前缀 id
+    # （IPV4_ISP<name>/IPV6_ISP<name>）答 400 eObjGetNoExist，与 NAT 池同码。
+    "fw_delete_isp_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
+    "fw_delete_isp_ip6pool": frozenset({"RESOURCE_NOT_FOUND"}),
+    # ISP 路由（2026-11-12 探针）：重复删除答 400 eRequestParamWithDetail
+    # 「ISP路由未找到ISP路由」；通用写入码只能靠文案收敛，故用 op 专属组合表。
+    "fw_delete_isp_route": frozenset({"RESOURCE_NOT_FOUND"}),
     # 修改类（2026-09-21 实测）：回滚 restore_snapshot 恢复配置时对象已不存在
     # （400 ePolicyRouteIdNotExist「修改ipv4策略路由N失败，策略路由不存在」）——
     # 对象既已不在，无物可恢复即无需恢复，不构成残留。执行期负例不受影响：
@@ -432,6 +439,9 @@ RESOURCE_NOT_FOUND_OP_CODE_MARKERS: dict[str, tuple[str, tuple[str, ...]]] = {
     # eConfigWrite，只能靠文案区分；两条文案互不重叠，作用域限定到各自 op。
     "fw_delete_ips_rule": ("eConfigWrite", ("删除规则失败(C)",)),
     "fw_delete_ips_profile": ("eConfigWrite", ("读取profile错误",)),
+    # ISP 路由删除（2026-11-12 探针）：重复删除 400 eRequestParamWithDetail，
+    # errMsg「ISP路由未找到ISP路由」；"未找到" 不在全局 marker 内，作用域限定本 op。
+    "fw_delete_isp_route": ("eRequestParamWithDetail", ("未找到ISP路由",)),
 }
 
 

@@ -99,3 +99,6 @@ operations:
   - fw_verify_capture_storage
   - fw_capture_system_log
   - fw_query_system_log
+  - fw_verify_isp_ippool
+  - fw_verify_isp_ip6pool
+  - fw_verify_isp_route
