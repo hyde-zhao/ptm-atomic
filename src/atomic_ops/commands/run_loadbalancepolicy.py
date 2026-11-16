@@ -11,7 +11,6 @@ import argparse
 
 from atomic_ops.commands import CommandGroup, CommandSpec
 from atomic_ops.commands.run import (
-    _require_arg,
     _to_run_envelope,
     _write_output,
     resolve_run_context,
@@ -111,6 +110,7 @@ def _add_config_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_delete_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--id", help="Entry id to delete.")
+    parser.add_argument("--name", help="Entry name to delete (id resolved by query).")
     parser.add_argument("--payload-file", help="Path to a complete JSON request payload.")
     parser.add_argument("--payload-json", help="Complete JSON request payload.")
 
@@ -187,8 +187,15 @@ def _run_loadbalancepolicy(args: argparse.Namespace, op_id: str) -> int:
                         {"error": str(exc)},
                     ) from None
             else:
-                _require_arg(args, "id")
-                payload = {"id": getattr(args, "id")}
+                entry_id = getattr(args, "id", None)
+                entry_name = getattr(args, "name", None)
+                if not entry_id and not entry_name:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "delete requires --id or --name.",
+                        {"field": ["id", "name"]},
+                    )
+                payload = {"id": entry_id} if entry_id else {"name": entry_name}
 
         page = int(getattr(args, "page", 1) or 1)
         size = int(getattr(args, "size", 40) or 40)

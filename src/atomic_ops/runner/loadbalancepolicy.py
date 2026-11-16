@@ -338,6 +338,41 @@ def build_loadbalancepolicy_dry_run(
     }
 
 
+def _resolve_policy_id_by_name(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    verify_tls: bool,
+    timeout: float,
+    name: str,
+) -> str:
+    """按 name 查询负载均衡策略 id（设备创建响应不返回 id，清理需按 name 反查）。"""
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    session_value = str(session_payload["session_value"])
+    header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
+    headers = {"Content-Type": "application/json", auth_header: header_value}
+    url = f"{normalize_base_url(base_url)}{LOADBALANCE_RESOURCE}?{urlencode({'page': 1, 'size': 200})}"
+    status_code, response_payload, _text = request_json(
+        "GET", url, headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls
+    )
+    if status_code not in GET_SUCCESS_STATUS:
+        raise_if_device_session_rejected(status_code, response_payload)
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "Loadbalancepolicy query for id resolution failed.",
+            {"status_code": status_code, "response_keys": sorted(response_payload.keys())},
+        )
+    for item in response_payload.get("vals") or []:
+        if isinstance(item, dict) and str(item.get("name")) == str(name):
+            return str(item.get("id"))
+    raise RunnerError(
+        "RESOURCE_NOT_FOUND",
+        "Loadbalance policy not found by name.",
+        {"name": str(name)},
+    )
+
+
 def execute_loadbalancepolicy(
     *,
     op_id: str,
@@ -355,6 +390,17 @@ def execute_loadbalancepolicy(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
+    if op_id == "fw_delete_loadbalancepolicy":
+        payload = dict(payload or {})
+        if not payload.get("id") and payload.get("name"):
+            payload["id"] = _resolve_policy_id_by_name(
+                base_url=base_url,
+                session_file=session_file,
+                auth_header=auth_header,
+                verify_tls=verify_tls,
+                timeout=timeout,
+                name=str(payload["name"]),
+            )
     status_code, response_payload, _text = request_json(
         method,
         _request_url(base_url, op_id, payload=payload, page=page, size=size),

@@ -179,6 +179,34 @@ def test_execute_success_and_rejection(monkeypatch, tmp_path: Path) -> None:
     assert ei.value.error_code == "RUNNER_CONFIG_REJECTED"
 
 
+def test_delete_by_name_resolves_id(monkeypatch, tmp_path: Path) -> None:
+    """设备创建响应不返回 id：delete --name 先查询列表解析 id 再删除。"""
+    monkeypatch.setattr(lb, "read_session_file", lambda *a, **k: {"session_value": "s"})
+    calls: list[tuple[str, str]] = []
+
+    def fake(method, url, **kwargs):
+        calls.append((method, url))
+        if method == "GET":
+            return 200, {"vals": [{"id": 7, "name": "lb1"}]}, ""
+        return 200, {"msg": "success"}, ""
+
+    monkeypatch.setattr(lb, "request_json", fake)
+    result = lb.execute_loadbalancepolicy(
+        op_id="fw_delete_loadbalancepolicy",
+        base_url="https://10.0.0.1",
+        session_file=tmp_path / "s.json",
+        auth_header="Authorization",
+        payload={"name": "lb1"},
+        page=1,
+        size=40,
+        verify_tls=False,
+        timeout=10.0,
+    )
+    assert result["status"] == "success"
+    delete_urls = [u for m, u in calls if m == "DELETE"]
+    assert delete_urls and "id=7" in delete_urls[0]
+
+
 def test_load_payload_from_structured_args() -> None:
     args = SimpleNamespace(
         payload_json=None,
