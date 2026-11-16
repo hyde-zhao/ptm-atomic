@@ -2222,6 +2222,52 @@ operations:
       notes:
         - Query values are name=<module> and repeated id=<group id>; no JSON body.
 
+  fw_config_policy_analysis_autoconfig:
+    atom_ref: atoms/fw/fw_config_policy_analysis_autoconfig.yaml
+    intent: Configure automatic policy analysis (switch, thresholds, period, module list).
+    request:
+      method: PUT
+      path: /api/v1/policy_analysis/autoconfig
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: autoconfig
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-autoconfig-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT is a FULL REPLACE: omitted fields (e.g. timeObj) are cleared by the device.
+        - limited_cpu/limited_mem are integers in [50,99]; timeObj must be an existing time-object name.
+  fw_verify_policy_analysis_autoconfig:
+    atom_ref: atoms/fw/fw_verify_policy_analysis_autoconfig.yaml
+    intent: Read the automatic policy-analysis config.
+    request:
+      method: GET
+      path: /api/v1/policy_analysis/autoconfig
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-autoconfig-query-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - No query values; the response exposes vals[0].
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.

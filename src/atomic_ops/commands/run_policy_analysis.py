@@ -38,6 +38,12 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                 CommandSpec(name="ignore-delete", help="Remove policies from the analysis ignore list.",
                             description="DELETE /api/v1/policy_analysis/filter with group ids.",
                             handler=_run_ignore_delete, add_args=_add_ignore_args),
+                CommandSpec(name="config", help="Configure automatic policy analysis.",
+                            description="PUT /api/v1/policy_analysis/autoconfig with a full val object.",
+                            handler=_run_config, add_args=_add_config_args),
+                CommandSpec(name="config-get", help="Query automatic policy analysis config.",
+                            description="GET /api/v1/policy_analysis/autoconfig.",
+                            handler=_run_config_get),
             ),
         ),
     )
@@ -72,6 +78,27 @@ def _add_ignore_args(parser: argparse.ArgumentParser) -> None:
                         help="Analysis module; SNAT44 is ip4snat.")
     parser.add_argument("--ids", required=True,
                         help="Comma-separated analysis group ids (the 'id' returned by list).")
+
+
+def _add_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--val-json", required=True,
+                        help="Full autoconfig val JSON: timeObj/enable/limited_cpu/limited_mem/module_list. "
+                             "Fields omitted from the object are removed on the device (full replace).")
+    parser.add_argument("--config-id", default="autoconfig",
+                        help="Top-level request id; defaults to autoconfig.")
+
+
+def _parse_val_json(raw: str) -> dict[str, Any]:
+    import json
+    try:
+        val = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "autoconfig val-json is not valid JSON.",
+                          {"error": str(exc)}) from exc
+    if not isinstance(val, dict):
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "autoconfig val-json must be a JSON object.",
+                          {"val_type": type(val).__name__})
+    return val
 
 
 def _parse_ids(raw: str) -> list[int]:
@@ -170,3 +197,21 @@ def _run_ignore_delete(args: argparse.Namespace) -> int:
                    path="/api/v1/policy_analysis/filter",
                    params={"name": args.module_name, "id": ids},
                    fn=execute_ignore, module_name=args.module_name, ids=ids, add=False)
+
+
+def _run_config(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_config
+    ctx, sf, ah, vt, to = _run_common(args)
+    val = _parse_val_json(args.val_json)
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_config_policy_analysis_autoconfig", method="PUT",
+                   path="/api/v1/policy_analysis/autoconfig",
+                   payload={"id": args.config_id, "val": val},
+                   fn=execute_config, val=val, config_id=args.config_id)
+
+
+def _run_config_get(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_config_get
+    ctx, sf, ah, vt, to = _run_common(args)
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_verify_policy_analysis_autoconfig", method="GET",
+                   path="/api/v1/policy_analysis/autoconfig", fn=execute_config_get)
+

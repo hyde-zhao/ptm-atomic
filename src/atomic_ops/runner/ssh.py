@@ -352,7 +352,10 @@ NAT_IPPOOL_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show ippool name {na
 IPMAC_ETCD_DEFAULT_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmacbilist"
 IPMAC_ETCD_PREFIX_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmac"
 IPMAC_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show acl-plugin macip acl"
-# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
+# 策略分析自动分析配置（2026-11-16 实测）：/api/v1/policy_analysis/autoconfig 落 etcd 单节点，
+# value 为完整 JSON（timeObj/enable/limited_cpu/limited_mem/module_list）。
+POLICY_ANALYSIS_ETCD_PATH = "/vnf-agent/vpp1/config/policyanalysis/v1/autopolicyanalysis"
+POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + POLICY_ANALYSIS_ETCD_PATH# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
 # 空输出是合法结果（DUT3 实测：无绑定时两命令均 RC=0 且 stdout 为空），
 # 故 success_pattern 不能用 `\S+`（会把空表误判 STATE_MISMATCH），改匹配任意输出，
 # 由 exit_code 与可选 expect_substring 判成败。
@@ -3433,6 +3436,86 @@ def build_verify_ippool_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
 
 def execute_verify_ippool_etcd(**kwargs: Any) -> dict[str, Any]:
     return _execute_nat_ippool_etcd(op_id="fw_verify_ippool_etcd", **kwargs)
+
+
+# ── 策略分析 autoconfig etcd 校验（2026-11-16） ─────────────
+def _parse_policy_analysis_config(raw: str) -> dict[str, Any] | None:
+    import json
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def build_verify_policy_analysis_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    return {
+        "op_id": "fw_verify_policy_analysis_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_policy_analysis_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    result = _execute_shell_op(
+        op_id="fw_verify_policy_analysis_etcd",
+        transport=transport,
+        command=POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<policy-analysis-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    parsed = _parse_policy_analysis_config(str(result.get("config_raw") or ""))
+    if parsed is not None:
+        result["config"] = parsed
+    return _apply_expect_substring(
+        result,
+        result_key="config_raw",
+        op_id="fw_verify_policy_analysis_etcd",
+        expect_substring=expect_substring,
+    )
 
 
 def build_verify_ippool_vpp_dry_run(

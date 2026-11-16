@@ -269,3 +269,75 @@ def execute_ignore(*, base_url: str, session_file: Path, auth_header: str,
         "response": response,
         "status_code": status,
     }
+
+
+# ── 6/7. 自动分析配置（读写） ──────────────────────────────
+AUTOCONFIG_PATH = "/api/v1/policy_analysis/autoconfig"
+AUTOCONFIG_ID = "autoconfig"
+
+
+def execute_config(*, base_url: str, session_file: Path, auth_header: str,
+                   val: dict[str, Any], config_id: str,
+                   verify_tls: bool, timeout: float) -> dict[str, Any]:
+    """PUT /api/v1/policy_analysis/autoconfig {"id":"autoconfig","val":{...}}.
+
+    2026-11-16 实测：缺失的字段会被**整体替换掉**（不是部分更新），
+    例如不带 timeObj 的 val 会把分析时间清空并返回 200。因此调用方必须传完整 val。
+    """
+    op_id = "fw_config_policy_analysis_autoconfig"
+    if not isinstance(val, dict):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Policy-analysis autoconfig val must be a JSON object.",
+            {"val_type": type(val).__name__},
+        )
+    body = {"id": config_id or AUTOCONFIG_ID, "val": val}
+    status, response = _execute(
+        op_id=op_id, base_url=base_url, session_file=session_file, auth_header=auth_header,
+        method="PUT", path=AUTOCONFIG_PATH, params=None, payload=body,
+        verify_tls=verify_tls, timeout=timeout,
+    )
+    if status not in SUCCESS_STATUS:
+        _raise_error(status, response, op_id, "autoconfig")
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "config_id": body["id"],
+        "val": val,
+        "request": {"method": "PUT", "path": AUTOCONFIG_PATH},
+        "response": response,
+        "status_code": status,
+    }
+
+
+def execute_config_get(*, base_url: str, session_file: Path, auth_header: str,
+                       verify_tls: bool, timeout: float) -> dict[str, Any]:
+    """GET /api/v1/policy_analysis/autoconfig.
+
+    响应 ``vals[0]`` 含 timeObj/enable/limited_cpu/limited_mem/module_list；
+    用例以 retry.success_condition 断言 ``response.vals.0.*``。
+    """
+    op_id = "fw_verify_policy_analysis_autoconfig"
+    status, response = _execute(
+        op_id=op_id, base_url=base_url, session_file=session_file, auth_header=auth_header,
+        method="GET", path=AUTOCONFIG_PATH, params=None, payload=None,
+        verify_tls=verify_tls, timeout=timeout,
+    )
+    if status not in SUCCESS_STATUS:
+        _raise_error(status, response, op_id, "autoconfig-query")
+    vals = response.get("vals") if isinstance(response, dict) else None
+    if not isinstance(vals, list) or not vals:
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "Policy-analysis autoconfig query returned no vals[0].",
+            {"op_id": op_id, "response_keys": sorted(response.keys()) if isinstance(response, dict) else None},
+        )
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "vals": vals,
+        "config": vals[0],
+        "request": {"method": "GET", "path": AUTOCONFIG_PATH},
+        "response": response,
+        "status_code": status,
+    }
