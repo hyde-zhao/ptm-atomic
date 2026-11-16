@@ -13,7 +13,7 @@ from atomic_ops.runner.session import resolve_session_file
 
 MODULES = ("ip4policy", "ip6policy", "ip4policyroute", "ip6policyroute",
            "ip4ahqos", "ip6ahqos", "ip4snat", "ip6snat", "ip4lvuser", "ip6lvuser")
-CATEGORIES = ("merge", "redundancy", "hide", "expiration", "disable", "missed", "ignore")
+CATEGORIES = ("conflict", "merge", "redundancy", "hide", "expiration", "disable", "missed", "ignore")
 
 
 def build_subtree() -> tuple[CommandGroup, ...]:
