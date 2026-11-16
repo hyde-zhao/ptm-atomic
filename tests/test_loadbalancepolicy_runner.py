@@ -138,7 +138,7 @@ def test_consistency_gate_unverifiable_when_only_next_hop(monkeypatch, tmp_path:
         loadbalance_interfaces=["GE1_1"],
     )
     assert gate["checked"] is False
-    assert "无法校验" in gate["warning"]
+    assert "无法完整校验" in gate["warning"]
 
 
 def test_execute_success_and_rejection(monkeypatch, tmp_path: Path) -> None:

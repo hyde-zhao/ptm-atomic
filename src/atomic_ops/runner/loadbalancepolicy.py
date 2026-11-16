@@ -247,24 +247,45 @@ def check_policy_route_interface_consistency(
             {"policy_route_id": str(policy_route_id), "policy_route_type": route_type},
         )
     route_ifaces: list[str] = []
+    unresolved_paths = 0
     for path in target.get("forwarding_paths") or []:
         if not isinstance(path, dict):
             continue
         iface = str(path.get("outgoing_interface") or "").strip()
         if iface:
             route_ifaces.append(iface)
-    if not route_ifaces:
+        else:
+            unresolved_paths += 1
+    expected = {name for name in loadbalance_interfaces if name}
+    if unresolved_paths:
+        # 2026-11-16：部分路径只配 next_hop_ip（网关寻址，出口由路由决定）→ 无法完整
+        # 判定「与策略路由出口完全相同」。此时退化为**子集校验**：已知显式出口必须都在
+        # 负载均衡接口内，然后告警放行（用户方案：策略路由一条路径用网关、一条用出接口）。
+        if not set(route_ifaces) <= expected:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Loadbalance interfaces must cover all explicit policy-route outgoing interfaces.",
+                {
+                    "policy_route_id": str(policy_route_id),
+                    "policy_route_type": route_type,
+                    "loadbalance_interfaces": sorted(expected),
+                    "policy_route_interfaces": sorted(set(route_ifaces)),
+                    "unresolved_paths": unresolved_paths,
+                },
+            )
         return {
             "checked": False,
             "policy_route_id": str(policy_route_id),
+            "policy_route_type": route_type,
+            "explicit_interfaces": sorted(set(route_ifaces)),
+            "unresolved_paths": unresolved_paths,
             "warning": (
-                "策略路由未配置显式 outgoing_interface（仅 next_hop_ip 寻址），"
-                "无法校验「负载均衡接口与策略路由出口一致」，已放行。"
+                f"策略路由有 {unresolved_paths} 条路径仅配置 next_hop_ip（网关寻址），"
+                "无法完整校验「负载均衡接口与策略路由出口完全相同」；"
+                "已知显式出口均在负载均衡接口内，已放行。"
             ),
         }
-    expected = {name for name in loadbalance_interfaces if name}
-    actual = set(route_ifaces)
-    if expected != actual:
+    if expected != set(route_ifaces):
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
             "Loadbalance interfaces must exactly match policy-route outgoing interfaces.",
@@ -272,7 +293,7 @@ def check_policy_route_interface_consistency(
                 "policy_route_id": str(policy_route_id),
                 "policy_route_type": route_type,
                 "loadbalance_interfaces": sorted(expected),
-                "policy_route_interfaces": sorted(actual),
+                "policy_route_interfaces": sorted(set(route_ifaces)),
                 "hint": (
                     "用户约束（2026-11-16）：负载均衡策略配置的接口必须与策略路由出口"
                     "完全相同，否则负载均衡不生效。"
@@ -283,7 +304,7 @@ def check_policy_route_interface_consistency(
         "checked": True,
         "policy_route_id": str(policy_route_id),
         "policy_route_type": route_type,
-        "interfaces": sorted(actual),
+        "interfaces": sorted(set(route_ifaces)),
     }
 
 
