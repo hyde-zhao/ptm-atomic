@@ -2401,7 +2401,7 @@ def execute_kill_process(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or "root"
+    effective_username = username or _username_preview(session_file)
     credential = _read_credential_env(credential_env)
     command = render_command(KILL_COMMAND_TEMPLATE, {"pid": pid})
 

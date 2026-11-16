@@ -52,6 +52,7 @@ RUNNER_SRC_DIR = Path(__file__).resolve().parents[1] / "src" / "atomic_ops" / "r
 # 「N item × 每 item 1 个 id」形态，按同款改造指引后续独立扩族。
 UNINCLUDED_FAMILIES = {
     "acl_policy.py",
+    "blacklist.py",
     "cert.py",
     "customappobj.py",
     "customappobjtag.py",
@@ -63,9 +64,11 @@ UNINCLUDED_FAMILIES = {
     "ha.py",
     "ha_iplink.py",
     "ip6pool_group.py",
+    "ipmacbind.py",
     "iplink.py",
     "ippool_group.py",
     "iptun.py",
+    "local_policy.py",
     "macpool.py",
     "nat.py",
     "object.py",

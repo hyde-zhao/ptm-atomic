@@ -3565,6 +3565,24 @@ class InterfaceTunnelPayloadTests(unittest.TestCase):
                 tunnel_type="gre", src_addr="1.1.1.1", dst_addr="2.2.2.2",
             )
 
+    def test_interface_gre_explicit_false_is_preserved(self) -> None:
+        """2026-11-13：显式 False 必须下发（False ≠ 未传；None 才省略）。"""
+        payload = build_interface_payload(
+            interface_kind="tunnel", entry_id="tunnel1",
+            tunnel_type="gre", src_addr="1.1.1.1", dst_addr="2.2.2.2",
+            gre_check_sum=False, gre_keepalive_enable=False,
+        )
+        gre = payload["val"]["gre"]
+        self.assertIs(gre["check_sum"], False)
+        self.assertIs(gre["keepalive_enable"], False)
+        # 未传（None）仍省略
+        payload2 = build_interface_payload(
+            interface_kind="tunnel", entry_id="tunnel1",
+            tunnel_type="gre", src_addr="1.1.1.1", dst_addr="2.2.2.2",
+        )
+        self.assertNotIn("check_sum", payload2["val"]["gre"])
+        self.assertNotIn("keepalive_enable", payload2["val"]["gre"])
+
 
 class AliasLookupTests(unittest.TestCase):
     def test_extract_keywords(self) -> None:

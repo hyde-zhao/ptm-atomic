@@ -3,7 +3,7 @@
 package_id: ngfw_capacity_config
 display_name: NGFW Capacity Configuration
 description: Capacity configuration contract operations for NGFW domains.
-version: "1.12.0"
+version: "1.13.0"
 operations:
   - fw_config_interface
   - fw_update_interface
@@ -42,6 +42,9 @@ operations:
   - fw_config_iplink_group
   - fw_update_iplink_group
   - fw_delete_iplink_group
+  - fw_config_collaboration_group
+  - fw_update_collaboration_group
+  - fw_delete_collaboration_group
   - fw_config_iptun
   - fw_update_iptun
   - fw_delete_iptun

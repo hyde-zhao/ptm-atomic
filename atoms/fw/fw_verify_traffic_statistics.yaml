@@ -1,0 +1,102 @@
+schema_version: "1.1"
+op_id: fw_verify_traffic_statistics
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_traffic_statistics
+description: Query live per-interface traffic rates with IPv4/IPv6/unknown breakdown through GET /api/v1/monitor/intfspeed.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be traffic_statistics for this operation.
+  starttime:
+    type: int
+    required: false
+    description: Window start in epoch seconds; defaults to endtime minus 3600 (the WUI page window).
+  endtime:
+    type: int
+    required: false
+    description: Window end in epoch seconds; defaults to the runner's current time.
+  interface_name:
+    type: string
+    required: false
+    description: Interface name to keep (repeatable in CLI). In the window form rows are filtered client-side (the API returns every interface); in the second-level form (sample_interval set) the first name is sent as the server-side name filter.
+  sample_interval:
+    type: int
+    required: false
+    description: >-
+      Second-level form switch (2026-11-13 dashboard contract): device sample
+      interval in seconds, sent as GET /api/v1/monitor/intfspeed?id=<N> (window
+      ~60 points). Omit for the window form (starttime/endtime/timetype, ~5-minute
+      samples per interface, which reads 0 unless traffic crosses a 5-minute
+      boundary). With sample_interval + interface_name the device filters by name;
+      returned rows carry an empty name field which the runner backfills.
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: traffic_statistics
+  starttime: 0
+  endtime: 0
+  interface_name: "<interface-name>"
+returns:
+  status: success
+  data:
+    observed_state_ref: "<traffic-statistics-ref>"
+    count: 0
+    vals:
+      - name: "<interface-name>"
+        time: 0
+        send_speed: 0
+        recive_speed: 0
+        ip4_send_speed: 0
+        ip4_recive_speed: 0
+        ip6_send_speed: 0
+        ip6_recive_speed: 0
+        unknown_send_speed: 0
+        unknown_recive_speed: 0
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+side_effect: observation
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+verification:
+  kind: diagnostics
+  rules:
+    - name: second_level_form_has_60_points
+      input_ref: "<traffic-statistics-ref>"
+      expected_result: With sample_interval=N the response carries roughly 60 points spaced N seconds apart for the selected interface (or the device aggregate when no name is given); rates reflect the last N-second interval."
+    - name: live_rows_are_per_interface_time_series
+      input_ref: "<traffic-statistics-ref>"
+      expected_result: Each vals row is one interface sample carrying name/time, total send/recive rates, and the ip4_/ip6_/unknown_ rate split; the aggregate row is named "intf".
+    - name: interface_filter_is_client_side
+      input_ref: "<traffic-statistics-filter-ref>"
+      expected_result: The device request never carries an interface parameter; filtering happens locally, so an unmatched name is a RESPONSE_INVALID error listing available names, not an empty success.
+    - name: rates_are_speeds_not_counters
+      input_ref: "<traffic-statistics-rate-ref>"
+      expected_result: Fields are *_speed rates observed in the window, not cumulative byte counters; do not diff successive samples to obtain traffic volume.
+  summary_ref: "<traffic-statistics-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Per-interface live rate rows are available to the caller.
+  - The window defaults to the last 3600 seconds and the WUI timetype is fixed to 1h (the only value observed in the 2026-11-12 recording).
+tags:
+  - firewall
+  - statistics
+  - traffic
+  - monitor
+  - verification
+aliases:
+  - traffic-statistics
+  - traffic-live
+  - intfspeed

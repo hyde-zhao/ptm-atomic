@@ -1,0 +1,87 @@
+schema_version: "1.1"
+op_id: fw_verify_interface_stat
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_interface_stat
+description: >-
+  Query interface status and cumulative rx/tx counters through GET /api/v1/intf/stat
+  (per interface if_index, admin/link state, link speed, L2 address and cumulative
+  rx/tx packets+bytes with ip4_*/ip6_*/unknown_* breakdown).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be interface_stat for this operation.
+  interface_name:
+    type: string
+    required: false
+    description: Interface name to keep (repeatable in CLI); filtering is local and an unmatched name is RESPONSE_INVALID listing the request, not an empty success.
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: interface_stat
+  interface_name: "<interface-name>"
+returns:
+  status: success
+  data:
+    observed_state_ref: "<interface-stat-ref>"
+    count: 0
+    vals:
+      - name: "<interface-name>"
+        if_index: 0
+        is_admin_state_up: true
+        is_link_state_up: true
+        link_speed: 0
+        l2_address: "<mac>"
+        rx_packets: 0
+        rx_bytes: 0
+        tx_packets: 0
+        tx_bytes: 0
+        ip4_rx_packets: 0
+        ip4_rx_bytes: 0
+        ip6_rx_packets: 0
+        ip6_rx_bytes: 0
+        unknown_rx_packets: 0
+        unknown_rx_bytes: 0
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+side_effect: observation
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+verification:
+  kind: diagnostics
+  rules:
+    - name: counters_are_cumulative_and_crc_free
+      input_ref: "<interface-stat-ref>"
+      expected_result: >-
+        rx_/tx_packets|bytes are cumulative device counters (not rates) and exclude
+        CRC; against TRex tx_bytes the difference is 4 bytes per frame (FCS), which
+        is the precise reconciliation basis equivalent to vppctl ip4-rx/ip4-tx.
+    - name: link_state_reflects_physical_up
+      input_ref: "<interface-stat-link-ref>"
+      expected_result: is_link_state_up=true for connected ports; an interface with counters frozen across two samples while traffic is running indicates a data-plane path issue rather than statistical sampling.
+  summary_ref: "<interface-stat-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Per-interface status and cumulative counters are available to the caller.
+tags:
+  - firewall
+  - statistics
+  - traffic
+  - interface
+  - verification
+aliases:
+  - interface-stat
+  - intf-stat
+  - interface-counters
