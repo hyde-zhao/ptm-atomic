@@ -2557,6 +2557,55 @@ operations:
         - targetsite first/last/before/after; targetid required for before/after.
         - The default policy id=0 cannot be moved or targeted (ePolicyOperateForbidden / eObjGetNoExist).
 
+  fw_export_ip4policy:
+    atom_ref: atoms/fw/fw_export_ip4policy.yaml
+    intent: Export IPv4 control policies to an xlsx file.
+    request:
+      method: GET
+      path: /api/v1/dataexport
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <ip4policy-export-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query value type=ip4policy; poll /dataexport/status until exported; download /downloadfile?id=<filename>.
+  fw_import_ip4policy:
+    atom_ref: atoms/fw/fw_import_ip4policy.yaml
+    intent: Import IPv4 control policies from an xlsx file.
+    request:
+      method: POST
+      path: /api/v1/dataimport
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          file_name: "<upload /api/v1/upload msg>"
+          module_type: ip4policy
+          is_skip_dup: "{{ params.skip_dup }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <ip4policy-import-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Upload is a separate multipart POST /api/v1/upload with module=ip4policy.
+        - Poll /api/v1/dataimport/status?type=ip4policy until completed/checkfailed/failed.
+        - Same-name behavior: is_skip_dup=true skips duplicates; false fails them.
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
