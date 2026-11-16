@@ -32,6 +32,9 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         CommandSpec(name="reset-hitcount", help="Reset a control-policy hit count.", description="Reset an NGFW control-policy hit count to zero by id.", handler=_run_reset_hitcount, add_args=_add_reset_hitcount_args),
         CommandSpec(name="delete-batch", help="Delete multiple control policies.", description="Batch-delete control policies by id.", handler=_run_delete_batch, add_args=_add_delete_args),
         CommandSpec(name="verify", help="Verify control policies.", description="Query NGFW control policies.", handler=_run_verify, add_args=_add_verify_args),
+        CommandSpec(name="delete-by-name", help="Delete a control policy by exact name.",
+                    description="Query by name, then delete matching policy ids (import cleanup).",
+                    handler=_run_delete_by_name, add_args=_add_delete_by_name_args),
         CommandSpec(name="move", help="Move a control policy in the priority order.",
                     description="Move an ACL policy with POST /api/v1/idpriority/fwaclidpriorityconf.",
                     handler=_run_move, add_args=_add_move_args),
@@ -124,6 +127,11 @@ def _add_reset_hitcount_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--id", required=True, help="Control-policy id whose hit count is reset to zero.")
 
 
+def _add_delete_by_name_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_type(parser)
+    parser.add_argument("--name", required=True, help="Exact policy name to delete.")
+
+
 def _add_move_args(parser: argparse.ArgumentParser) -> None:
     _add_policy_type(parser)
     parser.add_argument("--id", required=True, help="Control-policy id to move.")
@@ -172,6 +180,26 @@ def _run_delete_batch(args: argparse.Namespace) -> int:
 
 def _run_verify(args: argparse.Namespace) -> int:
     return _run_acl_policy(args, "fw_verify_acl_policy")
+
+
+def _run_delete_by_name(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.acl_policy import execute_delete_acl_policy_by_name
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("verify_tls"):
+            write_warning({"warning_code": "TLS_VERIFY_DISABLED",
+                           "message": "Device TLS verification is disabled."}, output_format)
+        result = execute_delete_acl_policy_by_name(
+            base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
+            auth_header=ctx.get("auth_header", "Authorization"),
+            policy_type=getattr(args, "policy_type", "ipv4"), name=args.name,
+            verify_tls=bool(ctx.get("verify_tls")), timeout=float(ctx.get("timeout", 10.0)))
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(CliError(exc.error_code, exc.message, exc.details,
+                                    retryable=exc.retryable, suggestion=exc.suggestion), output_format)
 
 
 def _run_move(args: argparse.Namespace) -> int:

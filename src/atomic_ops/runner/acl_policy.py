@@ -772,3 +772,37 @@ def execute_acl_policy_move(*, base_url: str, session_file: Path, auth_header: s
         "response": response_payload if isinstance(response_payload, dict) else {},
         "status_code": status_code,
     }
+
+
+# ── 按名称删除 ACL 策略（导入用例清理，2026-11-16） ─────────
+def execute_delete_acl_policy_by_name(*, base_url: str, session_file: Path, auth_header: str,
+                                      policy_type: str, name: str,
+                                      verify_tls: bool, timeout: float) -> dict[str, Any]:
+    op_id = "fw_delete_acl_policy_by_name"
+    path = _policy_resource(policy_type)
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    value = str(session_payload["session_value"])
+    headers = {"Content-Type": "application/json",
+               auth_header: f"Bearer {value}" if auth_header == "Authorization" else value}
+    url = normalize_base_url(base_url).rstrip("/") + path + "?page=1&size=200&policy_name=" + str(name)
+    status, payload, _t = request_json("GET", url, headers=headers, json_payload=None,
+                                       timeout=timeout, verify_tls=verify_tls)
+    if status not in GET_SUCCESS_STATUS:
+        raise_if_device_session_rejected(status, payload)
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "ACL policy query by name failed.",
+                          {"op_id": op_id, "status_code": status})
+    vals = payload.get("vals") if isinstance(payload, dict) else []
+    targets = [p for p in (vals or []) if isinstance(p, dict) and p.get("name") == name]
+    if not targets:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "ACL policy name not found.",
+                          {"op_id": op_id, "name": name})
+    deleted = []
+    for entry in targets:
+        pid = entry.get("id")
+        s2, r2, _t = request_json("DELETE", normalize_base_url(base_url).rstrip("/") + path + "?id=" + str(pid),
+                                  headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls)
+        if s2 not in SUCCESS_STATUS:
+            raise RunnerError("RUNNER_CONFIG_REJECTED", "ACL policy delete by name failed.",
+                              {"op_id": op_id, "name": name, "id": pid, "status_code": s2})
+        deleted.append(pid)
+    return {"op_id": op_id, "status": "success", "name": name, "deleted_ids": deleted}

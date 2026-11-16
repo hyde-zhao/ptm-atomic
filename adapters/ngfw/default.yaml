@@ -2606,6 +2606,28 @@ operations:
         - Poll /api/v1/dataimport/status?type=ip4policy until completed/checkfailed/failed.
         - Same-name behavior: is_skip_dup=true skips duplicates; false fails them.
 
+  fw_delete_acl_policy_by_name:
+    atom_ref: atoms/fw/fw_delete_acl_policy_by_name.yaml
+    intent: Delete ACL policies by exact name (import cleanup).
+    request:
+      method: DELETE
+      path: /api/v1/ip4policy/fwaclconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <acl-delete-by-name-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The runner queries ?policy_name=<name> first and deletes exact matches by id.
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
