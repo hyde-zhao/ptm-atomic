@@ -2529,6 +2529,34 @@ operations:
         - Query values are logtype=firewalllog and tbl_type=realtime; no JSON body.
         - Destructive to stored logs; used only for deterministic log verification.
 
+  fw_update_acl_policy_priority:
+    atom_ref: atoms/fw/fw_update_acl_policy_priority.yaml
+    intent: Move an ACL control policy in the priority order.
+    request:
+      method: POST
+      path: /api/v1/idpriority/fwaclidpriorityconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          id: "{{ params.id }}"
+          moveid: "{{ params.id }}"
+          targetsite: "{{ params.targetsite }}"
+          targetid: "{{ params.targetid }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <acl-priority-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - targetsite first/last/before/after; targetid required for before/after.
+        - The default policy id=0 cannot be moved or targeted (ePolicyOperateForbidden / eObjGetNoExist).
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.

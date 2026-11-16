@@ -688,3 +688,87 @@ def _validate_non_empty(field: str, value: str) -> None:
             "Required control-policy field is empty.",
             {"field": field},
         )
+
+
+# ── ACL 策略优先级移动（2026-11-16 实测） ─────────────────────
+ACL_PRIORITY_IPV4 = "/api/v1/idpriority/fwaclidpriorityconf"
+ACL_PRIORITY_IPV6 = "/api/v1/id6priority/fwaclidpriorityconf"
+PRIORITY_TARGETS = ("first", "last", "before", "after")
+
+
+def _priority_path(policy_type: str) -> str:
+    return ACL_PRIORITY_IPV6 if policy_type == "ipv6" else ACL_PRIORITY_IPV4
+
+
+def build_acl_policy_move_payload(*, entry_id: int | str, targetsite: str,
+                                  targetid: int | str | None = None) -> dict[str, Any]:
+    moved = _validate_non_negative_int("id", entry_id)
+    site = str(targetsite or "").strip()
+    if site not in PRIORITY_TARGETS:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "targetsite must be first/last/before/after.",
+                          {"targetsite": targetsite, "allowed": list(PRIORITY_TARGETS)})
+    tgt: int | None = None
+    if site in ("before", "after"):
+        if targetid is None or str(targetid).strip() == "":
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "targetid is required for before/after.",
+                              {"targetsite": site})
+        tgt = _validate_non_negative_int("targetid", targetid)
+    elif targetid is not None and str(targetid).strip() != "":
+        tgt = _validate_non_negative_int("targetid", targetid)
+    val: dict[str, Any] = {"id": moved, "moveid": moved, "targetsite": site}
+    if tgt is not None:
+        val["targetid"] = tgt
+    return {"val": val}
+
+
+def build_acl_policy_move_dry_run(*, base_url: str, session_file: Path, auth_header: str,
+                                  policy_type: str, payload: dict[str, Any],
+                                  verify_tls: bool, timeout: float) -> dict[str, Any]:
+    path = _priority_path(policy_type)
+    return {
+        "op_id": "fw_update_acl_policy_priority",
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "POST",
+            "url": normalize_base_url(base_url).rstrip("/") + path,
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "payload": payload,
+        },
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_acl_policy_move(*, base_url: str, session_file: Path, auth_header: str,
+                            policy_type: str, payload: dict[str, Any],
+                            verify_tls: bool, timeout: float) -> dict[str, Any]:
+    op_id = "fw_update_acl_policy_priority"
+    path = _priority_path(policy_type)
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    value = str(session_payload["session_value"])
+    headers = {"Content-Type": "application/json",
+               auth_header: f"Bearer {value}" if auth_header == "Authorization" else value}
+    status_code, response_payload, _text = request_json(
+        "POST", normalize_base_url(base_url).rstrip("/") + path,
+        headers=headers, json_payload=payload, timeout=timeout, verify_tls=verify_tls,
+    )
+    if status_code not in SUCCESS_STATUS:
+        raise_if_device_session_rejected(status_code, response_payload)
+        raise RunnerError(
+            "RUNNER_CONFIG_REJECTED",
+            "Control-policy priority move did not return a success status.",
+            {"op_id": op_id, "status_code": status_code,
+             "err_code": response_payload.get("errCode") if isinstance(response_payload, dict) else None,
+             "err_msg": (response_payload.get("errMsg") or response_payload.get("message")) if isinstance(response_payload, dict) else None},
+        )
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "policy_type": policy_type,
+        "request": {"method": "POST", "path": path},
+        "response": response_payload if isinstance(response_payload, dict) else {},
+        "status_code": status_code,
+    }
