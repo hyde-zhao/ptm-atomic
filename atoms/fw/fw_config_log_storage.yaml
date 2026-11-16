@@ -1,0 +1,64 @@
+schema_version: "1.1"
+op_id: fw_config_log_storage
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_log_storage
+description: Enable/disable database storage for one log module via read-modify-write of /api/v1/logsetting/logger.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  logger:
+    type: string
+    required: true
+    description: Logger name, e.g. vpppolicypluginlog (ACL control-policy log) or localacllog (local policy log).
+  enabled:
+    type: boolean
+    required: true
+    description: Whether the named log module is stored in the database.
+inputs:
+  session_ref: "<session-ref>"
+  logger: vpppolicypluginlog
+  enabled: false
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    logger: vpppolicypluginlog
+    enabled: false
+    before: true
+    after: false
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+verification:
+  kind: config_domain
+  rules:
+    - name: storage_flag_round_trip
+      input_ref: "<log-storage-ref>"
+      expected_result: GET /api/v1/logsetting/logger returns the requested storage flag for the logger.
+  summary_ref: "<log-storage-summary-ref>"
+preconditions:
+  - The DUT web-management session is valid.
+postconditions:
+  - The logger storage flag is set; other logger fields are preserved.
+tags:
+  - firewall
+  - log
+  - settings
+  - storage
+  - configuration
+aliases:
+  - log-storage-set
+  - acl-log-storage
+since_version: "1.23.0"

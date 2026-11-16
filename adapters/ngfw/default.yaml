@@ -2480,6 +2480,32 @@ operations:
         - timetype=custom uses starttime/endtime in "YYYY-MM-DD HH:mm:ss" form.
         - GET requests send no JSON body.
 
+  fw_config_log_storage:
+    atom_ref: atoms/fw/fw_config_log_storage.yaml
+    intent: Set the database-storage flag for one log module (read-modify-write).
+    request:
+      method: PUT
+      path: /api/v1/logsetting/logger
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "0"
+        val:
+          logger: "<GET /logsetting/logger logger list with the target storage flag modified>"
+    response:
+      success_status:
+        - 200
+      result_ref: <log-storage-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The runner reads the full logger list first and preserves all other fields.
+        - logger vpppolicypluginlog = 控制策略日志；localacllog = 本地控制策略日志。
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
