@@ -71,6 +71,8 @@ def _add_list_args(parser: argparse.ArgumentParser) -> None:
                         help="Fail unless the returned group count equals this value.")
     parser.add_argument("--expect-policy-ids", default=None,
                         help="Comma-separated policy IDs that must appear in filter_list.")
+    parser.add_argument("--expect-excluded-policy-ids", default=None,
+                        help="Comma-separated policy IDs that must NOT appear in any group id or filter_list.")
 
 
 def _add_ignore_args(parser: argparse.ArgumentParser) -> None:
@@ -170,13 +172,15 @@ def _run_list(args: argparse.Namespace) -> int:
     from atomic_ops.runner.policy_analysis import execute_filter
     ctx, sf, ah, vt, to = _run_common(args)
     ids = _parse_ids(args.expect_policy_ids) if args.expect_policy_ids else None
+    excluded = (_parse_ids(args.expect_excluded_policy_ids)
+                if args.expect_excluded_policy_ids else None)
     return _handle(ctx, sf, ah, vt, to, op_id="fw_capture_policy_analysis_filter", method="GET",
                    path="/api/v1/policy_analysis/filter",
                    params={"module_name": args.module_name, "filter": args.filter,
                            "page": args.page, "size": args.size},
                    fn=execute_filter, module_name=args.module_name, category=args.filter,
                    page=args.page, size=args.size, expect_group_count=args.expect_count,
-                   expect_policy_ids=ids)
+                   expect_policy_ids=ids, expect_excluded_policy_ids=excluded)
 
 
 def _run_ignore_add(args: argparse.Namespace) -> int:

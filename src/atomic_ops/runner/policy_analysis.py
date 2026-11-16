@@ -189,6 +189,7 @@ def execute_result(*, base_url: str, session_file: Path, auth_header: str,
 def execute_filter(*, base_url: str, session_file: Path, auth_header: str,
                    module_name: str, category: str, page: int, size: int,
                    expect_group_count: int | None, expect_policy_ids: list[int] | None,
+                   expect_excluded_policy_ids: list[int] | None,
                    verify_tls: bool, timeout: float) -> dict[str, Any]:
     module = _validate_module(module_name)
     cat = _validate_category(category)
@@ -217,6 +218,13 @@ def execute_filter(*, base_url: str, session_file: Path, auth_header: str,
             raise RunnerError("STATE_MISMATCH", "Policy-analysis filter is missing expected policy IDs.",
                               {"op_id": op_id, "module_name": module, "filter": cat,
                                "missing_policy_ids": missing, "actual": sorted(present), "vals": groups})
+    if expect_excluded_policy_ids:
+        still_present = [pid for pid in expect_excluded_policy_ids if pid in present]
+        if still_present:
+            raise RunnerError("STATE_MISMATCH", "Policy-analysis filter still contains excluded policy IDs.",
+                              {"op_id": op_id, "module_name": module, "filter": cat,
+                               "excluded_policy_ids_still_present": still_present,
+                               "actual": sorted(present), "vals": groups})
     group_ids = [g.get("id") for g in groups if isinstance(g, dict) and g.get("id") is not None]
     return {
         "op_id": op_id,
