@@ -2,7 +2,7 @@ schema_version: "1.1"
 op_id: fw_delete_loadbalancepolicy
 device_type: fw
 adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_loadbalancepolicy
-description: Delete an NGFW load-balance policy entry by id through DELETE /api/v1/loadbalancepolicy?id=.
+description: Delete an NGFW load-balance policy entry by id through DELETE /api/v1/loadbalancepolicy (id query parameter, no body).
 parameters:
   session_ref:
     type: string

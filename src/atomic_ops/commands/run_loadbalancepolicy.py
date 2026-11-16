@@ -153,9 +153,11 @@ def _run_loadbalancepolicy(args: argparse.Namespace, op_id: str) -> int:
             )
 
         session_file = resolve_session_file(ctx.get("session_file"))
-        payload = load_payload(args) if op_id not in ("fw_delete_loadbalancepolicy",) else None
-        if op_id == "fw_delete_loadbalancepolicy":
-            # delete 走 --id（或 payload.id）
+        payload = None
+        if op_id in ("fw_config_loadbalancepolicy", "fw_update_loadbalancepolicy"):
+            payload = load_payload(args)
+        elif op_id == "fw_delete_loadbalancepolicy":
+            # delete 走 --id（或 payload.id），不构建 val 载荷
             payload_json = getattr(args, "payload_json", None)
             payload_file = getattr(args, "payload_file", None)
             if payload_json or payload_file:
