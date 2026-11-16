@@ -15,7 +15,8 @@ parameters:
   params:
     type: json
     required: true
-    description: Delete selector {"id": <policy id>}; DELETE sends no JSON body.
+    description: >-
+      Delete selector with the policy id in params.id; DELETE sends no JSON body.
   idempotency_key:
     type: string
     required: true
