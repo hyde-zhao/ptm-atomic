@@ -1,0 +1,90 @@
+schema_version: "1.1"
+op_id: fw_config_loadbalancepolicy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_loadbalancepolicy
+description: Create an NGFW load-balance policy entry through /api/v1/loadbalancepolicy.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be loadbalancepolicy for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Complete /api/v1/loadbalancepolicy payload with val.name, val.enable,
+      val.mode (1=band/2=weight), val.overloadProtection, val.sessionHold,
+      val.linkDetectionParameter/Interval/Pkt and val.interfaces[] (name,
+      bandwidth, weight, priority, threshold, healthCheck).
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: loadbalancepolicy
+  params:
+    val:
+      name: lb-test
+      enable: true
+      mode: 2
+      overloadProtection: false
+      sessionHold: false
+      linkDetectionParameter: 1
+      linkDetectionInterval: 1
+      linkDetectionPkt: 1
+      interfaces:
+        - name: GE1_1
+          bandwidth: 100
+          weight: 1
+          priority: 1
+          threshold: 90
+  idempotency_key: "<idempotency-key>"
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    loadbalancepolicy_name: lb-test
+    config_result:
+      status: succeeded
+      config_domain: loadbalancepolicy
+      applied_ref: "<loadbalancepolicy-create-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: inverse_op
+  inverse_op: fw_delete_loadbalancepolicy
+  notes: Delete the load-balance policy created by this operation.
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref.
+  - >-
+    用户约束（2026-11-16）：负载均衡策略配置的接口必须与引用它的策略路由出口
+    （forwarding_paths[].outgoing_interface）完全相同，否则负载均衡不生效；
+    提供 --policy-route-id 时 runner 执行一致性门校验。
+postconditions:
+  - A follow-up fw_verify_loadbalancepolicy query returns the created policy.
+tags:
+  - firewall
+  - loadbalance
+  - load-balance-policy
+  - configuration
+aliases:
+  - lb-policy
+  - link-loadbalance
+  - loadbalancing
+since_version: "1.23.0"
