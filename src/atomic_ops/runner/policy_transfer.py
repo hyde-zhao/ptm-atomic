@@ -12,7 +12,11 @@
 
 from __future__ import annotations
 
+import io
+import re
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +32,8 @@ DOWNLOAD_PATH = "/api/v1/downloadfile"
 UPLOAD_PATH = "/api/v1/upload"
 IMPORT_PATH = "/api/v1/dataimport"
 IMPORT_STATUS_PATH = "/api/v1/dataimport/status"
+ERROR_FILE_PATH = "/api/v1/ip4policy/uploadpolicy"
+ERROR_FILL_RGB = "FFFDECEC"
 
 
 def _headers(base_url: str, session_file: Path, auth_header: str) -> dict[str, str]:
@@ -163,3 +169,156 @@ def execute_import_ip4policy(*, base_url: str, session_file: Path, auth_header: 
         "Policy import did not complete successfully.",
         {**result, "data": data},
     )
+
+
+NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def _cell_column(ref: str) -> int:
+    m = re.match(r"([A-Z]+)", ref or "")
+    if not m:
+        return 0
+    value = 0
+    for ch in m.group(1):
+        value = value * 26 + (ord(ch) - 64)
+    return value
+
+
+def _cell_value(cell, shared: list[str]) -> str:
+    cell_type = cell.get("t")
+    raw = cell.find(NS + "v")
+    inline = cell.find(NS + "is")
+    if cell_type == "s" and raw is not None:
+        try:
+            return shared[int(raw.text)]
+        except (ValueError, IndexError):
+            return ""
+    if cell_type == "inlineStr" and inline is not None:
+        return "".join(node.text or "" for node in inline.iter(NS + "t"))
+    return raw.text if raw is not None else ""
+
+
+def parse_import_error_xlsx(content: bytes) -> list[dict[str, Any]]:
+    """Parse the device import error xlsx: data starts at row 6; column AM is the reason."""
+    archive = zipfile.ZipFile(io.BytesIO(content))
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in archive.namelist():
+        root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+        for si in root.findall(NS + "si"):
+            shared.append("".join(t.text or "" for t in si.iter(NS + "t")))
+
+    style_fill: list[str] = []
+    if "xl/styles.xml" in archive.namelist():
+        styles = ET.fromstring(archive.read("xl/styles.xml"))
+        fill_colors: list[str] = []
+        fills = styles.find(NS + "fills")
+        if fills is not None:
+            for fill in fills.findall(NS + "fill"):
+                pattern = fill.find(NS + "patternFill")
+                color = ""
+                if pattern is not None:
+                    fg = pattern.find(NS + "fgColor")
+                    if fg is not None:
+                        color = (fg.get("rgb") or "").upper()
+                fill_colors.append(color)
+        xfs = styles.find(NS + "cellXfs")
+        if xfs is not None:
+            for xf in xfs.findall(NS + "xf"):
+                try:
+                    fill_id = int(xf.get("fillId") or 0)
+                except ValueError:
+                    fill_id = 0
+                style_fill.append(fill_colors[fill_id] if 0 <= fill_id < len(fill_colors) else "")
+
+    root = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    rows: list[dict[str, Any]] = []
+    for row in root.iter(NS + "row"):
+        try:
+            row_number = int(row.get("r") or 0)
+        except ValueError:
+            row_number = 0
+        if row_number < 6:
+            continue
+        values: dict[int, str] = {}
+        highlighted = False
+        for cell in row.findall(NS + "c"):
+            column = _cell_column(cell.get("r") or "")
+            values[column] = _cell_value(cell, shared)
+            style = cell.get("s")
+            if style is not None and style_fill:
+                try:
+                    if style_fill[int(style)].upper() == ERROR_FILL_RGB:
+                        highlighted = True
+                except (ValueError, IndexError):
+                    pass
+        reason = values.get(39, "").strip()
+        if not reason:
+            continue
+        rows.append({
+            "row": row_number,
+            "name": values.get(1, "").strip(),
+            "reason": reason,
+            "highlighted": highlighted,
+        })
+    return rows
+
+
+def execute_download_import_error_file(*, base_url: str, session_file: Path, auth_header: str,
+                                       module: str, output_path: str,
+                                       verify_tls: bool, timeout: float) -> dict[str, Any]:
+    """Download the last failed import error file and parse its error rows."""
+    op_id = "fw_download_import_error_file"
+    base = normalize_base_url(base_url).rstrip("/")
+    headers = _headers(base_url, session_file, auth_header)
+    try:
+        response = requests.post(
+            base + ERROR_FILE_PATH,
+            headers=_json_headers(base_url, session_file, auth_header),
+            json={"id": "0", "val": {"uploadType": module}},
+            verify=verify_tls,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        raise RunnerError("DEVICE_UNREACHABLE", "Import error file request failed.", {"error": str(exc)}) from exc
+    if response.status_code != 200:
+        raise RunnerError("RUNNER_CONFIG_REJECTED", "Import error file request was rejected.",
+                          {"op_id": op_id, "status_code": response.status_code, "body": response.text[:500]})
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import error file response is not JSON.",
+                          {"op_id": op_id, "body": response.text[:500]}) from exc
+    filename = payload.get("filename")
+    if not filename and isinstance(payload.get("data"), dict):
+        filename = payload["data"].get("filename")
+    if not filename:
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import error file has no filename.",
+                          {"op_id": op_id, "body": response.text[:500]})
+    try:
+        download = requests.get(base + DOWNLOAD_PATH, params={"id": filename}, headers=headers,
+                                verify=verify_tls, timeout=max(timeout, 120))
+    except requests.RequestException as exc:
+        raise RunnerError("DEVICE_UNREACHABLE", "Import error file download failed.", {"error": str(exc)}) from exc
+    if download.status_code != 200 or not download.content:
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import error file download failed.",
+                          {"op_id": op_id, "status_code": download.status_code, "filename": filename})
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(download.content)
+    try:
+        rows = parse_import_error_xlsx(download.content)
+    except Exception as exc:  # noqa: BLE001 - surface a clean runner error instead of a traceback
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import error file could not be parsed.",
+                          {"op_id": op_id, "filename": filename, "error": str(exc)}) from exc
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "filename": filename,
+        "path": str(output),
+        "size": len(download.content),
+        "module": module,
+        "error_rows": rows,
+        "error_row_count": len(rows),
+        "highlighted_row_count": sum(1 for item in rows if item.get("highlighted")),
+        "request": {"method": "POST", "path": ERROR_FILE_PATH, "uploadType": module},
+    }

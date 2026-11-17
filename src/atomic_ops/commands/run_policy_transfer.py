@@ -33,6 +33,9 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                 CommandSpec(name="import", help="Import IPv4 control policies from an xlsx file.",
                             description="POST /api/v1/upload + /dataimport, then poll /dataimport/status.",
                             handler=_run_import, add_args=_add_import_args),
+                CommandSpec(name="error-file", help="Download the last failed import error file.",
+                            description="POST /api/v1/ip4policy/uploadpolicy + /downloadfile, then parse error rows.",
+                            handler=_run_error_file, add_args=_add_error_file_args),
             ),
         ),
     )
@@ -48,6 +51,11 @@ def _add_import_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--module", default="ip4policy", help="Import module; defaults to ip4policy.")
     parser.add_argument("--skip-dup", type=_str2bool, default=False,
                         help="true/false: skip duplicate policy names instead of failing.")
+
+
+def _add_error_file_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--output", required=True, help="Local path for the downloaded error xlsx.")
+    parser.add_argument("--module", default="ip4policy", help="Import module; defaults to ip4policy.")
 
 
 def _run_export(args: argparse.Namespace) -> int:
@@ -96,6 +104,32 @@ def _run_import(args: argparse.Namespace) -> int:
                 auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
                 file_path=args.file_path, skip_dup=bool(args.skip_dup),
                 verify_tls=bool(ctx.get("verify_tls")), timeout=float(ctx.get("timeout", 10.0)))
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(CliError(exc.error_code, exc.message, exc.details,
+                                    retryable=exc.retryable, suggestion=exc.suggestion), output_format)
+
+
+def _run_error_file(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_transfer import execute_download_import_error_file
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("verify_tls"):
+            write_warning({"warning_code": "TLS_VERIFY_DISABLED",
+                           "message": "Device TLS verification is disabled."}, output_format)
+        if not ctx.get("execute"):
+            result = {"op_id": "fw_download_import_error_file", "status": "dry_run",
+                      "execute_required": True,
+                      "request": {"method": "POST", "path": "/api/v1/ip4policy/uploadpolicy",
+                                  "uploadType": args.module, "output": args.output}}
+        else:
+            result = execute_download_import_error_file(
+                base_url=ctx["base_url"], session_file=resolve_session_file(ctx.get("session_file")),
+                auth_header=ctx.get("auth_header", "Authorization"), module=args.module,
+                output_path=args.output, verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)))
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
