@@ -1,0 +1,110 @@
+schema_version: "1.1"
+op_id: fw_enable_interface
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_enable_interface
+description: Enable a physical interface by replaying its live configuration with enabled=true to re-acquire DHCP/DHCPv6 addresses.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be interface for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Interface enable selector with the interface name as its id (allowed key id).
+      No configuration fields are accepted, because the PUT body is built at
+      execution time from the interface entry the device reads back.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: interface
+  params:
+    id: GE0_9
+  idempotency_key: "<idempotency-key>"
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    interface: GE0_9
+    enabled: true
+    pre_read_ref: "<interface-pre-toggle-readback-ref>"
+    config_result:
+      status: succeeded
+      config_domain: interface
+      applied_ref: "<interface-enable-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_disable_interface
+  snapshot_required: false
+  required_inputs:
+    - id
+  id_source: args
+  id_field: id
+  notes: >-
+    Re-disabling flips enabled back to false with the same read-modify-replay flow.
+    If the interface was already enabled before this call, the inverse would cut
+    traffic; restore from pre_snapshot in that case.
+pre_snapshot:
+  op_id: fw_verify_interface
+  capture_fields:
+    - full_config
+    - enabled
+  notes: The live readback of the same entry whose stat block is stripped before replay.
+post_verify:
+  op_id: fw_verify_interface_status
+  expected_state: enabled=true
+  notes: >-
+    Address re-acquisition is asynchronous. Live probe on 2026-11-09 (10.113.55.110
+    GE0_9): the interface reports enabled=true immediately, admin state up in ~6 s,
+    the IPv4 lease returns in ~15 s and the IPv6 lease in ~18 s, so poll the status
+    query instead of judging from the PUT alone.
+dry_run_supported: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - RESOURCE_NOT_FOUND
+  - UNKNOWN_ERROR
+risk:
+  level: medium
+  categories:
+    - configuration
+    - capacity_domain
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - Only the interface name is accepted. A caller cannot restate the configuration, because PUT replaces the whole entry and the body is generated from the live readback instead.
+postconditions:
+  - Enable result, the readback it was derived from, and diagnostic references are available to the caller.
+  - 'The operation is a read-modify-write in two steps against /api/v1/intf. A GET lists all interfaces (flat rows, name is the identifier), the matching entry is located by name, the read-only stat block is stripped, enabled is set true, and the entry is replayed verbatim as {"id": name, "val": {...}} through PUT.'
+  - 'Live round-trip probing on 2026-11-09 (10.113.55.110 GE0_9) showed the replay is accepted ({"msg": "success"}); the interface reports enabled=true immediately while its DHCP/DHCPv6 client leases return asynchronously (~15 s IPv4, ~18 s IPv6).'
+  - Success confirms only that the PUT was accepted; confirm the re-acquired addresses with fw_verify_interface_status.
+tags:
+  - firewall
+  - interface
+  - configuration
+  - dhcp
+  - dhcpv6
+aliases:
+  - enable-interface
+  - no-shutdown-interface
+  - interface-up
+  - acquire-client-address
+since_version: "1.22.0"

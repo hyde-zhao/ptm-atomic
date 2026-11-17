@@ -82,6 +82,14 @@ INTERFACE_OPS = (
     "fw_delete_interface",
     "fw_delete_batch_interface",
 )
+# 接口状态/启停（补充规范 1.1/2.1/2.2）。只走新子命令
+# （``run interface status|disable|enable``）；旧格式 ``run <op_id>`` 没有对应
+# 的遗留 handler，故不并入 INTERFACE_OPS，避免被误分发到建/改载荷流程。
+INTERFACE_STATUS_POWER_OPS = (
+    "fw_verify_interface_status",
+    "fw_disable_interface",
+    "fw_enable_interface",
+)
 SECURITY_ZONE_OPS = (
     "fw_config_security_zone",
     "fw_update_security_zone",
@@ -150,6 +158,13 @@ NEIGHBOR_OPS = (
     "fw_verify_neighbor",
     "fw_delete_neighbor",
     "fw_delete_batch_neighbor",
+)
+IPMACBIND_OPS = (
+    "fw_config_ipmacbind",
+    "fw_update_ipmacbind",
+    "fw_verify_ipmacbind",
+    "fw_delete_ipmacbind",
+    "fw_delete_batch_ipmacbind",
 )
 MACPOOL_OPS = (
     "fw_config_macpool",
@@ -226,6 +241,9 @@ DHCP_OPS = (
     "fw_delete_dhcp_server",
     "fw_verify_dhcp_static_ip",
     "fw_delete_batch_dhcp_static_ip",
+    "fw_verify_dhcp_lease",
+    "fw_clear_dhcp_lease",
+    "fw_delete_dhcp_lease",
 )
 DHCPV6_OPS = (
     "fw_config_dhcpv6_server",
@@ -235,6 +253,9 @@ DHCPV6_OPS = (
     "fw_delete_dhcpv6_server",
     "fw_verify_dhcpv6_static_ip",
     "fw_delete_dhcpv6_static_ip",
+    "fw_verify_dhcpv6_lease",
+    "fw_clear_dhcpv6_lease",
+    "fw_delete_dhcpv6_lease",
 )
 IPS_OPS = (
     "fw_config_ips_rule",
@@ -273,9 +294,15 @@ SUPPORTED_OPS = (
     *SESSION_OPS,
     *STATIC_ROUTE_OPS,
     *INTERFACE_OPS,
+    *INTERFACE_STATUS_POWER_OPS,
     *OSPFV2_OPS,
     *OSPFV3_BFD_OPS,
     "fw_verify_system_version",
+    "fw_verify_ipmac_etcd",
+    "fw_verify_ipmac_vpp",
+    "fw_cli_trace_clear",
+    "fw_cli_trace_add",
+    "fw_cli_trace_show",
     "fw_check_bvi_interface_config",
     "fw_check_bridge_domain",
     "fw_verify_l2fib",
@@ -290,6 +317,7 @@ SUPPORTED_OPS = (
     *IP6POOL_GROUP_OPS,
     *TIMEOBJECT_OPS,
     *NEIGHBOR_OPS,
+    *IPMACBIND_OPS,
     *ARP_SCAN_OPS,
     *GARP_OPS,
     "fw_verify_neighbor_probe",
@@ -484,15 +512,19 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_security_zone as run_security_zone
     from atomic_ops.commands import run_acl_policy as run_acl_policy
     from atomic_ops.commands import run_acl_policy_group as run_acl_policy_group
+    from atomic_ops.commands import run_local_policy as run_local_policy
+    from atomic_ops.commands import run_domain_object as run_domain_object
     from atomic_ops.commands import run_interface as run_interface
     from atomic_ops.commands import run_ospf as run_ospf
     from atomic_ops.commands import run_ospfv3 as run_ospfv3
     from atomic_ops.commands import run_iplink as run_iplink
+    from atomic_ops.commands import run_collab_group as run_collab_group
     from atomic_ops.commands import run_iptun as run_iptun
     from atomic_ops.commands import run_loadbalance as run_loadbalance
     from atomic_ops.commands import run_nat as run_nat
     from atomic_ops.commands import run_ipsec as run_ipsec
     from atomic_ops.commands import run_operation_log as run_operation_log
+    from atomic_ops.commands import run_system_log as run_system_log
     from atomic_ops.commands import run_config_transfer as run_config_transfer
     from atomic_ops.commands import run_object_transfer as run_object_transfer
     from atomic_ops.commands import run_reboot as run_reboot
@@ -501,6 +533,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_dns as run_dns
     from atomic_ops.commands import run_blacklist as run_blacklist
     from atomic_ops.commands import run_neighbor as run_neighbor
+    from atomic_ops.commands import run_ipmacbind as run_ipmacbind
     from atomic_ops.commands import run_ues as run_ues
     from atomic_ops.commands import run_cli as run_cli
     from atomic_ops.commands import run_macpool as run_macpool
@@ -516,6 +549,9 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ips as run_ips
     from atomic_ops.commands import run_license as run_license
     from atomic_ops.commands import run_system as run_system
+    from atomic_ops.commands import run_policy_analysis as run_policy_analysis
+    from atomic_ops.commands import run_monitor as run_monitor
+    from atomic_ops.commands import run_statistics as run_statistics
 
     return (
         CommandGroup(
@@ -610,6 +646,18 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_acl_policy_group.build_subtree(),
         ),
         CommandGroup(
+            name="domain-object",
+            help="Domain object operations.",
+            description="Domain object (domainpool) configuration, delete, and verify operations.",
+            children=run_domain_object.build_subtree(),
+        ),
+        CommandGroup(
+            name="local-policy",
+            help="Local control policy operations.",
+            description="Local control policy (localpolicy) config, update, delete, verify and priority operations over IPv4 and IPv6.",
+            children=run_local_policy.build_subtree(),
+        ),
+        CommandGroup(
             name="interface",
             help="Network interface operations.",
             description="Interface create, update, delete, delete-batch, and verify operations.",
@@ -628,11 +676,16 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_ospfv3.build_subtree(),
         ),
         *run_iplink.build_subtree(),
+        *run_collab_group.build_subtree(),
         *run_iptun.build_subtree(),
         *run_loadbalance.build_subtree(),
         *run_nat.build_subtree(),
+        *run_policy_analysis.build_subtree(),
         *run_ipsec.build_subtree(),
         *run_operation_log.build_subtree(),
+        *run_system_log.build_subtree(),
+        *run_monitor.build_subtree(),
+        *run_statistics.build_subtree(),
         *run_config_transfer.build_subtree(),
         *run_object_transfer.build_subtree(),
         *run_reboot.build_subtree(),
@@ -641,6 +694,12 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_blacklist.build_subtree(),
         *run_trex.build_subtree(),
         *run_neighbor.build_subtree(),
+        CommandGroup(
+            name="ipmacbind",
+            help="IP-MAC binding operations.",
+            description="IP-MAC binding create, update, delete, delete-batch, and verify operations.",
+            children=run_ipmacbind.build_subtree(),
+        ),
         *run_arp_scan.build_subtree(),
         *run_garp.build_subtree(),
         *run_ues.build_subtree(),
@@ -682,19 +741,21 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         ),
         CommandGroup(
             name="dhcp",
-            help="IPv4 DHCP server and static address binding operations.",
+            help="IPv4 DHCP server, static binding and lease operations.",
             description=(
                 "IPv4 DHCP server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and batch-delete operations."
+                "static address binding verify and batch-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcp.build_subtree(),
         ),
         CommandGroup(
             name="dhcpv6",
-            help="DHCPv6 server and static address binding operations.",
+            help="DHCPv6 server, static binding and lease operations.",
             description=(
                 "DHCPv6 server config, update, disable, verify, and delete operations, plus "
-                "static address binding verify and single-delete operations."
+                "static address binding verify and single-delete operations, plus lease monitor "
+                "verify and lease clear operations."
             ),
             children=run_dhcpv6.build_subtree(),
         ),
@@ -1095,6 +1156,7 @@ def _run_interface_legacy(args: argparse.Namespace) -> dict[str, Any]:
                 link_type=getattr(args, "link_type"),
                 pvid=int(getattr(args, "pvid")),
                 allow_pass=getattr(args, "allow_pass"),
+                op_id=op_id,
             )
         payload = validate_interface_payload(payload, op_id=op_id)
     if not getattr(args, "execute"):

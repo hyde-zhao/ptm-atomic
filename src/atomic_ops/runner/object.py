@@ -48,28 +48,43 @@ IP6POOL_OBJECT_RESOURCE = "/api/v1/ip6pool"
 def build_address_object_payload(
     *,
     object_name: str,
-    ipaddr: str,
-    mask: str,
+    ipaddr: str | None = None,
+    mask: str | None = None,
     object_desc: str | None,
     ip_version: int = 4,
+    ranges: list[dict[str, Any]] | None = None,
     exclranges: list[dict[str, Any]] | None = None,
     exclnetworks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     object_name = _validate_object_name(object_name)
-    _validate_ipaddr(ipaddr, version=ip_version)
-    _validate_mask(mask, version=ip_version)
+    normalized_ranges = _validate_ranges(ranges, version=ip_version)
+    if normalized_ranges:
+        networks: list[dict[str, Any]] = []
+        object_type = 5
+    else:
+        if ipaddr is None or mask is None:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Address-object payload requires either ranges or ipaddr/mask.",
+                {"fields": ["ranges", "ipaddr", "mask"]},
+            )
+        _validate_ipaddr(ipaddr, version=ip_version)
+        _validate_mask(mask, version=ip_version)
+        networks = [
+            {
+                "ipaddr": ipaddr,
+                "mask": str(mask),
+            }
+        ]
+        object_type = 4
     return {
         "val": {
             "name": object_name,
             "desc": object_desc if object_desc is not None else object_name,
-            "type": 4,
-            "ranges": [],
-            "networks": [
-                {
-                    "ipaddr": ipaddr,
-                    "mask": str(mask),
-                }
-            ],
+            "blackHoleRouter": False,
+            "type": object_type,
+            "ranges": normalized_ranges,
+            "networks": networks,
             "exclranges": _validate_exclranges(exclranges),
             "exclnetworks": _validate_exclnetworks(exclnetworks, version=ip_version),
         }
@@ -79,10 +94,11 @@ def build_address_object_payload(
 def build_address_object_update_payload(
     *,
     object_name: str,
-    ipaddr: str,
-    mask: str,
+    ipaddr: str | None = None,
+    mask: str | None = None,
     object_desc: str | None,
     ip_version: int = 4,
+    ranges: list[dict[str, Any]] | None = None,
     exclranges: list[dict[str, Any]] | None = None,
     exclnetworks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
@@ -92,6 +108,7 @@ def build_address_object_update_payload(
         mask=mask,
         object_desc=object_desc,
         ip_version=ip_version,
+        ranges=ranges,
         exclranges=exclranges,
         exclnetworks=exclnetworks,
     )
@@ -242,6 +259,47 @@ def _validate_mask(value: str, *, version: int) -> None:
             f"Address-object mask must be an integer from 0 to {max_bits}.",
             {"field": "mask", "mask": value},
         )
+
+
+def _validate_ranges(
+    ranges: list[dict[str, Any]] | None,
+    *,
+    version: int,
+) -> list[dict[str, Any]]:
+    if ranges is None:
+        return []
+    if not isinstance(ranges, list):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ranges must be a list of objects.",
+            {"field": "ranges"},
+        )
+    normalized: list[dict[str, Any]] = []
+    for item in ranges:
+        if not isinstance(item, dict):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Each ranges entry must be an object.",
+                {"field": "ranges"},
+            )
+        start = item.get("start")
+        end = item.get("end")
+        if not isinstance(start, str) or not isinstance(end, str):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Each ranges entry requires start and end strings.",
+                {"field": "ranges"},
+            )
+        _validate_ipaddr(start, version=version)
+        _validate_ipaddr(end, version=version)
+        if ip_address(start) > ip_address(end):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Address-object range start must not be greater than end.",
+                {"field": "ranges", "start": start, "end": end},
+            )
+        normalized.append({"start": start, "end": end})
+    return normalized
 
 
 def _validate_exclranges(exclranges: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

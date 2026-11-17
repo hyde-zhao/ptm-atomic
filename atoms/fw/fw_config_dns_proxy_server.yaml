@@ -33,6 +33,15 @@ returns:
   diag_snapshot_ref: "<diag-snapshot-ref>"
 idempotent: false
 side_effect: state_mutation
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_delete_dns_proxy_server
+  snapshot_required: false
+  required_inputs:
+    - addr
+  id_source: args
+  id_field: addr
+  notes: DNS proxy servers are keyed by address; rollback deletes each configured addr via DELETE /api/v1/dns/globalserver?id=<addr>.
 timeout_ms: 30000
 error_types:
   - NONE

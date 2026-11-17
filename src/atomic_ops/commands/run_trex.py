@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 from typing import Any
 
@@ -90,6 +91,13 @@ def build_subtree() -> tuple[CommandGroup, ...]:
                             description="Stop capture, return parsed packets (incl. ARP fields) and evaluate check_* assertions.",
                             handler=_run_stop_capture,
                             add_args=_add_stop_capture_args,
+                        ),
+                        CommandSpec(
+                            name="send-arp",
+                            help="Send ARP requests from a TRex port.",
+                            description="Send ARP requests for one or more target IPs; pair with start-capture/stop-capture to assert replies.",
+                            handler=_run_send_arp,
+                            add_args=_add_send_arp_args,
                         ),
                         CommandSpec(
                             name="release-ports",
@@ -394,6 +402,19 @@ def _add_verify_loss_args(parser: argparse.ArgumentParser) -> None:
             "(0 and 100 stay strict; omitted = 0)."
         ),
     )
+    parser.add_argument(
+        "--stats-source",
+        choices=("auto", "flow_capture", "port_stats"),
+        default=None,
+        help=(
+            "Statistics source for loss verification. auto (default): flow-filtered "
+            "counters when capture ran, otherwise TRex port counters. flow_capture: "
+            "require flow-filtered counters (fail if capture did not run). port_stats: "
+            "force port counters, e.g. BVI forwarding where the capture filter matches "
+            "no business packets; mixes background packets and yields no rx_by_port "
+            "breakdown (mutually exclusive with --expect-ports)."
+        ),
+    )
 
 
 def _add_capture_common_args(parser: argparse.ArgumentParser) -> None:
@@ -448,6 +469,34 @@ def _add_stop_capture_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--check-arp-target-ips",
                         help="Client-side check: comma-separated ARP target IPs; each must appear at least "
                              "once among captured ARP packets.")
+    parser.add_argument("--check-arp-reply-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; each must appear at least "
+                             "once among captured ARP **replies** (arp_op=2). Use this after tg_send_arp to "
+                             "assert the DUT answered, without being confused by background ARP requests.")
+    parser.add_argument("--check-arp-request-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; each must appear at least "
+                             "once among captured ARP **requests** (arp_op=1, i.e. gratuitous ARP).")
+    parser.add_argument("--check-no-arp-request-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; none may appear among "
+                             "captured ARP requests (arp_op=1). Use to assert no gratuitous ARP was sent.")
+    parser.add_argument("--check-no-arp-reply-sender-ips",
+                        help="Client-side check: comma-separated ARP sender IPs; none may appear among "
+                             "captured ARP replies (arp_op=2). Use to assert the DUT did not answer ARP.")
+    # 2026-11-06 HA 主备 ARP：按 ARP 载荷 sender MAC 断言（arp_sender_mac）。
+    # 虚 MAC 场景下 eth_src 仍是物理 MAC、而 ARP 载荷 sender MAC 为虚 MAC，
+    # 故「只有主机响应」「虚 MAC 响应」必须看 arp_sender_mac 而非 eth_src。
+    parser.add_argument("--check-arp-reply-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; each must appear "
+                             "at least once among captured ARP replies (arp_op=2).")
+    parser.add_argument("--check-no-arp-reply-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; none may appear "
+                             "among captured ARP replies (arp_op=2). Use to assert the backup did not answer.")
+    parser.add_argument("--check-arp-request-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; each must appear "
+                             "at least once among captured ARP requests (arp_op=1, gratuitous ARP).")
+    parser.add_argument("--check-no-arp-request-sender-macs",
+                        help="Client-side check: comma-separated ARP payload sender MACs; none may appear "
+                             "among captured ARP requests (arp_op=1).")
     parser.add_argument("--check-dst-ip-min",
                         help="Client-side check: comma-separated 'IP=MIN' entries; each destination IP "
                              "must appear at least MIN times among captured packets (load-balance nodes).")
@@ -457,6 +506,13 @@ def _add_stop_capture_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--check-dst-ip-count", type=int,
                         help="Client-side check: exactly this many distinct destination IPs must appear "
                              "among captured packets (server-load hash pinning / multi-node spread).")
+    parser.add_argument("--check-dst-ip-count-min", type=int,
+                        help="Client-side check: at least this many distinct destination IPs must appear "
+                             "among captured packets (pool address spread when the per-flow mapping is "
+                             "not deterministic across runs).")
+    parser.add_argument("--check-dst-ip-count-cidr",
+                        help="Restrict destination-IP counting to this CIDR (e.g. 11.1.1.0/24); "
+                             "background IPv6/broadcast packets outside the CIDR are ignored.")
     _add_payload_args(parser)
 
 
@@ -466,6 +522,39 @@ def _run_start_capture(args: argparse.Namespace) -> int:
 
 def _run_stop_capture(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_stop_capture")
+
+
+def _add_send_arp_args(parser: argparse.ArgumentParser) -> None:
+    _add_user_id_arg(parser)
+    parser.add_argument("--ports", required=True, help="Comma-separated TRex port IDs occupied by this operation.")
+    parser.add_argument("--txport", required=True, help="TRex port ID that transmits the ARP requests.")
+    parser.add_argument("--targets", required=True,
+                        help="Comma-separated target IPv4 addresses; one ARP request stream per target.")
+    parser.add_argument("--sender-ip", help="Sender IPv4 address (defaults to the configured TG interface IP).")
+    parser.add_argument("--sender-mac", help="Sender MAC override (defaults to the TRex port hardware MAC).")
+    parser.add_argument("--count", type=int, help="Packets per target (1-1000, default 3).")
+    parser.add_argument("--pps", type=int, help="Send rate in packets per second (1-10000, default 10).")
+    parser.add_argument("--vlan", type=int, help="Optional VLAN tag (1-4094).")
+    parser.add_argument(
+        "--mode",
+        choices=("arp", "nd"),
+        default=None,
+        help="arp (ARP request/reply) or nd (IPv6 neighbour advertisement). Defaults to arp.",
+    )
+    parser.add_argument(
+        "--opcode",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="ARP opcode: 1=request (default), 2=reply (spoofed). Only valid with --mode arp.",
+    )
+    parser.add_argument("--dst-mac", help="Ethernet destination MAC (default ff:ff:ff:ff:ff:ff).")
+    parser.add_argument("--dst-ip", help="IPv6 destination for --mode nd (defaults to each target).")
+    _add_payload_args(parser)
+
+
+def _run_send_arp(args: argparse.Namespace) -> int:
+    return _run_trex(args, "tg_send_arp")
 
 
 def _add_verify_ownership_args(parser: argparse.ArgumentParser) -> None:
@@ -865,10 +954,24 @@ def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: di
         return
     no_arp = getattr(args, "check_no_arp", None)
     target_ips = getattr(args, "check_arp_target_ips", None)
+    reply_sender_ips = getattr(args, "check_arp_reply_sender_ips", None)
+    request_sender_ips = getattr(args, "check_arp_request_sender_ips", None)
+    no_request_sender_ips = getattr(args, "check_no_arp_request_sender_ips", None)
+    no_reply_sender_ips = getattr(args, "check_no_arp_reply_sender_ips", None)
+    reply_sender_macs = getattr(args, "check_arp_reply_sender_macs", None)
+    no_reply_sender_macs = getattr(args, "check_no_arp_reply_sender_macs", None)
+    request_sender_macs = getattr(args, "check_arp_request_sender_macs", None)
+    no_request_sender_macs = getattr(args, "check_no_arp_request_sender_macs", None)
     dst_min = getattr(args, "check_dst_ip_min", None)
     dst_max = getattr(args, "check_dst_ip_max", None)
     dst_count = getattr(args, "check_dst_ip_count", None)
-    if not no_arp and not target_ips and not dst_min and not dst_max and dst_count is None:
+    dst_count_min = getattr(args, "check_dst_ip_count_min", None)
+    if (not no_arp and not target_ips and not reply_sender_ips and not request_sender_ips
+            and not no_request_sender_ips and not no_reply_sender_ips
+            and not reply_sender_macs and not no_reply_sender_macs
+            and not request_sender_macs and not no_request_sender_macs
+            and not dst_min and not dst_max and dst_count is None
+            and dst_count_min is None):
         return
     data = result.get("response") or {}
     packets = data.get("packets") or []
@@ -895,13 +998,141 @@ def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: di
             )
         local_checks.append({"name": "arp_target_ips", "passed": True,
                              "expected": wanted, "actual": actual})
-    if dst_min or dst_max or dst_count is not None:
+    if reply_sender_ips:
+        wanted_reply = [item.strip() for item in str(reply_sender_ips).split(",") if item.strip()]
+        reply_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 2]
+        missing_reply = [item for item in wanted_reply if item not in reply_senders]
+        if missing_reply:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP reply sender IP(s).",
+                {"op_id": op_id, "expected": wanted_reply,
+                 "actual": reply_senders, "missing": missing_reply},
+            )
+        local_checks.append({"name": "arp_reply_sender_ips", "passed": True,
+                             "expected": wanted_reply, "actual": reply_senders})
+    if request_sender_ips:
+        wanted_req = [item.strip() for item in str(request_sender_ips).split(",") if item.strip()]
+        request_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 1]
+        missing_req = [item for item in wanted_req if item not in request_senders]
+        if missing_req:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP request sender IP(s) (gratuitous ARP).",
+                {"op_id": op_id, "expected": wanted_req,
+                 "actual": request_senders, "missing": missing_req},
+            )
+        local_checks.append({"name": "arp_request_sender_ips", "passed": True,
+                             "expected": wanted_req, "actual": request_senders})
+    if no_request_sender_ips:
+        forbidden = [item.strip() for item in str(no_request_sender_ips).split(",") if item.strip()]
+        request_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 1]
+        hits = [item for item in forbidden if item in request_senders]
+        if hits:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP request sender IP(s) (gratuitous ARP should be absent).",
+                {"op_id": op_id, "forbidden": forbidden,
+                 "actual": request_senders, "hits": hits},
+            )
+        local_checks.append({"name": "no_arp_request_sender_ips", "passed": True,
+                             "expected": forbidden, "actual": request_senders})
+    if no_reply_sender_ips:
+        forbidden_reply = [item.strip() for item in str(no_reply_sender_ips).split(",") if item.strip()]
+        reply_senders = [p.get("arp_sender_ip") for p in arp_packets if p.get("arp_op") == 2]
+        hits_reply = [item for item in forbidden_reply if item in reply_senders]
+        if hits_reply:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP reply sender IP(s) (DUT should not answer).",
+                {"op_id": op_id, "forbidden": forbidden_reply,
+                 "actual": reply_senders, "hits": hits_reply},
+            )
+        local_checks.append({"name": "no_arp_reply_sender_ips", "passed": True,
+                             "expected": forbidden_reply, "actual": reply_senders})
+    # 2026-11-06 HA：ARP 载荷 sender MAC 断言（虚 MAC 场景 eth_src 为物理 MAC，
+    # ARP 载荷 sender MAC 才是虚 MAC；备机不响应则其物理 MAC 不应出现在应答中）。
+    if reply_sender_macs:
+        wanted_macs = [m.strip().lower() for m in str(reply_sender_macs).split(",") if m.strip()]
+        reply_macs = [str(p.get("arp_sender_mac") or "").lower()
+                      for p in arp_packets if p.get("arp_op") == 2]
+        missing_macs = [m for m in wanted_macs if m not in reply_macs]
+        if missing_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP reply sender MAC(s).",
+                {"op_id": op_id, "expected": wanted_macs,
+                 "actual": reply_macs, "missing": missing_macs},
+            )
+        local_checks.append({"name": "arp_reply_sender_macs", "passed": True,
+                             "expected": wanted_macs, "actual": reply_macs})
+    if no_reply_sender_macs:
+        forbidden_macs = [m.strip().lower() for m in str(no_reply_sender_macs).split(",") if m.strip()]
+        reply_macs = [str(p.get("arp_sender_mac") or "").lower()
+                      for p in arp_packets if p.get("arp_op") == 2]
+        hits_macs = [m for m in forbidden_macs if m in reply_macs]
+        if hits_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP reply sender MAC(s) (backup must not answer).",
+                {"op_id": op_id, "forbidden": forbidden_macs,
+                 "actual": reply_macs, "hits": hits_macs},
+            )
+        local_checks.append({"name": "no_arp_reply_sender_macs", "passed": True,
+                             "expected": forbidden_macs, "actual": reply_macs})
+    if request_sender_macs:
+        wanted_req_macs = [m.strip().lower() for m in str(request_sender_macs).split(",") if m.strip()]
+        request_macs = [str(p.get("arp_sender_mac") or "").lower()
+                        for p in arp_packets if p.get("arp_op") == 1]
+        missing_req_macs = [m for m in wanted_req_macs if m not in request_macs]
+        if missing_req_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture is missing expected ARP request sender MAC(s) (gratuitous ARP).",
+                {"op_id": op_id, "expected": wanted_req_macs,
+                 "actual": request_macs, "missing": missing_req_macs},
+            )
+        local_checks.append({"name": "arp_request_sender_macs", "passed": True,
+                             "expected": wanted_req_macs, "actual": request_macs})
+    if no_request_sender_macs:
+        forbidden_req_macs = [m.strip().lower() for m in str(no_request_sender_macs).split(",") if m.strip()]
+        request_macs = [str(p.get("arp_sender_mac") or "").lower()
+                        for p in arp_packets if p.get("arp_op") == 1]
+        hits_req_macs = [m for m in forbidden_req_macs if m in request_macs]
+        if hits_req_macs:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture contains unexpected ARP request sender MAC(s).",
+                {"op_id": op_id, "forbidden": forbidden_req_macs,
+                 "actual": request_macs, "hits": hits_req_macs},
+            )
+        local_checks.append({"name": "no_arp_request_sender_macs", "passed": True,
+                             "expected": forbidden_req_macs, "actual": request_macs})
+    if dst_min or dst_max or dst_count is not None or dst_count_min is not None:
         counts: dict[str, int] = {}
+        cidr_raw = getattr(args, "check_dst_ip_count_cidr", None)
+        count_cidr = None
+        if cidr_raw:
+            try:
+                count_cidr = ipaddress.ip_network(str(cidr_raw), strict=False)
+            except ValueError as exc:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "check_dst_ip_count_cidr must be a valid CIDR.",
+                    {"op_id": op_id, "value": cidr_raw},
+                ) from exc
         for p in packets:
             if isinstance(p, dict):
                 ip = p.get("dst_ip")
-                if ip:
-                    counts[ip] = counts.get(ip, 0) + 1
+                if not ip:
+                    continue
+                if count_cidr is not None:
+                    try:
+                        if ipaddress.ip_address(ip) not in count_cidr:
+                            continue
+                    except ValueError:
+                        continue
+                counts[ip] = counts.get(ip, 0) + 1
 
         def _parse_pairs(raw: str) -> list[tuple[str, int]]:
             pairs: list[tuple[str, int]] = []
@@ -961,6 +1192,16 @@ def _apply_local_capture_checks(op_id: str, args: argparse.Namespace, result: di
         if dst_count is not None:
             local_checks.append({"name": "dst_ip_count", "passed": True,
                                  "expected": dst_count, "actual": len(counts)})
+        if dst_count_min is not None and len(counts) < dst_count_min:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Capture destination-IP distinct count is below minimum.",
+                {"op_id": op_id, "expected_min_count": dst_count_min,
+                 "actual_count": len(counts), "actual": counts},
+            )
+        if dst_count_min is not None:
+            local_checks.append({"name": "dst_ip_count_min", "passed": True,
+                                 "expected_min": dst_count_min, "actual": len(counts)})
 
 
 def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
@@ -995,6 +1236,19 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
                     if key == "check_arp_sender_ips" and isinstance(value, str):
                         value = [item.strip() for item in value.split(",") if item.strip()]
                     params[key] = value
+        return params
+    if op_id == "tg_send_arp":
+        params: dict[str, Any] = {
+            "user_id": getattr(args, "user_id", "default"),
+            "ports": _parse_ports(getattr(args, "ports", "")),
+            "txport": getattr(args, "txport", None),
+            "targets": [item.strip() for item in str(getattr(args, "targets", "")).split(",") if item.strip()],
+        }
+        for key in ("sender_ip", "sender_mac", "count", "pps", "vlan",
+                    "mode", "opcode", "dst_mac", "dst_ip"):
+            value = getattr(args, key, None)
+            if value is not None:
+                params[key] = value
         return params
     if op_id == "tg_query_port_status":
         params: dict[str, Any] = {"user_id": getattr(args, "user_id", "default")}
@@ -1046,6 +1300,9 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             tolerance = getattr(args, "tolerance", None)
             if tolerance is not None:
                 params["tolerance"] = tolerance
+            stats_source = getattr(args, "stats_source", None)
+            if stats_source is not None:
+                params["stats_source"] = stats_source
         return params
     if op_id == "tg_delete_traffic_template":
         return {"user_id": getattr(args, "user_id", "default"), "template": getattr(args, "template", None)}

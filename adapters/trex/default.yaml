@@ -165,6 +165,44 @@ operations:
         - A failed check returns error_type STATE_MISMATCH (not an HTTP error), which the CLI maps to RUNNER_VALIDATION_FAILED so case assertions can drive PASS/FAIL.
         - ARP assertions (check_arp_opcode) require the trex-api ARP parse branch added 2026-09-12; ARP packets deliberately keep l4_protocol=None so they stay excluded from count-stream flow filtering.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_send_arp:
+    atom_ref: atoms/tg/tg_send_arp.yaml
+    intent: >-
+      Send ARP requests/replies or IPv6 ND advertisements from a TRex port;
+      pair with tg_start_capture/tg_stop_capture for assertions.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_send_arp
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        ports: "{{ params.ports }}"
+        txport: "{{ params.txport }}"
+        targets: "{{ params.targets }}"
+        sender_ip: "{{ params.sender_ip }}"
+        sender_mac: "{{ params.sender_mac }}"
+        count: "{{ params.count }}"
+        pps: "{{ params.pps }}"
+        vlan: "{{ params.vlan }}"
+        mode: "{{ params.mode }}"
+        opcode: "{{ params.opcode }}"
+        dst_mac: "{{ params.dst_mac }}"
+        dst_ip: "{{ params.dst_ip }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-send-arp-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - trex-api is an unauthenticated lab service; no credential header is sent at runtime.
+        - ARP requests are emitted as a single burst per target; use tg_start_capture before and tg_stop_capture after to assert replies (check_arp_opcode=2 / check_arp_sender_ips).
+        - ptm-atomic run can execute this request only when --execute is explicit.
   tg_verify_traffic_loss:
     atom_ref: atoms/tg/tg_verify_traffic_loss.yaml
     intent: Build a TRex port-stat loss verification request against a maximum allowed loss ratio.

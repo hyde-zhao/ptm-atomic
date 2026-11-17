@@ -1,0 +1,109 @@
+schema_version: "1.1"
+op_id: fw_verify_traffic_history
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_traffic_history
+description: Query historical traffic statistics (report type x flow type x time window) through POST /api/v1/statistics/traffic.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be traffic_history for this operation.
+  report_type:
+    type: string
+    required: false
+    description: 'Report dimension: sip|dip|intf|app|user|policy|service (default sip). service maps to backend protoReport.'
+  flow_type:
+    type: string
+    required: false
+    description: 'Statistics content: total|up|down|session (default total).'
+  timetype:
+    type: string
+    required: false
+    description: 'Time window: 1h|24h|3d|7d|1m|custom (default 1h).'
+  time_begin:
+    type: int
+    required: false
+    description: Window start in epoch seconds; required when timetype is custom.
+  time_end:
+    type: int
+    required: false
+    description: Window end in epoch seconds; defaults to the runner's current time.
+  page:
+    type: int
+    required: false
+    description: Positive page number (default 1).
+  size:
+    type: int
+    required: false
+    description: Positive page size (default 10).
+  filter:
+    type: string
+    required: false
+    description: Backend filter string passed through as-is (default empty).
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: traffic_history
+  report_type: sip
+  flow_type: total
+  timetype: 1h
+  time_begin: 0
+  time_end: 0
+  page: 1
+  size: 10
+  filter: ""
+returns:
+  status: success
+  data:
+    observed_state_ref: "<traffic-history-ref>"
+    count: 0
+    vals:
+      - index: 0
+        up: 0
+        down: 0
+        total: 0
+        session: 0
+        queryDim: "<dimension-value>"
+        createTime: ""
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+side_effect: observation
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+verification:
+  kind: diagnostics
+  rules:
+    - name: query_is_read_only_despite_post
+      input_ref: "<traffic-history-ref>"
+      expected_result: POST /api/v1/statistics/traffic only carries query parameters in its body; it does not change device configuration or state.
+    - name: rows_carry_bytes_and_sessions
+      input_ref: "<traffic-history-result-ref>"
+      expected_result: Each vals row carries up/down/total byte counts, a session count, and queryDim naming the dimension value (IP, interface, application, user, policy or service name).
+    - name: ingestion_delay_is_five_minutes_after_session_end
+      input_ref: "<traffic-history-timing-ref>"
+      expected_result: Historical statistics are inserted every 5 minutes and only after sessions end or are cleared; callers must allow for this delay before asserting zero/nonzero values.
+  summary_ref: "<traffic-history-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The traffic sessions being asserted are ended or cleared, and at least one 5-minute ingestion cycle has elapsed (business constraint observed 2026-11-12).
+postconditions:
+  - Historical traffic rows for the requested dimension/content/window are available to the caller.
+tags:
+  - firewall
+  - statistics
+  - traffic
+  - verification
+aliases:
+  - traffic-history
+  - traffic-report

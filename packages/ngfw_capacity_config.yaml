@@ -3,10 +3,12 @@
 package_id: ngfw_capacity_config
 display_name: NGFW Capacity Configuration
 description: Capacity configuration contract operations for NGFW domains.
-version: "1.9.0"
+version: "1.13.0"
 operations:
   - fw_config_interface
   - fw_update_interface
+  - fw_disable_interface
+  - fw_enable_interface
   - fw_delete_interface
   - fw_delete_batch_interface
   - fw_config_interface_pair
@@ -40,6 +42,9 @@ operations:
   - fw_config_iplink_group
   - fw_update_iplink_group
   - fw_delete_iplink_group
+  - fw_config_collaboration_group
+  - fw_update_collaboration_group
+  - fw_delete_collaboration_group
   - fw_config_iptun
   - fw_update_iptun
   - fw_delete_iptun
@@ -174,6 +179,12 @@ operations:
   - fw_update_geoip
   - fw_delete_geoip
   - fw_delete_batch_geoip
+  - fw_verify_dns_resolution
+  - fw_config_dns_cache
+  - fw_verify_ddns_status
+  - fw_config_domain_object
+  - fw_delete_domain_object
+  - fw_verify_domain_object
   - fw_config_keyword
   - fw_update_keyword
   - fw_delete_batch_keyword
@@ -185,11 +196,15 @@ operations:
   - fw_disable_dhcp_server
   - fw_delete_dhcp_server
   - fw_delete_batch_dhcp_static_ip
+  - fw_clear_dhcp_lease
+  - fw_delete_dhcp_lease
+  - fw_delete_dhcpv6_lease
   - fw_config_dhcpv6_server
   - fw_update_dhcpv6_server
   - fw_disable_dhcpv6_server
   - fw_delete_dhcpv6_server
   - fw_delete_dhcpv6_static_ip
+  - fw_clear_dhcpv6_lease
   - fw_config_ips_rule
   - fw_update_ips_rule
   - fw_delete_ips_rule
@@ -201,3 +216,4 @@ operations:
   - fw_config_log_cache_set
   - fw_config_log_time_set
   - fw_clear_ips_log
+  - fw_config_system_time

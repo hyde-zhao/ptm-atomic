@@ -1,0 +1,172 @@
+"""Policy-analysis runner commands (2026-11-10)."""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+from atomic_ops.commands import CommandGroup, CommandSpec
+from atomic_ops.commands.run import _to_run_envelope, _write_output, resolve_run_context
+from atomic_ops.errors import CliError, write_error, write_warning
+from atomic_ops.runner.errors import RunnerError
+from atomic_ops.runner.session import resolve_session_file
+
+MODULES = ("ip4policy", "ip6policy", "ip4policyroute", "ip6policyroute",
+           "ip4ahqos", "ip6ahqos", "ip4snat", "ip6snat", "ip4lvuser", "ip6lvuser")
+CATEGORIES = ("merge", "redundancy", "hide", "expiration", "disable", "missed", "ignore")
+
+
+def build_subtree() -> tuple[CommandGroup, ...]:
+    return (
+        CommandGroup(
+            name="policy-analysis",
+            help="Policy analysis operations.",
+            description="Trigger policy analysis and query/ignore analysis results.",
+            children=(
+                CommandSpec(name="run", help="Trigger a manual policy-analysis run.",
+                            description="PUT /api/v1/policy_analysis/manual for one module.",
+                            handler=_run_trigger, add_args=_add_run_args),
+                CommandSpec(name="result", help="Verify policy-analysis summary counts.",
+                            description="GET /api/v1/policy_analysis/result?module_name=<module>.",
+                            handler=_run_result, add_args=_add_result_args),
+                CommandSpec(name="list", help="Query policy-analysis category details.",
+                            description="GET /api/v1/policy_analysis/filter?module_name=&filter=&page=&size=.",
+                            handler=_run_list, add_args=_add_list_args),
+                CommandSpec(name="ignore-add", help="Add policies to the analysis ignore list.",
+                            description="POST /api/v1/policy_analysis/filter with group ids.",
+                            handler=_run_ignore_add, add_args=_add_ignore_args),
+                CommandSpec(name="ignore-delete", help="Remove policies from the analysis ignore list.",
+                            description="DELETE /api/v1/policy_analysis/filter with group ids.",
+                            handler=_run_ignore_delete, add_args=_add_ignore_args),
+            ),
+        ),
+    )
+
+
+def _add_run_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--module-name", required=True, choices=MODULES,
+                        help="Policy-analysis module name (SNAT44 = ip4snat).")
+
+
+def _add_result_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--module-name", required=True, choices=MODULES)
+    for field in ("redundancy", "hide", "merge", "expiration", "ignore", "disable", "missed", "conflict"):
+        parser.add_argument(f"--expect-{field}-count", type=int, default=None,
+                            help=f"Fail with STATE_MISMATCH unless {field}_count equals this value.")
+
+
+def _add_list_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--module-name", required=True, choices=MODULES)
+    parser.add_argument("--filter", required=True, choices=CATEGORIES,
+                        help="Analysis category: merge/redundancy/hide/expiration/disable/missed/ignore.")
+    parser.add_argument("--page", type=int, default=1)
+    parser.add_argument("--size", type=int, default=10)
+    parser.add_argument("--expect-count", type=int, default=None,
+                        help="Fail unless the returned group count equals this value.")
+    parser.add_argument("--expect-policy-ids", default=None,
+                        help="Comma-separated policy IDs that must appear in filter_list.")
+
+
+def _add_ignore_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--module-name", required=True, choices=MODULES,
+                        help="Analysis module; SNAT44 is ip4snat.")
+    parser.add_argument("--ids", required=True,
+                        help="Comma-separated analysis group ids (the 'id' returned by list).")
+
+
+def _parse_ids(raw: str) -> list[int]:
+    try:
+        return [int(x.strip()) for x in str(raw).split(",") if x.strip()]
+    except ValueError as exc:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "ignore ids must be comma-separated integers.",
+                          {"ids": raw}) from exc
+
+
+def _run_common(args: argparse.Namespace):
+    ctx = resolve_run_context(args)
+    session_file = resolve_session_file(ctx.get("session_file"))
+    auth_header = ctx.get("auth_header", "Authorization")
+    verify_tls = bool(ctx.get("verify_tls"))
+    timeout = float(ctx.get("timeout", 10.0))
+    if not verify_tls:
+        write_warning({"warning_code": "TLS_VERIFY_DISABLED", "message": "Device TLS verification is disabled."},
+                      ctx.get("output_format", "yaml"))
+    return ctx, session_file, auth_header, verify_tls, timeout
+
+
+def _handle(ctx, session_file, auth_header, verify_tls, timeout, *, op_id, method, path,
+            params=None, payload=None, fn=None, **kwargs) -> int:
+    from atomic_ops.runner.policy_analysis import build_dry_run
+    try:
+        if not ctx.get("execute"):
+            result = build_dry_run(op_id=op_id, base_url=ctx["base_url"], session_file=session_file,
+                                   auth_header=auth_header, method=method, path=path,
+                                   params=params, payload=payload, verify_tls=verify_tls, timeout=timeout)
+        else:
+            result = fn(base_url=ctx["base_url"], session_file=session_file, auth_header=auth_header,
+                        verify_tls=verify_tls, timeout=timeout, **kwargs)
+        _write_output(_to_run_envelope(result), ctx.get("output_format", "yaml"))
+        return 0
+    except RunnerError as exc:
+        return write_error(CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable,
+                                    suggestion=exc.suggestion), ctx.get("output_format", "yaml"))
+
+
+def _run_trigger(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_run
+    ctx, sf, ah, vt, to = _run_common(args)
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_run_policy_analysis", method="PUT",
+                   path="/api/v1/policy_analysis/manual",
+                   payload={"id": "manual", "val": {"module_name": args.module_name}},
+                   fn=execute_run, module_name=args.module_name)
+
+
+def _run_result(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_result
+    ctx, sf, ah, vt, to = _run_common(args)
+    expected = {
+        "redundancy_count": args.expect_redundancy_count,
+        "hide_count": args.expect_hide_count,
+        "merge_count": args.expect_merge_count,
+        "expiration_count": args.expect_expiration_count,
+        "ignore_count": args.expect_ignore_count,
+        "disable_count": args.expect_disable_count,
+        "missed_count": args.expect_missed_count,
+        "conflict_count": args.expect_conflict_count,
+    }
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_verify_policy_analysis_result", method="GET",
+                   path="/api/v1/policy_analysis/result", params={"module_name": args.module_name},
+                   fn=execute_result, module_name=args.module_name, expected=expected)
+
+
+def _run_list(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_filter
+    ctx, sf, ah, vt, to = _run_common(args)
+    ids = _parse_ids(args.expect_policy_ids) if args.expect_policy_ids else None
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_capture_policy_analysis_filter", method="GET",
+                   path="/api/v1/policy_analysis/filter",
+                   params={"module_name": args.module_name, "filter": args.filter,
+                           "page": args.page, "size": args.size},
+                   fn=execute_filter, module_name=args.module_name, category=args.filter,
+                   page=args.page, size=args.size, expect_group_count=args.expect_count,
+                   expect_policy_ids=ids)
+
+
+def _run_ignore_add(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_ignore
+    ctx, sf, ah, vt, to = _run_common(args)
+    ids = _parse_ids(args.ids)
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_config_policy_analysis_ignore", method="PUT",
+                   path="/api/v1/policy_analysis/filter",
+                   payload={"id": "<username>", "val": {"name": args.module_name, "id": ids}},
+                   fn=execute_ignore, module_name=args.module_name, ids=ids, add=True)
+
+
+def _run_ignore_delete(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.policy_analysis import execute_ignore
+    ctx, sf, ah, vt, to = _run_common(args)
+    ids = _parse_ids(args.ids)
+    return _handle(ctx, sf, ah, vt, to, op_id="fw_delete_policy_analysis_ignore", method="DELETE",
+                   path="/api/v1/policy_analysis/filter",
+                   params={"name": args.module_name, "id": ids},
+                   fn=execute_ignore, module_name=args.module_name, ids=ids, add=False)

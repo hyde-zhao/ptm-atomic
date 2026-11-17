@@ -88,7 +88,8 @@ def _stream_args(op_id, **overrides) -> argparse.Namespace:
     if op_id == "tg_start_traffic_stream":
         base["template"] = "udp-demo"
     if op_id == "tg_verify_traffic_loss":
-        base.update({"max_loss": 0.0, "expect_ports": None, "tolerance": None})
+        base.update({"max_loss": 0.0, "expect_ports": None, "tolerance": None,
+                     "stats_source": None})
     base.update(overrides)
     return argparse.Namespace(**base)
 
@@ -171,6 +172,62 @@ class ParamsFromArgsTests(unittest.TestCase):
         self.assertEqual(params["rxport"], RX1)
         self.assertNotIn("expect_ports", params)
         self.assertNotIn("tolerance", params)
+        self.assertNotIn("stats_source", params)
+
+
+class StatsSourceTests(unittest.TestCase):
+    """E-1（2026-11-03）：verify-loss 的 --stats-source 透传与本地预校验。
+
+    服务端契约（trex-api）：auto=既有行为 / flow_capture=强制流过滤（抓包未执行
+    判失败）/ port_stats=强制端口计数器。这里固化客户端渲染形态，避免「给了却
+    不生效」。
+    """
+
+    def test_cli_forwards_stats_source(self) -> None:
+        params = _params_from_args(
+            _stream_args("tg_verify_traffic_loss", stats_source="port_stats"),
+            "tg_verify_traffic_loss",
+        )
+        self.assertEqual(params["stats_source"], "port_stats")
+        payload = build_trex_payload("tg_verify_traffic_loss", params)
+        self.assertEqual(payload["stats_source"], "port_stats")
+
+    def test_absent_stats_source_leaves_payload_unchanged(self) -> None:
+        payload = build_trex_payload(
+            "tg_verify_traffic_loss", _stream_params("tg_verify_traffic_loss")
+        )
+        self.assertNotIn("stats_source", payload)
+
+    def test_unknown_stats_source_rejected(self) -> None:
+        with self.assertRaises(RunnerError) as ctx:
+            build_trex_payload(
+                "tg_verify_traffic_loss",
+                _stream_params("tg_verify_traffic_loss", stats_source="port_statz"),
+            )
+        self.assertEqual(ctx.exception.details["field"], "stats_source")
+
+    def test_port_stats_with_expect_ports_rejected(self) -> None:
+        """端口口径无分口明细 —— 与 expect_ports 组合是设计错误，本地先拦。"""
+        with self.assertRaises(RunnerError) as ctx:
+            build_trex_payload(
+                "tg_verify_traffic_loss",
+                _stream_params(
+                    "tg_verify_traffic_loss",
+                    rxport=[RX1, RX2],
+                    expect_ports=[{"port": RX1, "ratio": 100}, {"port": RX2, "ratio": 0}],
+                    stats_source="port_stats",
+                ),
+            )
+        self.assertEqual(ctx.exception.details["field"], "stats_source")
+
+    def test_direct_payload_stats_source(self) -> None:
+        """--payload-json 入口同样生效。"""
+        payload = {
+            "ports": PORTS, "txport": TX, "rxport": RX1,
+            "name": "stream-1", "max_loss": 0, "stats_source": "flow_capture",
+        }
+        result = validate_trex_payload("tg_verify_traffic_loss", dict(payload))
+        self.assertEqual(result["stats_source"], "flow_capture")
 
 
 class BuildApplyStreamCountTests(unittest.TestCase):

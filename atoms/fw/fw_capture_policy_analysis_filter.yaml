@@ -1,0 +1,66 @@
+schema_version: "1.1"
+op_id: fw_capture_policy_analysis_filter
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_capture_policy_analysis_filter
+description: Query policy-analysis category details (GET /api/v1/policy_analysis/filter).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module_name:
+    type: string
+    required: true
+    description: Analysis module; SNAT44 is ip4snat.
+  filter:
+    type: string
+    required: true
+    description: Category merge/redundancy/hide/expiration/disable/missed/ignore.
+  page:
+    type: int
+    required: false
+    description: Page number (default 1).
+  size:
+    type: int
+    required: false
+    description: Page size (default 10).
+  expect_count:
+    type: int
+    required: false
+    description: Expected number of result groups.
+  expect_policy_ids:
+    type: json
+    required: false
+    description: Policy IDs that must appear in the returned filter_list.
+inputs:
+  session_ref: "<session-ref>"
+  module_name: ip4snat
+  filter: merge
+  page: 1
+  size: 10
+side_effect: observation
+returns:
+  status: success
+  data:
+    module_name: ip4snat
+    filter: merge
+    count: 0
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+tags:
+  - firewall
+  - policy
+  - analysis
+aliases:
+  - policy-analysis-list
