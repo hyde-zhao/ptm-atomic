@@ -1968,6 +1968,123 @@ operations:
         - Query values are page, size, and optional key.
         - GET requests send no JSON body.
         - key performs a fuzzy name search when provided.
+  fw_config_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_config_loadbalancepolicy.yaml
+    intent: Build a load-balance policy create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 用户约束（2026-11-16）：负载均衡策略配置的接口必须与引用它的策略路由出口完全相同，否则不生效。
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_update_loadbalancepolicy.yaml
+    intent: Build a load-balance policy update request from a validated atom parameter set.
+    request:
+      method: PUT
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+          vrfId: "{{ params.vrf_id }}"
+          id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 用户约束（2026-11-16）：负载均衡策略配置的接口必须与引用它的策略路由出口完全相同，否则不生效。
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_delete_loadbalancepolicy.yaml
+    intent: Build a load-balance policy delete request by id.
+    request:
+      method: DELETE
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE sends id as a query value and no JSON body.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_verify_loadbalancepolicy.yaml
+    intent: Build a paginated load-balance policy query request.
+    request:
+      method: GET
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <loadbalancepolicy-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are page and size.
+        - GET requests send no JSON body.
   fw_config_iplink_group:
     atom_ref: atoms/fw/fw_config_iplink_group.yaml
     intent: Build an iplink-group create request from a validated atom parameter set.
