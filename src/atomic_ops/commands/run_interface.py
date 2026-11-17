@@ -70,6 +70,9 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     # P2-42：--keep-ip 让 runner 在 execute 前先 GET 现值 ip_addresses 回填进 payload，
     # 使「只改 enabled 不传 IP」不再清空设备 IP。默认关闭（保持既有全量覆盖语义）。
     parser.add_argument("--keep-ip", action="store_true", default=False, help="(interface update only) Before sending, look up the current device ip_addresses for the id and fill them into the PUT payload, so omitting --ip-address does not wipe existing IPs. Requires --execute (dry-run cannot query the device). Explicit --ip-address values always win.")
+    # 2026-11-11：聚合成员口加入 bond 前必须先清掉自身 IP，否则设备回
+    # eIntfBondUnexpectedPort2。--clear-ip 与 --keep-ip 语义相反，互斥。
+    parser.add_argument("--clear-ip", action="store_true", default=False, help="(interface update only) Send an empty ip_addresses, removing all IPv4/IPv6 addresses from the interface. Mutually exclusive with --keep-ip. Used before adding a physical port as a bond member (device rejects member ports that still carry an IP with eIntfBondUnexpectedPort2).")
     parser.add_argument("--parent-name", help="Subinterface parent interface name, or optional BVI bridge member interface name (bvi kind). When given, the member port must be Switch mode with pvid equal to the BVI instance and linkType 1; prepare it with 'interface update' first.")
     parser.add_argument("--sub-id", type=int, help="Subinterface VLAN/sub id.")
     parser.add_argument("--bvi-instance", type=int, help="BVI instance id. Member port pvid must equal this value.")
@@ -553,6 +556,9 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                 # dry-run 不发查询请求，ip_addresses 保持 CLI 值，由 dry-run envelope
                 # 的 keep_ip 字段标注意图。
                 keep_ip_requested = bool(getattr(args, "keep_ip", False)) and op_id == "fw_update_interface"
+                clear_ip_requested = bool(getattr(args, "clear_ip", False)) and op_id == "fw_update_interface"
+                if keep_ip_requested and clear_ip_requested:
+                    parser.error("--keep-ip and --clear-ip are mutually exclusive.")
                 explicit_ips = _arg_list(args, "ip_address")
                 effective_ips = explicit_ips
                 if keep_ip_requested and not explicit_ips and ctx.get("execute"):
@@ -608,6 +614,7 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                 query=_verify_query(args, op_id),
                 # P2-42：dry-run 无法查询现值，仅标注 --keep-ip 意图
                 keep_ip=bool(getattr(args, "keep_ip", False)) and op_id == "fw_update_interface",
+                clear_ip=bool(getattr(args, "clear_ip", False)) and op_id == "fw_update_interface",
             )
         else:
             result = execute_interface(
@@ -617,6 +624,7 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                 timeout=float(ctx.get("timeout", 10.0)),
                 query=_verify_query(args, op_id),
                 pppoe_password_env=getattr(args, "pppoe_password_env", None),
+                clear_ip=bool(getattr(args, "clear_ip", False)) and op_id == "fw_update_interface",
                 # P2 大批量 verify 缺口：--page-size 聚合模式（默认 None 行为不变）
                 aggregate_page_size=getattr(args, "page_size", None),
                 # P2 delete 未就绪缺口：删除类 op 可选内部重试（默认 0）

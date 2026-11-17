@@ -320,6 +320,7 @@ def _merge_update_with_current(
     headers: dict[str, str],
     timeout: float,
     verify_tls: bool,
+    clear_ip: bool = False,
 ) -> dict[str, Any]:
     """把 update 的目标字段合并到设备上接口的**现有对象**上。
 
@@ -356,7 +357,16 @@ def _merge_update_with_current(
         return payload
 
     merged = dict(current)
-    merged.update(desired)
+    for _k, _v in desired.items():
+        # 2026-11-10：CLI 在没给 --ip-address 时会把 ip_addresses 置成 []，
+        # 直接 merged.update 会用空列表覆盖设备现值 -> 只改开关（如
+        # --no-ipv4-reverse-path / --disable）就把接口 IP 清空，业务链路直接断
+        # （真机实测 GE5_2 的 10.1.1.1/24 被抹掉，整批打流 100% 丢包）。
+        # 未显式指定地址时保留现值；确实要清地址用 --clear-ip（聚合成员口入 bond
+        # 前必须先清 IP，否则设备回 eIntfBondUnexpectedPort2）或 --payload-json。
+        if _k == "ip_addresses" and not _v and current.get(_k) and not clear_ip:
+            continue
+        merged[_k] = _v
     merged["name"] = entry_id
     return {"id": entry_id, "val": merged}
 
@@ -372,6 +382,7 @@ def build_interface_dry_run(
     timeout: float,
     query: dict[str, Any] | None = None,
     keep_ip: bool = False,
+    clear_ip: bool = False,
 ) -> dict[str, Any]:
     method, _path = _method_path(op_id)
     result = {
@@ -398,6 +409,14 @@ def build_interface_dry_run(
             "On --execute the runner looks up the current device ip_addresses for "
             "this id and fills them into the PUT payload before sending, so that "
             "omitted --ip-address does not wipe existing IPs (full-replacement PUT)."
+        )
+    # 2026-11-11：--clear-ip 明确要求清空接口地址（聚合成员口入 bond 前必须清 IP）。
+    # 与 --keep-ip 互斥，同时给由 CLI 侧拒绝。
+    if clear_ip:
+        result["clear_ip"] = True
+        result["clear_ip_note"] = (
+            "On --execute the runner sends an empty ip_addresses for this id, "
+            "removing all IPv4/IPv6 addresses from the interface."
         )
     return result
 
@@ -455,6 +474,7 @@ def execute_interface(
     retries: int = 0,
     retry_backoff_seconds: float = 1.0,
     aggregate_page_size: int | None = None,
+    clear_ip: bool = False,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     password_encrypted = False
@@ -477,6 +497,7 @@ def execute_interface(
         payload = _merge_update_with_current(
             payload, base_url=base_url, headers=headers,
             timeout=timeout, verify_tls=verify_tls,
+            clear_ip=clear_ip,
         )
 
     def _fetch_single(page_number: int | None, page_size: int | None) -> tuple[int, dict[str, Any], str]:
