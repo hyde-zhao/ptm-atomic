@@ -105,7 +105,8 @@ def execute_export_ip4policy(*, base_url: str, session_file: Path, auth_header: 
 
 def execute_import_ip4policy(*, base_url: str, session_file: Path, auth_header: str,
                              module: str, file_path: str, skip_dup: bool,
-                             verify_tls: bool, timeout: float) -> dict[str, Any]:
+                             verify_tls: bool, timeout: float,
+                             wait: bool = True) -> dict[str, Any]:
     op_id = "fw_import_ip4policy"
     base = normalize_base_url(base_url).rstrip("/")
     headers = _headers(base_url, session_file, auth_header)
@@ -132,6 +133,17 @@ def execute_import_ip4policy(*, base_url: str, session_file: Path, auth_header: 
     if imp.status_code != 200:
         raise RunnerError("RUNNER_CONFIG_REJECTED", "Policy import request was rejected.",
                           {"op_id": op_id, "status_code": imp.status_code, "body": imp.text[:500]})
+    if not wait:
+        return {
+            "op_id": op_id,
+            "status": "success",
+            "file_name": file_name,
+            "import_status": "started",
+            "module": module,
+            "skip_dup": bool(skip_dup),
+            "wait": False,
+            "request": {"method": "POST", "path": IMPORT_PATH},
+        }
     data: dict[str, Any] = {}
     status = None
     deadline = time.time() + max(timeout, 120)
@@ -321,4 +333,38 @@ def execute_download_import_error_file(*, base_url: str, session_file: Path, aut
         "error_row_count": len(rows),
         "highlighted_row_count": sum(1 for item in rows if item.get("highlighted")),
         "request": {"method": "POST", "path": ERROR_FILE_PATH, "uploadType": module},
+    }
+
+
+def execute_verify_import_status(*, base_url: str, session_file: Path, auth_header: str,
+                                 module: str, verify_tls: bool, timeout: float) -> dict[str, Any]:
+    """Read the current import status once (caller polls with retry)."""
+    op_id = "fw_verify_import_status"
+    base = normalize_base_url(base_url).rstrip("/")
+    headers = _headers(base_url, session_file, auth_header)
+    try:
+        response = requests.get(base + IMPORT_STATUS_PATH, params={"type": module},
+                                headers=headers, verify=verify_tls, timeout=timeout)
+    except requests.RequestException as exc:
+        raise RunnerError("DEVICE_UNREACHABLE", "Import status request failed.", {"error": str(exc)}) from exc
+    if response.status_code != 200:
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import status request failed.",
+                          {"op_id": op_id, "status_code": response.status_code, "body": response.text[:500]})
+    try:
+        data = response.json().get("data") or {}
+    except (ValueError, TypeError) as exc:
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "Import status response is not JSON.",
+                          {"op_id": op_id, "body": response.text[:500]}) from exc
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "import_status": data.get("status"),
+        "total_count": data.get("totalCount"),
+        "success_count": data.get("successCount"),
+        "failed_count": data.get("failedCount"),
+        "duplicate_count": data.get("duplicateCount"),
+        "checked_count": data.get("checkedCount"),
+        "imported_count": data.get("importedCount"),
+        "module": module,
+        "request": {"method": "GET", "path": IMPORT_STATUS_PATH},
     }
