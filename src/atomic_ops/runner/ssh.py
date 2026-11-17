@@ -328,6 +328,80 @@ def _default_port(transport: str) -> int:
 # ── Transport primitives ─────────────────────────────────
 
 
+def upload_file_over_ssh(
+    *,
+    host: str,
+    port: int,
+    username: str,
+    credential: str,
+    local_path: Path,
+    remote_path: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """把本地文件经 SFTP 放到设备指定路径（目录不存在则先创建）。
+
+    2026-11-11：IPv4 路由数据导入要求文件在设备
+    ``/userdata/userfile/policyfile/<module_type>/`` 下，而需求侧没有提供上传 HTTP
+    接口；设备又不固定，不能预置，因此由 runner 在执行期用 SFTP 投放。
+    """
+    try:
+        import paramiko  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            "paramiko is required for SSH transport but is not installed.",
+            {"host": host, "port": port, "missing_dependency": "paramiko"},
+            retryable=False,
+        ) from exc
+
+    logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs: dict[str, Any] = {
+        "hostname": host, "port": port, "username": username,
+        "timeout": timeout, "allow_agent": True, "look_for_keys": True,
+    }
+    if credential:
+        connect_kwargs["password"] = credential
+    try:
+        client.connect(**connect_kwargs)
+    except paramiko.AuthenticationException as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            f"SSH authentication failed for user {username!r}.",
+            {"host": host, "port": port, "username": username}, retryable=False,
+        ) from exc
+    except (paramiko.SSHException, socket.error, OSError) as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            f"SSH connection to {host}:{port} failed.",
+            {"host": host, "port": port, "error": str(exc)}, retryable=True,
+        ) from exc
+
+    remote_dir = str(Path(remote_path).parent)
+    try:
+        # 目标目录权限是 d-wxr----x（不可读），mkdir -p 幂等且不会因已存在失败
+        client.exec_command(f"mkdir -p {remote_dir}", timeout=timeout)
+        sftp = client.open_sftp()
+        try:
+            sftp.put(str(local_path), remote_path)
+            sftp.chmod(remote_path, 0o644)
+        finally:
+            sftp.close()
+    except (paramiko.SSHException, socket.error, OSError) as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            "SFTP upload to device failed.",
+            {"host": host, "port": port, "remote_path": remote_path, "error": str(exc)},
+            retryable=True,
+        ) from exc
+    finally:
+        client.close()
+
+    return {"host": host, "remote_path": remote_path,
+            "local_path": str(local_path), "file_size": local_path.stat().st_size}
+
+
 def _run_ssh_command(
     *,
     host: str,
@@ -1978,6 +2052,12 @@ PROCESS_COMMANDS = {
     "vpp": 'pgrep -f "^/opt/dbappsecurity/bin/vpp -c /appdata/etc/vpp/startup.conf"',
     "dnsmasq": 'pgrep -f "^/opt/dbappsecurity/bin/dnsmasq -k -C /appdata/etc/dns/dnsmasq.conf"',
     "agent": 'pgrep -f "^/opt/dbappsecurity/bin/vpp-agent -config-dir=/appdata/etc/agentcfg"',
+    # 2026-11-10：IPv4 路由相关用例要验的守护进程是 FRR 的 watchfrr/zebra/staticd，
+    # 原来枚举只有 vpp/dnsmasq/agent，用例传 "watchfrr" 直接被 argparse 拒掉。
+    # 命令行取自真机 `ps -eo pid,args`（PREFIX 匹配到命令行开头，与上面三条同口径）。
+    "watchfrr": 'pgrep -f "^/opt/dbappsecurity/bin/watchfrr"',
+    "zebra": 'pgrep -f "^/opt/dbappsecurity/bin/zebra"',
+    "staticd": 'pgrep -f "^/opt/dbappsecurity/bin/staticd"',
 }
 PROCESS_SUCCESS_PATTERN = r"\d+"
 
@@ -2037,23 +2117,36 @@ def execute_verify_process_state(
     credential_env: str,
     process: str,
     timeout: float,
+    wait_seconds: float = 0,
 ) -> dict[str, Any]:
     command = _process_command(process)
-    result = _execute_shell_op(
-        op_id="fw_verify_process_state",
-        transport=transport,
-        command=command,
-        success_pattern=PROCESS_SUCCESS_PATTERN,
-        result_key="pid",
-        stdout_ref_label="<process-state-ref>",
-        base_url=base_url,
-        session_file=session_file,
-        host=host,
-        port=port,
-        credential_env=credential_env,
-        timeout=timeout,
-        username=username,
-    )
+    # 2026-11-11：支持「等待进程出现」——验证守护进程被杀后自动拉起时，pgrep 单次
+    # 探测抓不到重启窗口（DFX-008-001 现场：watchfrr 实际已重启，但首次查询在窗口内）。
+    deadline = time.time() + max(0.0, float(wait_seconds))
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            result = _execute_shell_op(
+                op_id="fw_verify_process_state",
+                transport=transport,
+                command=command,
+                success_pattern=PROCESS_SUCCESS_PATTERN,
+                result_key="pid",
+                stdout_ref_label="<process-state-ref>",
+                base_url=base_url,
+                session_file=session_file,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                timeout=timeout,
+                username=username,
+            )
+            break
+        except Exception:  # noqa: BLE001 —— 进程未出现时继续等，超时后原样抛出最后一次结果
+            if time.time() >= deadline:
+                raise
+            time.sleep(1.0)
     pid = result["pid"]
     result["running"] = bool(re.search(r"\d+", pid))
     result["process"] = process

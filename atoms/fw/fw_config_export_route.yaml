@@ -1,0 +1,78 @@
+schema_version: "1.1"
+op_id: fw_config_export_route
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_export_route
+description: >-
+  Export route data (e.g. staticRouteV4) as an xlsx via GET /api/v1/dataexport,
+  then download it with GET /api/v1/downloadfile?id=<filename>.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be route_data for this operation.
+  moduletype:
+    type: string
+    required: true
+    description: Route data module type, e.g. staticRouteV4 (/api/v1/dataexport?type=...).
+  output_path:
+    type: string
+    required: true
+    description: Local filesystem path where the downloaded xlsx is written.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: route_data
+  moduletype: staticRouteV4
+  output_path: /tmp/ip4route.xlsx
+  idempotency_key: "<idempotency-key>"
+side_effect: observation
+returns:
+  status: success
+  data:
+    moduletype: staticRouteV4
+    device_filename: exportDir/ip4route_YYYYMMDD_HHMMSS.xlsx
+    file_ref: /tmp/ip4route.xlsx
+    file_size: 0
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 60000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - configuration
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+postconditions:
+  - The exported xlsx is available at output_path.
+tags:
+  - firewall
+  - route
+  - static_route
+  - export
+aliases:
+  - export-route-data
+  - dataexport-route
+  - route-xlsx-export
+since_version: "1.7.0"
