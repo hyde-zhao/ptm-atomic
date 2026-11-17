@@ -1,0 +1,65 @@
+schema_version: "1.1"
+op_id: fw_verify_static_route_frr
+device_type: fw
+transport: ssh
+description: Query the FRR route table for one prefix over SSH (vtysh -c "show ip route <prefix>") and report whether the route exists.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_static_route_frr
+parameters:
+  prefix:
+    type: string
+    required: true
+    description: Destination prefix to query, e.g. 80.1.1.0/24.
+  transport:
+    type: string
+    required: false
+    description: ssh uses paramiko; defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22.
+inputs:
+  prefix: ""
+  transport: ssh
+  host: ""
+  port: 22
+side_effect: observation
+returns:
+  status: success
+  data:
+    prefix: "<prefix>"
+    installed: false
+    next_hop: "<next-hop>"
+    interface: "<interface>"
+    distance: "<distance>"
+    raw: "<raw-output-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: route_query_returned
+      input_ref: "<raw-output-ref>"
+      expected_result: The vtysh output shows a route line (e.g. "* 30.1.1.2, via GE5_3, weight 1") when the route exists.
+  summary_ref: "<route-query-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo.
+tags:
+  - firewall
+  - routing
+  - frr

@@ -19,7 +19,7 @@ parameters:
   params:
     type: json
     required: true
-    description: Static route create object. dst_network is CIDR notation; next_hop_addr must be a valid IP matching the route type (IPv4/IPv6).
+    description: Static route create object. dst_network is CIDR notation; next_hop_addr must be a valid IP matching the route type (IPv4/IPv6); next_hop_addr and outgoing_interface are mutually exclusive (the device rejects a route that carries both).
   idempotency_key:
     type: string
     required: true

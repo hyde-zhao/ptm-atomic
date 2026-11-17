@@ -1126,6 +1126,37 @@ operations:
       notes:
         - Query values are page, size, and is_ip6; GET requests send no JSON body.
         - is_ip6=false queries IPv4 static routes; is_ip6=true queries IPv6 static routes.
+  fw_query_route_table:
+    atom_ref: atoms/fw/fw_query_route_table.yaml
+    intent: Build a filtered static-route table query request.
+    request:
+      method: GET
+      path: /api/v1/route
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+      query_params:
+        - page
+        - size
+        - is_ip6
+        - destaddr
+        - nexthopaddr
+        - outgoinginterface
+    response:
+      success_status:
+        - 200
+      result_ref: <route-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Filters verified 2026-11-10 on 10.113.55.122; destaddr takes CIDR with an encoded slash.
+        - 'Response shape is {count: N, vals: [{id, dst_network, enable, next_hop_addr, weight, preference, outgoing_interface}]}.'
+        - No source/protocol field and no VRF filter are exposed by this endpoint.
+
   fw_config_ospfv2_global:
     atom_ref: atoms/fw/fw_config_ospfv2_global.yaml
     intent: Build an OSPFv2 global configuration request from a validated atom parameter set.
@@ -1968,6 +1999,123 @@ operations:
         - Query values are page, size, and optional key.
         - GET requests send no JSON body.
         - key performs a fuzzy name search when provided.
+  fw_config_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_config_loadbalancepolicy.yaml
+    intent: Build a load-balance policy create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 用户约束（2026-11-16）：负载均衡策略配置的接口必须与引用它的策略路由出口完全相同，否则不生效。
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_update_loadbalancepolicy.yaml
+    intent: Build a load-balance policy update request from a validated atom parameter set.
+    request:
+      method: PUT
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+          vrfId: "{{ params.vrf_id }}"
+          id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 用户约束（2026-11-16）：负载均衡策略配置的接口必须与引用它的策略路由出口完全相同，否则不生效。
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_delete_loadbalancepolicy.yaml
+    intent: Build a load-balance policy delete request by id.
+    request:
+      method: DELETE
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalancepolicy-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE sends id as a query value and no JSON body.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_loadbalancepolicy:
+    atom_ref: atoms/fw/fw_verify_loadbalancepolicy.yaml
+    intent: Build a paginated load-balance policy query request.
+    request:
+      method: GET
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <loadbalancepolicy-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are page and size.
+        - GET requests send no JSON body.
   fw_config_iplink_group:
     atom_ref: atoms/fw/fw_config_iplink_group.yaml
     intent: Build an iplink-group create request from a validated atom parameter set.
@@ -2657,6 +2805,122 @@ operations:
         - 4over6 endpoints are IPv6; 6over4 endpoints are IPv4.
         - Creating an IP tunnel also brings up a tunnel interface on /api/v1/intf; configure it with fw_update_interface using interface-kind tunnel.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_link_loadbalance:
+    atom_ref: atoms/fw/fw_config_link_loadbalance.yaml
+    intent: Build a link load-balance policy create request from a validated atom parameter set.
+    request:
+      method: POST
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Creates a link load-balance policy; mode 1=链路带宽 2=链路权重 4=链路主备备份.
+        - 'interfaces entries carry {name, bandwidth, weight, priority, threshold}; need >=2 entries.'
+        - Cleanup uses fw_delete_link_loadbalance (DELETE by numeric id).
+
+  fw_verify_link_loadbalance:
+    atom_ref: atoms/fw/fw_verify_link_loadbalance.yaml
+    intent: Query link load-balance policies; optionally filter by policy name.
+    request:
+      method: GET
+      path: /api/v1/loadbalancepolicy
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+    response:
+      success_status:
+        - 200
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+
+  fw_update_link_loadbalance:
+    atom_ref: atoms/fw/fw_update_link_loadbalance.yaml
+    intent: Build a link load-balance policy update request (PUT by numeric id).
+    request:
+      method: PUT
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val:
+          id: "{{ params.id }}"
+          vrfId: 0
+          name: "{{ params.name }}"
+          enable: "{{ params.enable }}"
+          mode: "{{ params.mode }}"
+          overloadProtection: "{{ params.overload_protection }}"
+          sessionHold: "{{ params.session_hold }}"
+          linkDetectionParameter: "{{ params.link_detection_parameter }}"
+          linkDetectionInterval: "{{ params.link_detection_interval }}"
+          linkDetectionPkt: "{{ params.link_detection_pkt }}"
+          interfaces: "{{ params.interfaces }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Device contract (2026-11-10): PUT /api/v1/loadbalancepolicy with body {id, val}; val repeats id and vrfId.'
+
+  fw_delete_link_loadbalance:
+    atom_ref: atoms/fw/fw_delete_link_loadbalance.yaml
+    intent: Delete a link load-balance policy by numeric id.
+    request:
+      method: DELETE
+      path: /api/v1/loadbalancepolicy
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_template:
+        id: "{{ params.id }}"
+    response:
+      success_status:
+        - 200
+        - 202
+      result_ref: <link-loadbalance-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Device contract (2026-11-10): DELETE /api/v1/loadbalancepolicy?id=<numeric id>.'
+
   fw_update_iptun:
     atom_ref: atoms/fw/fw_update_iptun.yaml
     intent: Build an IP tunnel update request from a validated atom parameter set.
@@ -4018,6 +4282,54 @@ operations:
         - Session output is captured into diag_snapshot_ref and never written to the repo.
         - ptm-atomic run can execute this command only when --execute is explicit.
         - The runner selects SSH (paramiko) or Telnet (telnetlib) based on the transport parameter; the profile's transport field is the default.
+  fw_verify_static_route_vpp:
+    atom_ref: atoms/fw/fw_verify_static_route_vpp.yaml
+    intent: Query the VPP FIB for one prefix over SSH (vppctl show ip fib <prefix>).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show ip fib {{ prefix }}"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD); vppctl is not available in the tgfw-cli shell.
+  fw_verify_static_route_frr:
+    atom_ref: atoms/fw/fw_verify_static_route_frr.yaml
+    intent: Query the FRR route table for one prefix over SSH (vtysh -c 'show ip route <prefix>').
+    transport: ssh
+    shell:
+      command_template: '/opt/dbappsecurity/bin/vtysh -c "show ip route {{ prefix }}"'
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+
+  fw_verify_interface_statistics:
+    atom_ref: atoms/fw/fw_verify_interface_statistics.yaml
+    intent: Query per-egress live rate from the VPP load-balance policy table over SSH (vppctl show lb-policy all).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show lb-policy all"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - The reported rate is a real-time smoothed value; it drops to 0 after the traffic stream stops, so it must be sampled while traffic is running.
+
   fw_config_customappobj:
     atom_ref: atoms/fw/fw_config_customappobj.yaml
     intent: Build a custom application-object create request.

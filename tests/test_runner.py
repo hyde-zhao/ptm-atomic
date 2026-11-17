@@ -3791,9 +3791,18 @@ class InterfaceUpdateReplayCliTests(unittest.TestCase):
         error = self._dry_run_error(["update", "--interface-kind", "physical"])
         self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
 
-    def test_structured_update_still_requires_interface_kind(self) -> None:
-        error = self._dry_run_error(["update", "--id", "GE0_3"])
-        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+    def test_structured_update_allows_omitting_interface_kind(self) -> None:
+        """契约变更（2026-11-10）：update 不再强制 --interface-kind。
+
+        设备把「带 kind 的更新」当作修改接口类型并 400 拒绝，故 kind 改由
+        build_interface_payload 按 id 推断、val 与设备现状合并后再 PUT。dry-run
+        不查设备，只产出骨架 payload 并标 execute_required，真正的合并发生在
+        execute 期。原用例断言「缺 kind 必须 49」随之失效。
+        """
+        payload = self._dry_run(["update", "--id", "GE0_3"])
+        self.assertEqual(payload["op_id"], "fw_update_interface")
+        self.assertEqual(payload["data"]["request"]["method"], "PUT")
+        self.assertTrue(payload["data"].get("execute_required"))
 
     def test_structured_update_unchanged(self) -> None:
         """结构化路径回归：改动不得影响既有 flag 组装。"""

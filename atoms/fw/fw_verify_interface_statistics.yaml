@@ -1,0 +1,86 @@
+schema_version: "1.1"
+op_id: fw_verify_interface_statistics
+device_type: fw
+transport: ssh
+description: Query per-egress live rate from the VPP link load-balance policy table over SSH (vppctl show lb-policy all) and report each interface's rate and share.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_interface_statistics
+parameters:
+  policy_name:
+    type: string
+    required: false
+    description: Only report this load-balance policy name; empty means all policies.
+  transport:
+    type: string
+    required: false
+    description: ssh uses paramiko; defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22.
+inputs:
+  policy_name: ""
+  transport: ssh
+  host: ""
+  port: 22
+side_effect: observation
+returns:
+  status: success
+  data:
+    matched: true
+    total_rate: 0
+    policies:
+      - id: 0
+        name: "<policy-name>"
+        mode: "<WEIGHT|BANDWIDTH|PRIORITY>"
+        session_hold: 0
+        overload_protection: 0
+        total_rate: 0
+        rate_ratio: "<n:m>"
+        interfaces:
+          - index: 0
+            sw_if_index: 0
+            bandwidth: 0
+            threshold: 0
+            weight: 0
+            priority: 0
+            health_check: "<health-check-state>"
+            rate: 0
+            share: 0.0
+    raw: "<raw-output-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: lb_policy_present
+      input_ref: "<raw-output-ref>"
+      expected_result: The vppctl output lists at least one load-balance policy when the policy exists.
+    - name: rate_is_live
+      input_ref: "<raw-output-ref>"
+      expected_result: Interface rate values are non-zero while traffic is flowing; they fall back to 0 after the stream stops, so sampling must overlap with the stream.
+  summary_ref: "<lb-rate-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - A load-balance policy exists on the device and traffic is flowing while the command runs.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo.
+tags:
+  - firewall
+  - routing
+  - loadbalance
+  - vpp
+  - statistics

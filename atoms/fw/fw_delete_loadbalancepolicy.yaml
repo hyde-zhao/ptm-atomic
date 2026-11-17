@@ -1,0 +1,84 @@
+schema_version: "1.1"
+op_id: fw_delete_loadbalancepolicy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_loadbalancepolicy
+description: Delete an NGFW load-balance policy entry by id through DELETE /api/v1/loadbalancepolicy (id query parameter, no body).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be loadbalancepolicy for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      Delete selector with the policy id in params.id; DELETE sends no JSON body.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: loadbalancepolicy
+  params:
+    id: 1
+  idempotency_key: "<idempotency-key>"
+side_effect: destructive
+returns:
+  status: success
+  data:
+    loadbalancepolicy_id: "1"
+    config_result:
+      status: succeeded
+      config_domain: loadbalancepolicy
+      applied_ref: "<loadbalancepolicy-delete-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_required: true
+  required_inputs:
+    - loadbalancepolicy_id
+    - full_config
+  notes: Recreate the load-balance policy from the full pre-delete snapshot.
+pre_snapshot:
+  op_id: fw_verify_loadbalancepolicy
+  capture_fields:
+    - loadbalancepolicy_id
+    - full_config
+rollback_apply:
+  op_id: fw_config_loadbalancepolicy
+  input_from: pre_snapshot.full_config
+post_verify:
+  op_id: fw_verify_loadbalancepolicy
+  expected_state: absent
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref.
+  - DELETE must use id as a query value and must not send a JSON body.
+postconditions:
+  - A follow-up fw_verify_loadbalancepolicy query confirms the policy is absent.
+tags:
+  - firewall
+  - loadbalance
+  - load-balance-policy
+  - configuration
+aliases:
+  - lb-policy
+  - link-loadbalance
+  - loadbalancing
+since_version: "1.23.0"

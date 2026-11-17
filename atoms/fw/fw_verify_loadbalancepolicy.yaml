@@ -1,0 +1,79 @@
+schema_version: "1.1"
+op_id: fw_verify_loadbalancepolicy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_loadbalancepolicy
+description: Query NGFW load-balance policy entries with pagination (GET /api/v1/loadbalancepolicy).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  page:
+    type: int
+    required: true
+    description: Query page number.
+  size:
+    type: int
+    required: true
+    description: Query page size.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: loadbalancepolicy
+  page: 1
+  size: 40
+side_effect: observation
+returns:
+  status: success
+  data:
+    count: 0
+    vals:
+      - id: 1
+        name: lb-test
+        enable: true
+        mode: 2
+        overloadProtection: false
+        sessionHold: false
+        linkDetectionParameter: 1
+        linkDetectionInterval: 1
+        linkDetectionPkt: 1
+        interfaces:
+          - name: GE1_1
+            bandwidth: 100
+            weight: 1
+            priority: 1
+            threshold: 90
+            healthCheck: null
+        vrfId: 0
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: loadbalancepolicy_query_returns_requested_page
+      input_ref: "<loadbalancepolicy-query-result-ref>"
+      expected_result: page and size filters are applied by the device query.
+  summary_ref: "<loadbalancepolicy-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - Load-balance policy query result and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - loadbalance
+  - load-balance-policy
+  - verification
+aliases:
+  - lb-policy
+  - link-loadbalance
+  - loadbalancing
+since_version: "1.23.0"
