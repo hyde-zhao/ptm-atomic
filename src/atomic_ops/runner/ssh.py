@@ -626,17 +626,14 @@ def _run_telnet_command(
 
     Uses telnetlib (Python stdlib, deprecated in 3.11, removed in 3.13).
     """
+    # 2026-11-16：Python 3.13+ 移除标准库 telnetlib，uv tool 环境为 3.14 →
+    # 回退到 socket 兼容层 _telnet_compat（最小 telnetlib.Telnet 子集）。
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             import telnetlib
-    except ImportError as exc:
-        raise RunnerError(
-            "RUNNER_SHELL_CONNECT_FAILED",
-            "telnetlib is not available in this Python version (removed in 3.13+).",
-            {"host": host, "port": port, "python_requirement": ">=3.11,<3.13"},
-            retryable=False,
-        ) from exc
+    except ImportError:
+        from atomic_ops.runner import _telnet_compat as telnetlib  # type: ignore[no-redef]
 
     try:
         with warnings.catch_warnings():
@@ -1404,17 +1401,14 @@ def _run_telnet_cli_session(
     timeout: float,
 ) -> ShellCommandResult:
     """Run one command inside an interactive tgfw-cli session over Telnet."""
+    # 2026-11-16：Python 3.13+ 移除标准库 telnetlib，uv tool 环境为 3.14 →
+    # 回退到 socket 兼容层 _telnet_compat（最小 telnetlib.Telnet 子集）。
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             import telnetlib
-    except ImportError as exc:
-        raise RunnerError(
-            "RUNNER_SHELL_CONNECT_FAILED",
-            "telnetlib is not available in this Python version (removed in 3.13+).",
-            {"host": host, "port": port, "python_requirement": ">=3.11,<3.13"},
-            retryable=False,
-        ) from exc
+    except ImportError:
+        from atomic_ops.runner import _telnet_compat as telnetlib  # type: ignore[no-redef]
 
     try:
         with warnings.catch_warnings():

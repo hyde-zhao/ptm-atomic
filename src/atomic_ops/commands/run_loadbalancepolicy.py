@@ -64,7 +64,10 @@ def build_subtree() -> tuple[CommandGroup, ...]:
 
 
 def _add_config_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--id", help="Policy id (required for update unless --payload-json/--payload-file carries it).")
+    parser.add_argument(
+        "--id",
+        help="Policy id (update: optional when --name is given — id resolved by query).",
+    )
     parser.add_argument("--name", help="Policy val.name. Required unless --payload-json/--payload-file is given.")
     parser.add_argument(
         "--mode",
@@ -158,16 +161,26 @@ def _run_loadbalancepolicy(args: argparse.Namespace, op_id: str) -> int:
         if op_id in ("fw_config_loadbalancepolicy", "fw_update_loadbalancepolicy"):
             payload = load_payload(args)
             if op_id == "fw_update_loadbalancepolicy":
-                entry_id = getattr(args, "id", None) or (payload or {}).get("id")
-                if not entry_id:
+                entry_id = (
+                    getattr(args, "id", None)
+                    or (payload or {}).get("id")
+                    or ((payload or {}).get("val") or {}).get("id")
+                )
+                entry_name = getattr(args, "name", None) or ((payload or {}).get("val") or {}).get(
+                    "name"
+                )
+                if not entry_id and not entry_name:
                     raise RunnerError(
                         "RUNNER_VALIDATION_FAILED",
-                        "update requires --id (or payload.id).",
-                        {"field": "id"},
+                        "update requires --id or --name (id resolved by query when only name is given).",
+                        {"field": ["id", "name"]},
                     )
-                payload["id"] = entry_id
                 val = payload.setdefault("val", {})
-                val.setdefault("id", entry_id)
+                if entry_id:
+                    payload["id"] = entry_id
+                    val.setdefault("id", entry_id)
+                # 仅给 --name：真实执行时 runner 先查询列表解析 id（设备创建不返回 id）；
+                # dry-run 不做解析，请求体保持无 id 并在 plan 中说明。
                 val.setdefault("vrfId", 0)
         elif op_id == "fw_delete_loadbalancepolicy":
             # delete 走 --id（或 payload.id），不构建 val 载荷

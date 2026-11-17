@@ -19,6 +19,16 @@
 config/update 支持 ``--policy-route-id`` + ``--policy-route-type`` 做一致性校验：
 策略路由存在 ``outgoing_interface`` 时集合必须完全一致，不一致 → VALIDATION_FAILED；
 全部为 ``next_hop_ip``（无显式出接口）时无法判定，返回 warning 放行。
+
+overloadProtection 语义（用户口径 2026-11-16）：作用于**新流量分配**，按配置的
+分担方式（band/weight）把新流分到未达阈值接口；全部接口达阈值时允许仍按分担
+方式分配到超阈值接口；已有会话不迁移（验证须用新五元组）。阈值 =
+interface bandwidth × threshold%。
+设备实测约束（2026-11-16，DUT1 10.113.55.162 海光 FPGA）：``statistics live``
+的 send_speed/recive_speed 恒为 0（累计 ip4_rx/tx 计数正常），带宽利用率不可
+观测 ⇒ 过载保护不触发。详见 ptm-team 因子库
+``resource/factor-libraries/ngfw-load-balance/factor-library.yaml``
+（FAC-LB-OVERLOAD-PROTECTION / FAC-LB-INTERFACE-THRESHOLD）。
 """
 
 from __future__ import annotations
@@ -391,17 +401,32 @@ def execute_loadbalancepolicy(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
-    if op_id == "fw_delete_loadbalancepolicy":
+    if op_id in ("fw_delete_loadbalancepolicy", "fw_update_loadbalancepolicy"):
         payload = dict(payload or {})
-        if not payload.get("id") and payload.get("name"):
-            payload["id"] = _resolve_policy_id_by_name(
-                base_url=base_url,
-                session_file=session_file,
-                auth_header=auth_header,
-                verify_tls=verify_tls,
-                timeout=timeout,
-                name=str(payload["name"]),
-            )
+        val = dict(payload.get("val") or {})
+        if not payload.get("id") and not val.get("id"):
+            name = payload.get("name") or val.get("name")
+            if name:
+                # 设备创建响应不返回 id：delete/update 仅给 name 时先查询解析 id
+                resolved = _resolve_policy_id_by_name(
+                    base_url=base_url,
+                    session_file=session_file,
+                    auth_header=auth_header,
+                    verify_tls=verify_tls,
+                    timeout=timeout,
+                    name=str(name),
+                )
+                if op_id == "fw_delete_loadbalancepolicy":
+                    payload["id"] = resolved
+                else:
+                    payload["id"] = resolved
+                    val["id"] = resolved
+                    payload["val"] = val
+        elif op_id == "fw_update_loadbalancepolicy":
+            entry_id = payload.get("id") or val.get("id")
+            payload["id"] = entry_id
+            val.setdefault("id", entry_id)
+            payload["val"] = val
     status_code, response_payload, _text = request_json(
         method,
         _request_url(base_url, op_id, payload=payload, page=page, size=size),

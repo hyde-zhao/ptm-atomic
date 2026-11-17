@@ -213,6 +213,40 @@ def test_delete_by_name_resolves_id(monkeypatch, tmp_path: Path) -> None:
     assert delete_urls and "id=7" in delete_urls[0]
 
 
+def test_update_by_name_resolves_id(monkeypatch, tmp_path: Path) -> None:
+    """update 仅给 name 时同样先查询解析 id（回切触发需要 disable→enable 两次 update）。"""
+    monkeypatch.setattr(lb, "read_session_file", lambda *a, **k: {"session_value": "s"})
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def fake(method, url, **kwargs):
+        calls.append((method, url, kwargs.get("json_payload")))
+        if method == "GET":
+            return 200, {"vals": [{"id": 9, "name": "lb1"}]}, ""
+        return 200, {"msg": "success"}, ""
+
+    monkeypatch.setattr(lb, "request_json", fake)
+    payload = lb.build_loadbalancepolicy_payload(
+        name="lb1", mode="backup", interfaces=[_iface("GE1_1"), _iface("GE1_2")]
+    )
+    assert "id" not in payload
+    result = lb.execute_loadbalancepolicy(
+        op_id="fw_update_loadbalancepolicy",
+        base_url="https://10.0.0.1",
+        session_file=tmp_path / "s.json",
+        auth_header="Authorization",
+        payload=payload,
+        page=1,
+        size=40,
+        verify_tls=False,
+        timeout=10.0,
+    )
+    assert result["status"] == "success"
+    puts = [c for c in calls if c[0] == "PUT"]
+    assert puts and str(puts[0][2]["id"]) == "9"
+    assert str(puts[0][2]["val"]["id"]) == "9"
+    assert puts[0][2]["val"]["name"] == "lb1"
+
+
 def test_load_payload_from_structured_args() -> None:
     args = SimpleNamespace(
         payload_json=None,
