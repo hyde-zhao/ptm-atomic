@@ -424,9 +424,16 @@ def _add_process_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--process",
-        choices=("vpp", "dnsmasq", "agent"),
+        choices=("vpp", "dnsmasq", "agent", "watchfrr", "zebra", "staticd"),
         required=True,
-        help="Process to inspect: vpp, dnsmasq, or agent.",
+        help="Process to inspect: vpp, dnsmasq, agent, watchfrr, zebra, or staticd.",
+    )
+    parser.add_argument(
+        "--wait-seconds",
+        type=float,
+        default=0.0,
+        help="Poll up to this many seconds for the process to appear "
+             "(use when verifying auto-restart after kill).",
     )
 
 
@@ -440,9 +447,9 @@ def _add_kill_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--process",
-        choices=("vpp", "dnsmasq", "agent"),
+        choices=("vpp", "dnsmasq", "agent", "watchfrr", "zebra", "staticd"),
         required=True,
-        help="Process being killed (vpp, dnsmasq, or agent) for context.",
+        help="Process being killed (vpp/dnsmasq/agent/watchfrr/zebra/staticd) for context.",
     )
     parser.add_argument(
         "--pid",
@@ -577,6 +584,7 @@ def _run_verify_process_state(args: argparse.Namespace) -> int:
                 credential_env=credential_env,
                 process=process,
                 timeout=float(ctx.get("timeout", 10.0)),
+                wait_seconds=float(getattr(args, "wait_seconds", 0.0) or 0.0),
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
