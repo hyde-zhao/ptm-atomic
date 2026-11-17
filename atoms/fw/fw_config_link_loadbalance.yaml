@@ -1,0 +1,114 @@
+schema_version: "1.1"
+op_id: fw_config_link_loadbalance
+device_type: fw
+transport: http
+description: Create a link load-balance policy (链路负载分担) via /api/v1/loadbalancepolicy.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_link_loadbalance
+parameters:
+  name:
+    type: string
+    required: true
+    description: Policy name (1-31 chars, Chinese/English/digit/-/.).
+  enable:
+    type: boolean
+    required: false
+    description: Whether the policy is enabled. Defaults to true.
+  mode:
+    type: integer
+    required: true
+    description: Load-balance mode. 1=链路带宽, 2=链路权重, 4=链路主备备份.
+  interfaces:
+    type: array
+    required: true
+    description: >-
+      Egress interfaces referenced by the policy (>=2 entries). Each entry is an
+      object with name plus bandwidth/weight/priority/threshold; bandwidth drives
+      mode=1, weight drives mode=2, priority drives mode=4.
+  link_detection_parameter:
+    type: integer
+    required: false
+    description: Link detection parameter (linkDetectionParameter). Defaults to 1.
+  link_detection_interval:
+    type: integer
+    required: false
+    description: Link detection interval (linkDetectionInterval). Defaults to 1.
+  link_detection_pkt:
+    type: integer
+    required: false
+    description: Link detection packet count (linkDetectionPkt). Defaults to 1.
+  session_hold:
+    type: boolean
+    required: false
+    description: Session hold flag.
+  overload_protection:
+    type: boolean
+    required: false
+    description: Overload protection flag.
+  payload_file:
+    type: string
+    required: false
+    description: Path to a complete JSON request payload.
+  payload_json:
+    type: string
+    required: false
+    description: Complete JSON request payload.
+inputs:
+  name: ""
+  enable: true
+  mode: 1
+  interfaces: []
+  session_hold: false
+  overload_protection: false
+  link_detection_parameter: 1
+  link_detection_interval: 1
+  link_detection_pkt: 1
+  payload_file: ""
+  payload_json: ""
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    request: "<request-ref>"
+    response: "<response-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_CONFIG_REJECTED
+  - AUTH_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: policy_created
+      input_ref: "<response-ref>"
+      expected_result: The device returns success for the loadbalancepolicy create request.
+  summary_ref: "<link-loadbalance-summary-ref>"
+preconditions:
+  - Device REST API is reachable and authenticated.
+postconditions:
+  - Policy is persisted in device config.
+tags:
+  - firewall
+  - loadbalance
+  - link-loadbalance
+  - config
+aliases:
+  - link-loadbalance
+since_version: "1.4.0"
+
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_delete_link_loadbalance
+  id_source: query
+  id_field: id
+  query_op: fw_verify_link_loadbalance
+  query_match: name
+  query_match_source: args
+  required_inputs:
+    - id
+  snapshot_required: false

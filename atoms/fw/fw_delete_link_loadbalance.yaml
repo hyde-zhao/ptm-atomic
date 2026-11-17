@@ -1,0 +1,39 @@
+schema_version: "1.1"
+op_id: fw_delete_link_loadbalance
+device_type: fw
+transport: http
+description: Delete a link load-balance policy (链路负载分担) via DELETE /api/v1/loadbalancepolicy?id=.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_link_loadbalance
+parameters:
+  id:
+    type: integer
+    required: true
+    description: Numeric policy id to delete.
+inputs:
+  id: 1
+side_effect: destructive
+returns:
+  status: success
+  data:
+    status_code: 200
+    policy_id: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_CONFIG_REJECTED
+  - RUNNER_STATE_INVALID
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - The policy is removed from the device.
+tags:
+  - firewall
+  - routing
+  - loadbalance
+  - configuration

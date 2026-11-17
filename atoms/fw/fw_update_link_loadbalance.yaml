@@ -1,0 +1,87 @@
+schema_version: "1.1"
+op_id: fw_update_link_loadbalance
+device_type: fw
+transport: http
+description: Update a link load-balance policy (链路负载分担) via PUT /api/v1/loadbalancepolicy.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_link_loadbalance
+parameters:
+  id:
+    type: integer
+    required: true
+    description: Numeric policy id to update (from the create response / list).
+  name:
+    type: string
+    required: true
+    description: Policy name (1-31 chars).
+  mode:
+    type: integer
+    required: true
+    description: Load-balance mode. 1=链路带宽, 2=链路权重, 4=链路主备备份.
+  interfaces:
+    type: array
+    required: true
+    description: >-
+      Egress interfaces (>=2 entries). Each entry is an object with name plus
+      bandwidth/weight/priority/threshold.
+  enable:
+    type: boolean
+    required: false
+    description: Whether the policy is enabled. Defaults to true.
+  session_hold:
+    type: boolean
+    required: false
+    description: Enable session hold (sessionHold). Defaults to false.
+  overload_protection:
+    type: boolean
+    required: false
+    description: Enable overload protection (overloadProtection). Defaults to false.
+  link_detection_parameter:
+    type: integer
+    required: false
+    description: linkDetectionParameter. Defaults to 1.
+  link_detection_interval:
+    type: integer
+    required: false
+    description: linkDetectionInterval. Defaults to 1.
+  link_detection_pkt:
+    type: integer
+    required: false
+    description: linkDetectionPkt. Defaults to 1.
+inputs:
+  id: 1
+  name: "<policy-name>"
+  mode: 2
+  interfaces: []
+  enable: true
+  session_hold: false
+  overload_protection: false
+  link_detection_parameter: 1
+  link_detection_interval: 1
+  link_detection_pkt: 1
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    status_code: 200
+    policy_id: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_CONFIG_REJECTED
+  - RUNNER_STATE_INVALID
+preconditions:
+  - External orchestration holds a valid session_ref.
+  - The policy id exists on the device.
+postconditions:
+  - The policy is updated in place; the id does not change.
+tags:
+  - firewall
+  - routing
+  - loadbalance
+  - configuration

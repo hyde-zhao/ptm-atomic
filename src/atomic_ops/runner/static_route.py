@@ -23,9 +23,11 @@ STATIC_ROUTE_ENDPOINTS = {
     "fw_update_static_route": ("PUT", "/api/v1/route"),
     "fw_delete_static_route": ("DELETE", "/api/v1/route"),
     "fw_verify_static_route": ("GET", "/api/v1/route"),
+    # 2026-11-10：带过滤条件的路由表查询（destaddr / nexthopaddr / outgoinginterface）
+    "fw_query_route_table": ("GET", "/api/v1/route"),
 }
-GET_OPS = {"fw_verify_static_route"}
-NO_BODY_OPS = {"fw_verify_static_route", "fw_delete_static_route"}
+GET_OPS = {"fw_verify_static_route", "fw_query_route_table"}
+NO_BODY_OPS = {"fw_verify_static_route", "fw_delete_static_route", "fw_query_route_table"}
 ROUTE_TYPES = {"ipv4", "ipv6"}
 
 
@@ -60,27 +62,41 @@ def build_static_route_payload(
             {"field": "dst_network", "value": dst_network},
         ) from exc
 
-    if not next_hop_addr:
+    outgoing_interface = (outgoing_interface or "").strip()
+
+    # 设备实测（2026-11-10）：`静态路由不能同时配置出接口和下一跳`。
+    # 两者二选一；都为空则报错。
+    if next_hop_addr and outgoing_interface:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
-            "Static route requires a next-hop address.",
-            {"field": "next_hop_addr"},
+            "Static route accepts either next_hop_addr or outgoing_interface, not both.",
+            {"field": "next_hop_addr/outgoing_interface",
+             "next_hop_addr": next_hop_addr, "outgoing_interface": outgoing_interface},
         )
-    try:
-        parsed_next_hop = ip_address(next_hop_addr)
-    except ValueError as exc:
+    if not next_hop_addr and not outgoing_interface:
         raise RunnerError(
             "RUNNER_VALIDATION_FAILED",
-            "Static route next_hop_addr must be a valid IP address.",
-            {"field": "next_hop_addr", "value": next_hop_addr},
-        ) from exc
-    expected_version = 6 if route_type == "ipv6" else 4
-    if parsed_next_hop.version != expected_version:
-        raise RunnerError(
-            "RUNNER_VALIDATION_FAILED",
-            "Static route next-hop IP version must match the route type.",
-            {"field": "next_hop_addr", "route_type": route_type, "version": parsed_next_hop.version},
+            "Static route requires either a next-hop address or an outgoing interface.",
+            {"field": "next_hop_addr/outgoing_interface"},
         )
+
+    if next_hop_addr:
+        try:
+            parsed_next_hop = ip_address(next_hop_addr)
+        except ValueError as exc:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Static route next_hop_addr must be a valid IP address.",
+                {"field": "next_hop_addr", "value": next_hop_addr},
+            ) from exc
+        expected_version = 6 if route_type == "ipv6" else 4
+        if parsed_next_hop.version != expected_version:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Static route next-hop IP version must match the route type.",
+                {"field": "next_hop_addr", "route_type": route_type,
+                 "version": parsed_next_hop.version},
+            )
 
     preference = _validate_non_negative_int("preference", preference)
     weight = _validate_non_negative_int("weight", weight)
@@ -114,6 +130,7 @@ def build_static_route_dry_run(
     route_type: str,
     verify_tls: bool,
     timeout: float,
+    filters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     request_payload = None if op_id in NO_BODY_OPS else payload
@@ -123,7 +140,8 @@ def build_static_route_dry_run(
         "execute_required": True,
         "request": {
             "method": method,
-            "url": _request_url(base_url, op_id, page=page, size=size, route_type=route_type, payload=payload),
+            "url": _request_url(base_url, op_id, page=page, size=size,
+                                route_type=route_type, payload=payload, filters=filters),
             "auth": {"name": auth_header, "value": "<session-ref>"},
             "content_type": "application/json",
             "payload": request_payload,
@@ -150,6 +168,7 @@ def execute_static_route(
     retries: int = 0,
     retry_backoff_seconds: float = 1.0,
     aggregate_page_size: int | None = None,
+    filters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     session_payload = read_session_file(session_file, expect_base_url=base_url)
@@ -165,7 +184,7 @@ def execute_static_route(
             method,
             _request_url(
                 base_url, op_id, page=page_number, size=page_size,
-                route_type=route_type, payload=payload,
+                route_type=route_type, payload=payload, filters=filters,
             ),
             headers=headers,
             json_payload=None if op_id in NO_BODY_OPS else payload,
@@ -347,13 +366,21 @@ def _request_url(
     size: int,
     route_type: str,
     payload: dict[str, Any] | None = None,
+    filters: dict[str, str] | None = None,
 ) -> str:
     _validate_positive_int("page", page)
     _validate_positive_int("size", size)
     _method, path = _method_path(op_id)
     url = f"{normalize_base_url(base_url)}{path}"
     if op_id in GET_OPS:
-        url = f"{url}?{urlencode({'page': page, 'size': size, 'is_ip6': str(_route_type_to_is_ip6(route_type)).lower()})}"
+        query = {'page': page, 'size': size,
+                 'is_ip6': str(_route_type_to_is_ip6(route_type)).lower()}
+        # 2026-11-10：路由表过滤条件（真机参数名：destaddr / nexthopaddr / outgoinginterface）
+        for key in ("destaddr", "nexthopaddr", "outgoinginterface"):
+            value = (filters or {}).get(key)
+            if value:
+                query[key] = value
+        url = f"{url}?{urlencode(query)}"
     if op_id == "fw_delete_static_route":
         entry_id = str((payload or {}).get("id") or "")
         _validate_positive_int("id", entry_id)
