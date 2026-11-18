@@ -1,0 +1,70 @@
+schema_version: "1.1"
+op_id: fw_clear_policy_any
+device_type: fw
+transport: ssh
+description: Run the device bash-cli command 'clear policy-any ip4 <all|id>' over SSH. Returns exit code and raw output; command failures are part of the behavior under test and are surfaced via command_ok=false rather than raising.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password; defaults to FW_SSH_PASSWORD for root operations.
+  scope:
+    type: string
+    required: true
+    description: "'all' to clear all eligible IPv4 policies, or a numeric policy id."
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+  scope: all
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    scope: "<scope>"
+    command_ok: "<command-ok>"
+    exit_code: "<exit-code>"
+    output: "<output>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+risk:
+  level: medium
+  categories:
+    - configuration
+gate:
+  required: false
+tags:
+  - firewall
+  - policy
+  - policy-any
+  - cli
+aliases:
+  - clear-policy-any
+  - policy-any
+since_version: "1.21.0"

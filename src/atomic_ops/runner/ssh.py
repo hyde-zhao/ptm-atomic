@@ -5657,3 +5657,353 @@ def execute_verify_interface_statistics(
         "response": {"exit_code": result.exit_code},
         "diag_snapshot_ref": "<diag-snapshot-ref>",
     }
+
+
+# ===== 2026-11-18 策略匹配模式（AND/OR）与 clear policy-any =====
+POLICY_MATCH_MODE_SET_TEMPLATE = (
+    "/opt/dbappsecurity/bin/bash-cli/app/set/policy-match-mode {{mode}}"
+)
+POLICY_MATCH_MODE_GET_COMMAND = (
+    '/opt/dbappsecurity/bin/etcdctl --user="root:$(cat /appdata/etc/etcdpwd)" '
+    "get --print-value-only /vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf"
+)
+CLEAR_POLICY_ANY_TEMPLATE = (
+    "/opt/dbappsecurity/bin/bash-cli/app/clear/policy-any ip4 {{scope}}"
+)
+_POLICY_MATCH_MODE_RE = re.compile(r'"match_mode"\s*:\s*([01])')
+_POLICY_MATCH_MODE_ALREADY = {
+    "and": "当前已经处于AND模式",
+    "or": "当前已经处于OR模式",
+}
+
+
+def parse_policy_match_mode(text: str) -> int | None:
+    """Extract match_mode (0=AND, 1=OR) from etcd policy-global-conf JSON text."""
+    match = _POLICY_MATCH_MODE_RE.search(text or "")
+    return int(match.group(1)) if match else None
+
+
+def _policy_match_mode_name(value: int) -> str:
+    return "and" if value == 0 else "or"
+
+
+def build_config_policy_match_mode_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    mode: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if mode not in ("and", "or"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "policy match mode must be 'and' or 'or'.",
+            {"field": "mode", "actual": mode},
+        )
+    set_command = render_command(POLICY_MATCH_MODE_SET_TEMPLATE, {"mode": mode})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_config_policy_match_mode",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "mode": mode,
+        "request": {
+            "command": set_command,
+            "verify_command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+            "success_pattern": "stdout contains 配置成功 or 当前已经处于<MODE>模式",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_config_policy_match_mode(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    mode: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if mode not in ("and", "or"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "policy match mode must be 'and' or 'or'.",
+            {"field": "mode", "actual": mode},
+        )
+    expected = 0 if mode == "and" else 1
+    set_command = render_command(POLICY_MATCH_MODE_SET_TEMPLATE, {"mode": mode})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+
+    set_result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=set_command,
+        timeout=timeout,
+    )
+    combined = "\n".join(
+        part for part in (set_result.stdout or "", set_result.stderr or "") if part
+    )
+    already = _POLICY_MATCH_MODE_ALREADY[mode] in combined
+    if not already and "配置成功" not in combined:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "set policy-match-mode did not report success.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "exit_code": set_result.exit_code,
+                "stdout_preview": (set_result.stdout or "")[:2000],
+                "stderr_preview": (set_result.stderr or "")[:2000],
+            },
+        )
+
+    get_result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=POLICY_MATCH_MODE_GET_COMMAND,
+        timeout=timeout,
+    )
+    actual = parse_policy_match_mode(get_result.stdout or "")
+    if actual is None:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "policy match mode read-back returned no match_mode.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "get_exit_code": get_result.exit_code,
+                "stdout_preview": (get_result.stdout or "")[:2000],
+                "stderr_preview": (get_result.stderr or "")[:2000],
+            },
+        )
+    if actual != expected:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "policy match mode read-back mismatch.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "match_mode": actual,
+                "expected": expected,
+            },
+        )
+    return {
+        "op_id": "fw_config_policy_match_mode",
+        "status": "success",
+        "transport": transport,
+        "mode": mode,
+        "match_mode": actual,
+        "already_in_mode": already,
+        "request": {
+            "command": set_command,
+            "verify_command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"set_exit_code": set_result.exit_code, "get_exit_code": get_result.exit_code},
+    }
+
+
+def build_verify_policy_match_mode_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    timeout: float,
+) -> dict[str, Any]:
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_verify_policy_match_mode",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_policy_match_mode(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    timeout: float,
+) -> dict[str, Any]:
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=POLICY_MATCH_MODE_GET_COMMAND,
+        timeout=timeout,
+    )
+    if result.exit_code not in (0, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            "policy match mode read-back exited non-zero.",
+            {
+                "op_id": "fw_verify_policy_match_mode",
+                "exit_code": result.exit_code,
+                "stdout_preview": (result.stdout or "")[:2000],
+                "stderr_preview": (result.stderr or "")[:2000],
+            },
+        )
+    actual = parse_policy_match_mode(result.stdout or "")
+    defaulted = actual is None
+    if actual is None:
+        # 设备缺省（etcd 无该键）等价于 AND（脚本按 {} 处理 match_mode != 1）。
+        actual = 0
+    return {
+        "op_id": "fw_verify_policy_match_mode",
+        "status": "success",
+        "transport": transport,
+        "match_mode": actual,
+        "mode": _policy_match_mode_name(actual),
+        "defaulted": defaulted,
+        "request": {
+            "command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"exit_code": result.exit_code, "raw_preview": (result.stdout or "")[:2000]},
+    }
+
+
+def build_clear_policy_any_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    scope: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if scope not in ("all", "id"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "clear policy-any scope must be 'all' or an existing policy id.",
+            {"field": "scope", "actual": scope},
+        )
+    command = render_command(CLEAR_POLICY_ANY_TEMPLATE, {"scope": scope})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_clear_policy_any",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "scope": scope,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_clear_policy_any(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    scope: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if not scope or (scope not in ("all",) and not str(scope).isdigit()):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "clear policy-any scope must be 'all' or a numeric policy id.",
+            {"field": "scope", "actual": scope},
+        )
+    command = render_command(CLEAR_POLICY_ANY_TEMPLATE, {"scope": scope})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=command,
+        timeout=timeout,
+    )
+    output = "\n".join(
+        part.strip() for part in (result.stdout or "", result.stderr or "") if part.strip()
+    )
+    return {
+        "op_id": "fw_clear_policy_any",
+        "status": "success",
+        "transport": transport,
+        "scope": scope,
+        "command_ok": result.exit_code == 0,
+        "exit_code": result.exit_code,
+        "output": output,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"exit_code": result.exit_code, "output_preview": output[:4000]},
+    }

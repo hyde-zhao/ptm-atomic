@@ -200,6 +200,36 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_mac_age_args,
         ),
         CommandSpec(
+            name="set-policy-match-mode",
+            help="Set IPv4 policy match mode (AND/OR) over SSH (bash-cli set policy-match-mode).",
+            description=(
+                "Run the device bash-cli command 'set policy-match-mode <and|or>' as root, "
+                "then read back match_mode from etcd to confirm the switch."
+            ),
+            handler=_run_set_policy_match_mode,
+            add_args=_add_set_policy_match_mode_args,
+        ),
+        CommandSpec(
+            name="verify-policy-match-mode",
+            help="Query IPv4 policy match mode from etcd over SSH.",
+            description=(
+                "Read /vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf and report "
+                "match_mode (0=AND, 1=OR)."
+            ),
+            handler=_run_verify_policy_match_mode,
+            add_args=_add_verify_policy_match_mode_args,
+        ),
+        CommandSpec(
+            name="clear-policy-any",
+            help="Clear redundant any fields from IPv4 policies over SSH (clear policy-any ip4 <all|id>).",
+            description=(
+                "Run the device bash-cli command 'clear policy-any ip4 <all|id>' as root; "
+                "return exit code and output (failure paths are part of the behavior under test)."
+            ),
+            handler=_run_clear_policy_any,
+            add_args=_add_clear_policy_any_args,
+        ),
+        CommandSpec(
             name="verify-neighbor-probe",
             help="Query VPP IP neighbor table to verify ARP phase/aging probes over SSH/Telnet.",
             description="Read the VPP IP neighbor table (vppctl show ip neighbor) and optionally assert an IP/interface/phase.",
@@ -1242,6 +1272,185 @@ def _run_mac_age(args: argparse.Namespace, op_id: str) -> int:
                     bridge_domain_id=bridge_domain_id,
                     timeout=float(ctx.get("timeout", 10.0)),
                 )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_policy_match_mode_ssh_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (bash-cli requires root).",
+    )
+
+
+def _add_set_policy_match_mode_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+    parser.add_argument(
+        "--mode",
+        required=True,
+        choices=("and", "or"),
+        help="Target IPv4 policy match mode.",
+    )
+
+
+def _add_verify_policy_match_mode_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+
+
+def _add_clear_policy_any_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+    parser.add_argument(
+        "--scope",
+        required=True,
+        help="'all' or a numeric IPv4 policy id.",
+    )
+
+
+def _run_set_policy_match_mode(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_policy_match_mode_dry_run,
+        execute_config_policy_match_mode,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        mode = str(getattr(args, "mode"))
+        if not ctx.get("execute"):
+            result = build_config_policy_match_mode_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                mode=mode,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_config_policy_match_mode(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                mode=mode,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_policy_match_mode(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_policy_match_mode_dry_run,
+        execute_verify_policy_match_mode,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        if not ctx.get("execute"):
+            result = build_verify_policy_match_mode_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_verify_policy_match_mode(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_clear_policy_any(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_clear_policy_any_dry_run,
+        execute_clear_policy_any,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        scope = str(getattr(args, "scope"))
+        if not ctx.get("execute"):
+            result = build_clear_policy_any_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                scope=scope,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_clear_policy_any(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                scope=scope,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
