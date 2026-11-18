@@ -20,8 +20,8 @@ parameters:
     type: json
     required: true
     description: >-
-      ISP address-pool delete selector; id is the raw name and the runner sends the
-      prefixed IPV4_ISP<name> query value with no JSON body.
+      ISP address-pool delete selector; id is the prefixed IPV4_ISP<name> id (a
+      raw name is also accepted and normalized). No JSON body is sent.
   idempotency_key:
     type: string
     required: true
@@ -31,7 +31,7 @@ inputs:
   session_ref: "<session-ref>"
   config_domain: isp_ippool
   params:
-    id: ISP_POOL_A
+    id: IPV4_ISPPOOL_A
   idempotency_key: "<idempotency-key>"
 side_effect: destructive
 returns:

@@ -110,7 +110,9 @@ def _add_pool_update_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_delete_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--id", required=True, help="Pool name to delete; the family prefix is added automatically."
+        "--id",
+        required=True,
+        help="Pool name or family-prefixed id to delete; normalized automatically.",
     )
 
 
@@ -119,7 +121,7 @@ def _add_delete_batch_args(parser: argparse.ArgumentParser) -> None:
         "--id",
         action="append",
         required=True,
-        help="Pool name to delete; the family prefix is added automatically. May be repeated.",
+        help="Pool name or family-prefixed id to delete; normalized automatically. May be repeated.",
     )
 
 
