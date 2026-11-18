@@ -5668,7 +5668,7 @@ POLICY_MATCH_MODE_GET_COMMAND = (
     "get --print-value-only /vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf"
 )
 CLEAR_POLICY_ANY_TEMPLATE = (
-    "/opt/dbappsecurity/bin/bash-cli/app/clear/policy-any ip4 {{scope}}"
+    "echo y | /opt/dbappsecurity/bin/bash-cli/app/clear/policy-any ip4 {{scope}}"
 )
 _POLICY_MATCH_MODE_RE = re.compile(r'"match_mode"\s*:\s*([01])')
 _POLICY_MATCH_MODE_ALREADY = {
