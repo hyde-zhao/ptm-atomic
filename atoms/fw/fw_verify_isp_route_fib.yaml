@@ -4,7 +4,7 @@ device_type: fw
 transport: ssh
 description: >-
   List ISP address-library etcd keys over SSH/Telnet; optionally read one
-  library value; routes are not in etcd.
+  library value.
 parameters:
   transport:
     type: string

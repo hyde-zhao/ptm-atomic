@@ -15,6 +15,7 @@ Security invariants:
 from __future__ import annotations
 
 import base64
+import ipaddress
 import logging
 import os
 import random
@@ -3621,16 +3622,21 @@ IPV6_POLICY_KEYWORD = "后台加载IPv6控制策略成功(system:0)"
 SYSTEM_LOG_KEYWORDS = (IPV4_POLICY_KEYWORD, IPV6_POLICY_KEYWORD)
 
 
-# ── ISP 后端只读校验：etcd / FRR FIB / 内核路由（2026-11-18）─────────────
-# 用户补充口径（isp_op补充.txt，SSH root 后台）：ISP 地址库配置保存在 etcd 的
+# ── ISP 后端只读校验：etcd / FRR FIB / VPP FIB / 内核路由（2026-11-18）────
+# 用户补充口径：ISP 地址库配置保存在 etcd 的
 # /vnf-agent/vpp1/config/vpp/v1/ippool/<name>（另有 .../refcnt/ippool/<name>
-# 引用计数键），而 **ISP 路由配置不在 etcd**；生效路由分别从 FRR
-# （vtysh "show ip fib"）和内核（ip r）观察。
+# 引用计数键）；ISP 路由配置保存在 v2/isproute 下（ispetcd.txt 实机抓包）：
+# /vnf-agent/vpp1/config/vpp/v2/isproute/name/<name>/gw/<nh>Preference/<pref>
+# 或 .../name/<name>/if/<ifname>/Preference/<pref>，另有
+# /vnf-agent/vpp1/config/linux/l3/v2/rest/isproutes/id/<id> 索引键。
+# 生效路由分别从 FRR（vtysh "show ip fib"）、VPP（vppctl show ip fib <prefix>）
+# 和内核（ip r）观察。
 # 非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin，且 127.0.0.1:2379 需要 etcd
 # 用户名口令，故 etcd 查询沿用 iplink/NAT 族的全路径 + HTTPS(23790) + 客户端证书。
-# 2026-11-18 实测于 10.113.55.63 (V6R01C03SPC200B001)：三条命令均 rc=0，etcd
-# 键列表与 ChinaMobile 值（type=ISP, config_source=18, ranges 为整数起止）与
-# 用户补充完全一致；vtysh -c "show ip fib" 与 ip r 均返回路由表。
+# 2026-11-18 实测于 10.113.55.63 (V6R01C03SPC200B001)：etcd 键列表与 ChinaMobile
+# 值（type=ISP, config_source=18, ranges 为整数起止）与用户补充完全一致；
+# vtysh -c "show ip fib" 与 ip r 均返回路由表。2026-11-18 又在 10.113.55.102
+# 实测 v2/isproute 键（gw/ 与 if/ 两种后缀）和 vppctl show ip fib <prefix>。
 _ISP_ETCD_PREFIX = (
     "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 "
     "--cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem "
@@ -3646,6 +3652,16 @@ ISP_ROUTE_FRR_COMMAND = '/opt/dbappsecurity/bin/vtysh -c "show ip fib"'
 ISP_ROUTE_FRR_SUCCESS_PATTERN = r"(?s).*"
 ISP_ROUTE_STATS_COMMAND = "ip r"
 ISP_ROUTE_STATS_SUCCESS_PATTERN = r"(?s).*"
+ISP_ROUTE_ETCD_KEYS_COMMAND = (
+    _ISP_ETCD_PREFIX + "--keys-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/"
+)
+ISP_ROUTE_ETCD_KEY_MARKER = "===ISP_ROUTE_KEYS==="
+ISP_ROUTE_ETCD_FAMILY_PREFIXES = ("IPV4_ISP", "IPV6_ISP")
+ISP_ROUTE_ETCD_VALUE_MARKER_TEMPLATE = "===ISP_ROUTE_VALUE:{{key_name}}==="
+ISP_ROUTE_ETCD_SUCCESS_PATTERN = r"===ISP_ROUTE_KEYS==="
+ISP_ROUTE_VPP_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show ip fib {{prefix}}"
+ISP_ROUTE_VPP6_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show ip6 fib {{prefix}}"
+ISP_ROUTE_VPP_SUCCESS_PATTERN = r"(?s).*"
 
 
 def _validate_isp_pool_name_for_ssh(name: str) -> str:
@@ -3677,6 +3693,91 @@ def _isp_etcd_command(name: str | None) -> str:
     return f"{ISP_ETCD_KEYS_COMMAND}; echo '{ISP_ETCD_VALUE_MARKER}'; {value_command}"
 
 
+def _isp_route_key_names(name: str | None) -> list[str]:
+    """把裸名或 IPV4_ISP/IPV6_ISP 前缀名展开成 etcd 里可能出现的候选 key 名。
+
+    设备既可能用裸名（如 ChinaMobile）也可能用带族前缀的对象名
+    （如 IPV4_ISPgouhonglin）落库，故按三种写法逐一查询，输出处用 marker
+    区分是哪一个候选命中。
+    """
+    if not name:
+        return []
+    value = str(name).strip()
+    base = value
+    for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES:
+        if base.startswith(prefix) and len(base) > len(prefix):
+            base = base[len(prefix):]
+            break
+    base = _validate_isp_pool_name_for_ssh(base)
+    candidates = [f"{prefix}{base}" for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES]
+    candidates.append(base)
+    if value not in candidates:
+        candidates.append(value)
+    return list(dict.fromkeys(candidates))
+
+
+def _isp_route_etcd_command(name: str | None) -> str:
+    """列出 v2/isproute 键；给了 name 时再按候选 key 名查询该路由的值。"""
+    parts = [f"echo '{ISP_ROUTE_ETCD_KEY_MARKER}'", ISP_ROUTE_ETCD_KEYS_COMMAND]
+    for key_name in _isp_route_key_names(name):
+        marker = render_command(
+            ISP_ROUTE_ETCD_VALUE_MARKER_TEMPLATE,
+            {"key_name": key_name},
+        )
+        parts.append(f"echo '{marker}'")
+        parts.append(
+            _ISP_ETCD_PREFIX
+            + f"--print-value-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/name/{key_name}/"
+        )
+    return "; ".join(parts)
+
+
+def _normalize_optional_isp_route_name(name: str | None) -> str | None:
+    """路由名允许裸名或带 IPV4_ISP/IPV6_ISP 前缀；空白视为未指定。"""
+    if name is None:
+        return None
+    value = str(name).strip()
+    if not value:
+        return None
+    base = value
+    for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES:
+        if base.startswith(prefix) and len(base) > len(prefix):
+            base = base[len(prefix):]
+            break
+    _validate_isp_pool_name_for_ssh(base)
+    return value
+
+
+def _validate_isp_fib_prefix(prefix: str | None) -> str:
+    """校验并规范化 VPP FIB 查询前缀（裸 IP 会补全为 /32 或 /128）。"""
+    value = str(prefix or "").strip()
+    if not value:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "An IP address or CIDR prefix is required for VPP FIB verification.",
+            {"prefix": prefix},
+        )
+    try:
+        interface = ipaddress.ip_interface(value)
+    except ValueError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "prefix must be a valid IPv4 or IPv6 address or CIDR.",
+            {"prefix": prefix},
+        ) from exc
+    return f"{interface.ip}/{interface.network.prefixlen}"
+
+
+def _isp_fib_command(prefix: str) -> str:
+    """IPv6 前缀必须走 show ip6 fib：show ip fib 对 IPv6 输入会静默转储整张 IPv4 表。"""
+    template = (
+        ISP_ROUTE_VPP6_COMMAND_TEMPLATE
+        if ":" in prefix
+        else ISP_ROUTE_VPP_COMMAND_TEMPLATE
+    )
+    return render_command(template, {"prefix": prefix})
+
+
 def _build_isp_shell_dry_run(
     *,
     op_id: str,
@@ -3691,6 +3792,7 @@ def _build_isp_shell_dry_run(
     expect_substring: str | None = None,
     timeout: float,
     name: str | None = None,
+    acceptable_exit_codes: set[int] | None = None,
 ) -> dict[str, Any]:
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
@@ -3713,6 +3815,8 @@ def _build_isp_shell_dry_run(
     }
     if name is not None:
         payload["name"] = name
+    if acceptable_exit_codes is not None:
+        payload["request"]["acceptable_exit_codes"] = sorted(acceptable_exit_codes)
     return payload
 
 
@@ -3732,6 +3836,7 @@ def _execute_isp_shell(
     expect_substring: str | None = None,
     timeout: float,
     name: str | None = None,
+    acceptable_exit_codes: set[int] | None = None,
 ) -> dict[str, Any]:
     result = _execute_shell_op(
         op_id=op_id,
@@ -3746,6 +3851,7 @@ def _execute_isp_shell(
         port=port,
         username=username,
         credential_env=credential_env,
+        acceptable_exit_codes=acceptable_exit_codes,
         timeout=timeout,
     )
     if name is not None:
@@ -3876,6 +3982,100 @@ def execute_verify_isp_route_stats(
         expect_substring=expect_substring,
         timeout=timeout,
     )
+
+
+def build_verify_isp_route_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    kwargs["name"] = _normalize_optional_isp_route_name(kwargs.get("name"))
+    command = _isp_route_etcd_command(kwargs["name"])
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_etcd",
+        command=command,
+        success_pattern=ISP_ROUTE_ETCD_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    name: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_name = _normalize_optional_isp_route_name(name)
+    command = _isp_route_etcd_command(normalized_name)
+    result = _execute_isp_shell(
+        op_id="fw_verify_isp_route_etcd",
+        command=command,
+        success_pattern=ISP_ROUTE_ETCD_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-route-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+    result["name"] = normalized_name
+    return result
+
+
+def build_verify_isp_route_vpp_dry_run(**kwargs: Any) -> dict[str, Any]:
+    prefix = _validate_isp_fib_prefix(kwargs.pop("prefix", None))
+    command = _isp_fib_command(prefix)
+    payload = _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_vpp",
+        command=command,
+        success_pattern=ISP_ROUTE_VPP_SUCCESS_PATTERN,
+        acceptable_exit_codes={0, -1},
+        **kwargs,
+    )
+    payload["prefix"] = prefix
+    return payload
+
+
+def execute_verify_isp_route_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    prefix: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_prefix = _validate_isp_fib_prefix(prefix)
+    command = _isp_fib_command(normalized_prefix)
+    result = _execute_isp_shell(
+        op_id="fw_verify_isp_route_vpp",
+        command=command,
+        success_pattern=ISP_ROUTE_VPP_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-route-vpp-fib-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+    )
+    result["prefix"] = normalized_prefix
+    return result
 
 
 # ── IP-MAC 绑定实测查询（2026-11-10）────────────────────────────────────────

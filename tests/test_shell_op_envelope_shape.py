@@ -106,6 +106,23 @@ ISP_FRR_STDOUT = "\n".join(
 
 ISP_STATS_STDOUT = "192.168.201.0/24 via 10.1.1.2 dev GE0_2 proto 196 metric 20"
 
+ISP_ROUTE_ETCD_STDOUT = "\n".join(
+    [
+        "===ISP_ROUTE_KEYS===",
+        "/vnf-agent/vpp1/config/vpp/v2/isproute/name/ChinaMobile/gw/1.1.1.5Preference/1",
+        "===ISP_ROUTE_VALUE:ChinaMobile===",
+        '{ "rtype": 1, "is_ip6": false, "name": "ChinaMobile", "next_hop_addr": "1.1.1.5", "id": 1 }',
+    ]
+)
+
+ISP_ROUTE_VPP_STDOUT = "\n".join(
+    [
+        "ipv4-VRF:0, fib_index:0",
+        "13.1.0.0/18 fib:0 index:7950 locks:2",
+        "         TE0_39",
+    ]
+)
+
 DNS_STDOUT = "64 bytes from 110.242.68.66: icmp_seq=1 ttl=52 time=12.3 ms"
 
 VPP_ZONE_STDOUT = "Name  Idx  Interface\ntrust-zone  0  port1"
@@ -246,6 +263,20 @@ OPS = (
         "build_verify_isp_route_fib_dry_run",
         {**_SHELL_KWARGS, "name": "ChinaMobile", "expect_substring": "config_source"},
         ISP_ETCD_STDOUT,
+    ),
+    (
+        "fw_verify_isp_route_etcd",
+        "execute_verify_isp_route_etcd",
+        "build_verify_isp_route_etcd_dry_run",
+        {**_SHELL_KWARGS, "name": "ChinaMobile", "expect_substring": "next_hop_addr"},
+        ISP_ROUTE_ETCD_STDOUT,
+    ),
+    (
+        "fw_verify_isp_route_vpp",
+        "execute_verify_isp_route_vpp",
+        "build_verify_isp_route_vpp_dry_run",
+        {**_SHELL_KWARGS, "prefix": "13.1.0.0/18", "expect_substring": "TE0_39"},
+        ISP_ROUTE_VPP_STDOUT,
     ),
     (
         "fw_verify_isp_route_frr",

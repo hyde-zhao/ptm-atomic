@@ -11211,6 +11211,121 @@ class IspBackendVerifyTests(unittest.TestCase):
             )
         self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
 
+    def test_route_etcd_dry_run_lists_v2_isproute_keys(self) -> None:
+        payload = self._dry_run(["verify-isp-route-etcd"])
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_etcd")
+        data = payload["data"]
+        self.assertEqual(data["request"]["username"], "root")
+        command = data["request"]["command"]
+        self.assertIn(
+            "--keys-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/", command
+        )
+        self.assertNotIn("--print-value-only", command)
+        self.assertNotIn("name", data)
+
+    def test_route_etcd_dry_run_with_prefixed_name_queries_all_key_forms(self) -> None:
+        payload = self._dry_run(
+            ["verify-isp-route-etcd", "--name", "IPV4_ISPgouhonglin"]
+        )
+        command = payload["data"]["request"]["command"]
+        for key_name in ("IPV4_ISPgouhonglin", "IPV6_ISPgouhonglin", "gouhonglin"):
+            self.assertIn(f"===ISP_ROUTE_VALUE:{key_name}===", command)
+            self.assertIn(
+                f"--print-value-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/name/{key_name}/",
+                command,
+            )
+        self.assertEqual(payload["data"]["name"], "IPV4_ISPgouhonglin")
+
+    def test_route_etcd_execute_reads_route_values(self) -> None:
+        stdout = "\n".join(
+            [
+                "===ISP_ROUTE_KEYS===",
+                "/vnf-agent/vpp1/config/vpp/v2/isproute/name/ChinaMobile/gw/1.1.1.5Preference/1",
+                "===ISP_ROUTE_VALUE:ChinaMobile===",
+                '{ "rtype": 1, "is_ip6": false, "name": "ChinaMobile", "next_hop_addr": "1.1.1.5", "preference": 1, "id": 1 }',
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_etcd",
+            stdout,
+            name="ChinaMobile",
+            expect_substring='"next_hop_addr": "1.1.1.5"',
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["name"], "ChinaMobile")
+        self.assertIn("===ISP_ROUTE_KEYS===", result["output_raw"])
+        self.assertIn("gw/1.1.1.5Preference/1", result["output_raw"])
+
+    def test_route_etcd_execute_mismatch_raises_state_mismatch(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute(
+                "execute_verify_isp_route_etcd",
+                "===ISP_ROUTE_KEYS===",
+                name="ChinaMobile",
+                expect_substring="next_hop_addr",
+            )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_route_vpp_dry_run_normalizes_bare_prefix(self) -> None:
+        payload = self._dry_run(
+            ["verify-isp-route-vpp", "--prefix", "13.1.1.16"]
+        )
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_vpp")
+        self.assertEqual(payload["data"]["prefix"], "13.1.1.16/32")
+        self.assertEqual(
+            payload["data"]["request"]["command"],
+            "/opt/dbappsecurity/bin/vppctl show ip fib 13.1.1.16/32",
+        )
+        v6 = self._dry_run(["verify-isp-route-vpp", "--prefix", "2001:db8::5"])
+        self.assertEqual(v6["data"]["prefix"], "2001:db8::5/128")
+        self.assertEqual(
+            v6["data"]["request"]["command"],
+            "/opt/dbappsecurity/bin/vppctl show ip6 fib 2001:db8::5/128",
+        )
+
+    def test_route_vpp_dry_run_rejects_invalid_prefix(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "cli",
+                    "verify-isp-route-vpp",
+                    "--prefix",
+                    "13.1.1.16.161/32",
+                ]
+            )
+        self.assertEqual(exit_code, 49)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_route_vpp_execute_returns_fib_output(self) -> None:
+        stdout = "\n".join(
+            [
+                "ipv4-VRF:0, fib_index:0",
+                "13.1.0.0/18 fib:0 index:7950 locks:2",
+                "  interface refs:1 entry-flags:connected,attached",
+                "         TE0_39",
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_vpp",
+            stdout,
+            prefix="13.1.0.0/18",
+            expect_substring="13.1.0.0/18 fib:0",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["prefix"], "13.1.0.0/18")
+        self.assertIn("TE0_39", result["output_raw"])
+
 
 if __name__ == "__main__":
     unittest.main()
