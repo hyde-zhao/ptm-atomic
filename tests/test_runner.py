@@ -243,7 +243,10 @@ from atomic_ops.runner.isp_pool import (
     build_isp_pool_batch_delete_payload,
     build_isp_pool_dry_run,
     build_isp_pool_payload,
+    build_isp_pool_refcount_dry_run,
+    build_isp_pool_refcount_url,
     build_isp_pool_update_payload,
+    execute_isp_pool_refcount,
     validate_isp_pool_payload,
 )
 from atomic_ops.runner.isp_route import (
@@ -10810,6 +10813,182 @@ class IspPoolPayloadTests(unittest.TestCase):
             dry["request"]["url"], "https://fw.test/api/v1/ip6pool?id=IPV6_ISPPOOL6"
         )
         self.assertIsNone(dry["request"]["payload"])
+
+
+class IspRefcountTests(unittest.TestCase):
+    """ISP pool reference count / referrer detail query (/api/v1/refcount)."""
+
+    BASE = "https://192.0.2.1"
+
+    def _session_file(self, tmp: str) -> Path:
+        path = Path(tmp) / "session.json"
+        write_session_file(
+            path,
+            base_url=self.BASE,
+            username="admin",
+            session_value="abc123",
+            source_op_id="fw_login_web_management",
+        )
+        return path
+
+    def test_dry_run_builds_prefixed_key_url(self) -> None:
+        dry = build_isp_pool_refcount_dry_run(
+            op_id="fw_verify_isp_ippool_refcount",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            key="gouhonglin",
+            page=1,
+            size=10,
+        )
+        self.assertEqual(dry["request"]["method"], "GET")
+        self.assertEqual(
+            dry["request"]["url"],
+            "https://fw.test/api/v1/refcount?module=ippool&key=IPV4_ISPgouhonglin&page=1&size=10",
+        )
+        self.assertEqual(dry["module"], "ippool")
+        self.assertEqual(dry["key"], "IPV4_ISPgouhonglin")
+        self.assertIsNone(dry["request"]["payload"])
+
+    def test_ip6_url_uses_ip6pool_module_and_prefix(self) -> None:
+        url = build_isp_pool_refcount_url(
+            "https://fw.test", family="ipv6", key="IPV6_ISPPOOL6", page=2, size=5
+        )
+        self.assertEqual(
+            url,
+            "https://fw.test/api/v1/refcount?module=ip6pool&key=IPV6_ISPPOOL6&page=2&size=5",
+        )
+        raw = build_isp_pool_refcount_url(
+            "https://fw.test", family="ipv6", key="POOL6"
+        )
+        self.assertIn("key=IPV6_ISPPOOL6", raw)
+        self.assertIn("module=ip6pool", raw)
+
+    def test_invalid_key_or_paging_rejected(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_url("https://fw.test", family="ipv4", key="bad/name")
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_url(
+                "https://fw.test", family="ipv4", key="POOL_A", page=0
+            )
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_dry_run(
+                op_id="fw_verify_isp_ippool_refcount",
+                base_url="https://fw.test",
+                session_file=Path("/tmp/s.json"),
+                auth_header="Authorization",
+                key="POOL_A",
+                expect_total="many",
+            )
+
+    def test_execute_exposes_total_counts_and_referers(self) -> None:
+        response = {
+            "data": {
+                "current_module": "",
+                "total": 1,
+                "counts": [{"module": "ip4isproute", "count": 1}],
+                "vals": [
+                    {
+                        "id": "2",
+                        "refence_module": "ip4isproute",
+                        "aliases": "",
+                        "count": 1,
+                    }
+                ],
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ) as mocked:
+                result = execute_isp_pool_refcount(
+                    op_id="fw_verify_isp_ippool_refcount",
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    key="gouhonglin",
+                    expect_total=1,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["module"], "ippool")
+        self.assertEqual(result["key"], "IPV4_ISPgouhonglin")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["counts"], [{"module": "ip4isproute", "count": 1}])
+        self.assertEqual(result["referers"][0]["refence_module"], "ip4isproute")
+        self.assertEqual(result["response"], response)
+        url = mocked.call_args.args[1]
+        self.assertIn("module=ippool", url)
+        self.assertIn("key=IPV4_ISPgouhonglin", url)
+
+    def test_execute_normalizes_null_counts_and_vals(self) -> None:
+        response = {
+            "data": {"current_module": "", "total": 0, "counts": None, "vals": None}
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ):
+                result = execute_isp_pool_refcount(
+                    op_id="fw_verify_isp_ip6pool_refcount",
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    key="POOL6",
+                )
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["counts"], [])
+        self.assertEqual(result["referers"], [])
+        self.assertEqual(result["module"], "ip6pool")
+        self.assertEqual(result["key"], "IPV6_ISPPOOL6")
+
+    def test_execute_expect_total_mismatch_raises(self) -> None:
+        response = {"data": {"total": 1, "counts": [], "vals": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ):
+                with self.assertRaises(RunnerError) as context:
+                    execute_isp_pool_refcount(
+                        op_id="fw_verify_isp_ippool_refcount",
+                        base_url=self.BASE,
+                        session_file=session_file,
+                        auth_header="Authorization",
+                        key="POOL_A",
+                        expect_total=2,
+                    )
+        self.assertEqual(context.exception.error_code, "RUNNER_STATE_MISMATCH")
+
+    def test_cli_refcount_dry_run(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "isp-ippool",
+                    "refcount",
+                    "--name",
+                    "gouhonglin",
+                    "--expect-total",
+                    "1",
+                ]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_isp_ippool_refcount")
+        self.assertEqual(payload["data"]["module"], "ippool")
+        self.assertEqual(payload["data"]["key"], "IPV4_ISPgouhonglin")
+        self.assertIn("module=ippool", payload["data"]["request"]["url"])
 
 
 class IspRoutePayloadTests(unittest.TestCase):

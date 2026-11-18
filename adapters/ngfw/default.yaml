@@ -1026,6 +1026,62 @@ operations:
       notes:
         - GET uses type=7 with page/size and sends no JSON body; the runner filters vals by raw or prefixed name when name is supplied.
         - Entries carry the prefixed name, desc, type=7, IPv6 ranges, networks and refcnt fields.
+  fw_verify_isp_ippool_refcount:
+    atom_ref: atoms/fw/fw_verify_isp_ippool_refcount.yaml
+    intent: Build an IPv4 ISP address-pool reference-count query.
+    request:
+      method: GET
+      path: /api/v1/refcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        module: ippool
+        key: "{{ params.name }}"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ippool-refcount-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - module is case-sensitive; the key must be the prefixed IPV4_ISP<name> id (the runner normalizes it).
+        - The response wraps total/counts/vals under data; vals entries use the device spelling refence_module.
+        - An unreferenced or missing key still answers 200 with total=0 and null counts/vals.
+  fw_verify_isp_ip6pool_refcount:
+    atom_ref: atoms/fw/fw_verify_isp_ip6pool_refcount.yaml
+    intent: Build an IPv6 ISP address-pool reference-count query.
+    request:
+      method: GET
+      path: /api/v1/refcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        module: ip6pool
+        key: "{{ params.name }}"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ip6pool-refcount-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - module is case-sensitive; the key must be the prefixed IPV6_ISP<name> id (the runner normalizes it).
+        - The response wraps total/counts/vals under data; vals entries use the device spelling refence_module.
+        - An unreferenced or missing key still answers 200 with total=0 and null counts/vals.
   fw_config_isp_route:
     atom_ref: atoms/fw/fw_config_isp_route.yaml
     intent: Build an IPv4 or IPv6 ISP route create request.

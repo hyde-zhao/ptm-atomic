@@ -70,6 +70,24 @@ DELETE_OPS = {"fw_delete_isp_ippool", "fw_delete_isp_ip6pool"}
 BATCH_OPS = {"fw_delete_batch_isp_ippool", "fw_delete_batch_isp_ip6pool"}
 NO_BODY_OPS = GET_OPS | DELETE_OPS
 
+# ===== 引用计数查询（/api/v1/refcount，2026-11-18 在 10.113.55.102 实测）=====
+#   GET /api/v1/refcount?module=ippool|ip6pool&key=<prefixed name>&page=&size=
+# 返回 {"data": {"current_module": "", "total": N,
+#               "counts": [{"module": "<引用方模块>", "count": N}, ...],
+#               "vals": [{"id": "<引用方 id>", "refence_module": "<模块>",
+#                         "aliases": "", "count": N}, ...]}}
+# - module 大小写敏感（IPPool/bogus 均 400 eRequestParam），只支持 ippool/ip6pool。
+# - key 必须是带族前缀的池名：裸名 gouhonglin 会命中另一个非 ISP 池对象
+#   （被 ipv4netpolicy 引用，total=3），因此 runner 统一补 IPV4_ISP/IPV6_ISP 前缀。
+# - 池无引用或 key 不存在时仍返回 200，且 counts/vals 为 null、total=0。
+# - page/size 只裁剪 vals；total/counts 始终是全局汇总。
+REFCOUNT_PATH = "/api/v1/refcount"
+ISP_REFCOUNT_MODULES = {FAMILY_IPV4: "ippool", FAMILY_IPV6: "ip6pool"}
+ISP_REFCOUNT_OPS = {
+    "fw_verify_isp_ippool_refcount": FAMILY_IPV4,
+    "fw_verify_isp_ip6pool_refcount": FAMILY_IPV6,
+}
+
 _POOL_NAME_RE = re.compile(r"^[A-Za-z0-9一-鿿._\-]{1,31}$")
 _RANGE_RE = re.compile(r"^[^~]+~[^~]+$")
 
@@ -297,6 +315,170 @@ def execute_isp_pool(
         result["expect_substring"] = expect_substring
         result["matched"] = True
     return result
+
+
+def _refcount_family(op_id: str) -> str:
+    family = ISP_REFCOUNT_OPS.get(op_id)
+    if family is None:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Unsupported ISP reference-count operation.",
+            {"op_id": op_id, "supported": sorted(ISP_REFCOUNT_OPS)},
+        )
+    return family
+
+
+def build_isp_pool_refcount_url(
+    base_url: str,
+    *,
+    family: str,
+    key: str,
+    page: int | str = 1,
+    size: int | str = 10,
+) -> str:
+    """拼接 ISP 池引用计数查询 URL（key 统一规范化为带族前缀的池名）。"""
+    family = _validate_family(family)
+    normalized_key = _normalize_entry_id(family, key)
+    page = _validate_positive_int("page", page)
+    size = _validate_positive_int("size", size)
+    query = urlencode(
+        {
+            "module": ISP_REFCOUNT_MODULES[family],
+            "key": normalized_key,
+            "page": page,
+            "size": size,
+        }
+    )
+    return f"{normalize_base_url(base_url)}{REFCOUNT_PATH}?{query}"
+
+
+def _parse_expect_total(expect_total: Any) -> int | None:
+    if expect_total is None:
+        return None
+    try:
+        return int(expect_total)
+    except (TypeError, ValueError) as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "expect_total must be an integer.",
+            {"field": "expect_total", "value": expect_total},
+        ) from exc
+
+
+def build_isp_pool_refcount_dry_run(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    key: str,
+    page: int | str = 1,
+    size: int | str = 10,
+    expect_total: int | str | None = None,
+    verify_tls: bool = False,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    family = _refcount_family(op_id)
+    expected = _parse_expect_total(expect_total)
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "GET",
+            "url": build_isp_pool_refcount_url(
+                base_url, family=family, key=key, page=page, size=size
+            ),
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "payload": None,
+        },
+        "module": ISP_REFCOUNT_MODULES[family],
+        "key": _normalize_entry_id(family, key),
+        "expect_total": expected,
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_isp_pool_refcount(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    key: str,
+    page: int | str = 1,
+    size: int | str = 10,
+    expect_total: int | str | None = None,
+    verify_tls: bool = False,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """查询 ISP 池引用计数，把 total/counts/referers 提到 data 顶层。
+
+    expect_total 是真实断言：total 不等于期望值即抛 RUNNER_STATE_MISMATCH。
+    """
+    family = _refcount_family(op_id)
+    module = ISP_REFCOUNT_MODULES[family]
+    normalized_key = _normalize_entry_id(family, key)
+    expected = _parse_expect_total(expect_total)
+    url = build_isp_pool_refcount_url(
+        base_url, family=family, key=normalized_key, page=page, size=size
+    )
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    session_value = str(session_payload["session_value"])
+    header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
+    headers = {"Content-Type": "application/json", auth_header: header_value}
+    status_code, response_payload, _text = request_json(
+        "GET",
+        url,
+        headers=headers,
+        json_payload=None,
+        timeout=timeout,
+        verify_tls=verify_tls,
+    )
+    if status_code not in GET_SUCCESS_STATUS:
+        raise_if_device_session_rejected(status_code, response_payload)
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "ISP address-pool reference-count query did not return a success status.",
+            {
+                "op_id": op_id,
+                "status_code": status_code,
+                "err_code": response_payload.get("errCode"),
+                "err_msg": response_payload.get("errMsg") or response_payload.get("message"),
+                "response_keys": sorted(response_payload.keys()),
+            },
+        )
+    inner = response_payload.get("data")
+    inner = inner if isinstance(inner, dict) else {}
+    total = int(inner.get("total") or 0)
+    counts = inner.get("counts") or []
+    referers = inner.get("vals") or []
+    if expected is not None and total != expected:
+        raise RunnerError(
+            "RUNNER_STATE_MISMATCH",
+            f"引用计数不符：期望 {expected}，实际 {total}。",
+            {"op_id": op_id, "module": module, "key": normalized_key, "expect_total": expected, "actual_total": total},
+        )
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "status_code": status_code,
+        "request": {
+            "method": "GET",
+            "path": REFCOUNT_PATH,
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+        },
+        "response": response_payload,
+        # 便捷字段（用例 success_condition 可直接断言 data.total / data.counts）
+        "module": module,
+        "key": normalized_key,
+        "total": total,
+        "counts": counts,
+        "referers": referers,
+    }
 
 
 def _request_url(

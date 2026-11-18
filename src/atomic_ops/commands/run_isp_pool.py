@@ -25,16 +25,19 @@ OP_IDS = {
     ("ipv4", "delete"): "fw_delete_isp_ippool",
     ("ipv4", "delete-batch"): "fw_delete_batch_isp_ippool",
     ("ipv4", "verify"): "fw_verify_isp_ippool",
+    ("ipv4", "refcount"): "fw_verify_isp_ippool_refcount",
     ("ipv6", "config"): "fw_config_isp_ip6pool",
     ("ipv6", "update"): "fw_update_isp_ip6pool",
     ("ipv6", "delete"): "fw_delete_isp_ip6pool",
     ("ipv6", "delete-batch"): "fw_delete_batch_isp_ip6pool",
     ("ipv6", "verify"): "fw_verify_isp_ip6pool",
+    ("ipv6", "refcount"): "fw_verify_isp_ip6pool_refcount",
 }
 
 
 def build_subtree(family: str) -> tuple[CommandSpec, ...]:
     family_label = "IPv4" if family == "ipv4" else "IPv6"
+    module = "ippool" if family == "ipv4" else "ip6pool"
     return (
         CommandSpec(
             name="config",
@@ -70,6 +73,16 @@ def build_subtree(family: str) -> tuple[CommandSpec, ...]:
             description=f"Query NGFW {family_label} ISP address pools through type=7.",
             handler=partial(_run_isp_pool, family=family, action="verify"),
             add_args=_add_verify_args,
+        ),
+        CommandSpec(
+            name="refcount",
+            help=f"Query {family_label} ISP address-pool reference count.",
+            description=(
+                f"GET /api/v1/refcount?module={module}&key=<prefixed pool name> "
+                "(total/counts/referers)."
+            ),
+            handler=partial(_run_isp_pool_refcount, family=family),
+            add_args=_add_refcount_args,
         ),
     )
 
@@ -136,6 +149,59 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
         "--expect-substring",
         help="Optional substring that must appear in the JSON-serialized filtered response; mismatch raises STATE_MISMATCH.",
     )
+
+
+def _add_refcount_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="ISP address-pool name; raw or IPV4_ISP/IPV6_ISP prefixed (normalized to the prefixed key).",
+    )
+    parser.add_argument("--page", type=int, default=1, help="Paginated referrer page.")
+    parser.add_argument("--size", type=int, default=10, help="Paginated referrer page size.")
+    parser.add_argument(
+        "--expect-total",
+        type=int,
+        default=None,
+        help="Assert the reference total equals N (mismatch -> RUNNER_STATE_MISMATCH).",
+    )
+
+
+def _run_isp_pool_refcount(args: argparse.Namespace, *, family: str) -> int:
+    from atomic_ops.runner.isp_pool import (
+        build_isp_pool_refcount_dry_run,
+        execute_isp_pool_refcount,
+    )
+
+    op_id = OP_IDS[(family, "refcount")]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        params = dict(
+            op_id=op_id,
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            auth_header=ctx.get("auth_header", "Authorization"),
+            key=getattr(args, "name"),
+            page=int(getattr(args, "page", 1) or 1),
+            size=int(getattr(args, "size", 10) or 10),
+            expect_total=getattr(args, "expect_total", None),
+            verify_tls=bool(ctx.get("verify_tls")),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        result = (
+            build_isp_pool_refcount_dry_run(**params)
+            if not ctx.get("execute")
+            else execute_isp_pool_refcount(**params)
+        )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _run_isp_pool(args: argparse.Namespace, *, family: str, action: str) -> int:

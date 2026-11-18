@@ -1,0 +1,92 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_ip6pool_refcount
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_isp_ip6pool_refcount
+description: Query an IPv6 ISP pool's reference count through /api/v1/refcount?module=ip6pool.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_ip6pool_refcount for this operation.
+  name:
+    type: string
+    required: true
+    description: >-
+      ISP pool name, raw or IPV6_ISP-prefixed; the runner normalizes it to the
+      prefixed key IPV6_ISP<name> because the bare name may match another pool.
+  page:
+    type: int
+    required: false
+    description: Positive page number for the referrer list.
+  size:
+    type: int
+    required: false
+    description: Positive page size for the referrer list.
+  expect_total:
+    type: int
+    required: false
+    description: Optional assertion on the reference total; a mismatch raises RUNNER_STATE_MISMATCH.
+  params:
+    type: json
+    required: true
+    description: Reference-count query envelope; GET sends no JSON body.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: isp_ip6pool_refcount
+  name: IPV6_ISPgouhonglin
+  page: 1
+  size: 10
+  expect_total: 1
+  params: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    response_ref: "<isp-ip6pool-refcount-response-ref>"
+    total: 0
+    counts: []
+    referers: []
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: isp_ip6pool_refcount_returns_referrers
+      input_ref: "<isp-ip6pool-refcount-response-ref>"
+      expected_result: >-
+        The device returns total, counts grouped by referrer module (for an
+        ISP route, module ip6isproute) and vals entries with id,
+        refence_module, aliases and count; total is 0 with null counts/vals
+        when the pool is unreferenced.
+  summary_ref: "<isp-ip6pool-refcount-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The named IPv6 ISP address pool exists.
+postconditions:
+  - Reference count and referrer details are available to the caller.
+tags:
+  - firewall
+  - capacity
+  - ip6pool
+  - isp
+  - isp_ip6pool
+  - refcount
+  - verification
+aliases:
+  - isp-ip6pool-refcount
+since_version: "1.24.0"
