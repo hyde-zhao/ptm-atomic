@@ -3621,6 +3621,262 @@ IPV6_POLICY_KEYWORD = "后台加载IPv6控制策略成功(system:0)"
 SYSTEM_LOG_KEYWORDS = (IPV4_POLICY_KEYWORD, IPV6_POLICY_KEYWORD)
 
 
+# ── ISP 后端只读校验：etcd / FRR FIB / 内核路由（2026-11-18）─────────────
+# 用户补充口径（isp_op补充.txt，SSH root 后台）：ISP 地址库配置保存在 etcd 的
+# /vnf-agent/vpp1/config/vpp/v1/ippool/<name>（另有 .../refcnt/ippool/<name>
+# 引用计数键），而 **ISP 路由配置不在 etcd**；生效路由分别从 FRR
+# （vtysh "show ip fib"）和内核（ip r）观察。
+# 非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin，且 127.0.0.1:2379 需要 etcd
+# 用户名口令，故 etcd 查询沿用 iplink/NAT 族的全路径 + HTTPS(23790) + 客户端证书。
+# 2026-11-18 实测于 10.113.55.63 (V6R01C03SPC200B001)：三条命令均 rc=0，etcd
+# 键列表与 ChinaMobile 值（type=ISP, config_source=18, ranges 为整数起止）与
+# 用户补充完全一致；vtysh -c "show ip fib" 与 ip r 均返回路由表。
+_ISP_ETCD_PREFIX = (
+    "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 "
+    "--cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem "
+    "--key=/appdata/etc/etcdcerts/etcd-client-key.pem get "
+)
+ISP_ETCD_KEYS_COMMAND = _ISP_ETCD_PREFIX + "--keys-only --prefix / | grep ippool"
+ISP_ETCD_VALUE_COMMAND_TEMPLATE = (
+    _ISP_ETCD_PREFIX + "--print-value-only /vnf-agent/vpp1/config/vpp/v1/ippool/{{name}}"
+)
+ISP_ETCD_VALUE_MARKER = "===ISP_POOL_VALUE==="
+ISP_ETCD_SUCCESS_PATTERN = r"ippool"
+ISP_ROUTE_FRR_COMMAND = '/opt/dbappsecurity/bin/vtysh -c "show ip fib"'
+ISP_ROUTE_FRR_SUCCESS_PATTERN = r"(?s).*"
+ISP_ROUTE_STATS_COMMAND = "ip r"
+ISP_ROUTE_STATS_SUCCESS_PATTERN = r"(?s).*"
+
+
+def _validate_isp_pool_name_for_ssh(name: str) -> str:
+    value = str(name or "").strip()
+    # 与 runner/isp_pool.py 的池名规则保持一致；同时保证可安全拼接进 etcd key。
+    if not re.fullmatch(r"[A-Za-z0-9一-鿿._-]{1,31}", value) or value in {".", ".."}:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ISP address-pool name must be 1-31 chars of letters, digits, Chinese, hyphen, underscore or dot.",
+            {"name": name},
+        )
+    return value
+
+
+def _normalize_optional_isp_name(name: str | None) -> str | None:
+    """空串/纯空白视为未指定；非空值按池名规则校验。"""
+    if name is None:
+        return None
+    value = str(name).strip()
+    return _validate_isp_pool_name_for_ssh(value) if value else None
+
+
+def _isp_etcd_command(name: str | None) -> str:
+    """列出 ippool 键；给了 name 时再追加该地址库的 etcd 值查询。"""
+    if not name:
+        return ISP_ETCD_KEYS_COMMAND
+    normalized = _validate_isp_pool_name_for_ssh(name)
+    value_command = render_command(ISP_ETCD_VALUE_COMMAND_TEMPLATE, {"name": normalized})
+    return f"{ISP_ETCD_KEYS_COMMAND}; echo '{ISP_ETCD_VALUE_MARKER}'; {value_command}"
+
+
+def _build_isp_shell_dry_run(
+    *,
+    op_id: str,
+    command: str,
+    success_pattern: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+    name: str | None = None,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file, default="root")
+    payload: dict[str, Any] = {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": success_pattern,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+    if name is not None:
+        payload["name"] = name
+    return payload
+
+
+def _execute_isp_shell(
+    *,
+    op_id: str,
+    command: str,
+    success_pattern: str,
+    stdout_ref_label: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+    name: str | None = None,
+) -> dict[str, Any]:
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=success_pattern,
+        result_key="output_raw",
+        stdout_ref_label=stdout_ref_label,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    if name is not None:
+        result["name"] = _validate_isp_pool_name_for_ssh(name)
+    return _apply_expect_substring(
+        result,
+        result_key="output_raw",
+        op_id=op_id,
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_isp_route_fib_dry_run(**kwargs: Any) -> dict[str, Any]:
+    kwargs["name"] = _normalize_optional_isp_name(kwargs.get("name"))
+    command = _isp_etcd_command(kwargs["name"])
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_fib",
+        command=command,
+        success_pattern=ISP_ETCD_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_fib(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    name: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    name = _normalize_optional_isp_name(name)
+    command = _isp_etcd_command(name)
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_fib",
+        command=command,
+        success_pattern=ISP_ETCD_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+        name=name,
+    )
+
+
+def build_verify_isp_route_frr_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_frr",
+        command=ISP_ROUTE_FRR_COMMAND,
+        success_pattern=ISP_ROUTE_FRR_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_frr(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_frr",
+        command=ISP_ROUTE_FRR_COMMAND,
+        success_pattern=ISP_ROUTE_FRR_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-frr-fib-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+
+
+def build_verify_isp_route_stats_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_stats",
+        command=ISP_ROUTE_STATS_COMMAND,
+        success_pattern=ISP_ROUTE_STATS_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_stats(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_stats",
+        command=ISP_ROUTE_STATS_COMMAND,
+        success_pattern=ISP_ROUTE_STATS_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-kernel-route-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+
 
 # ── IP-MAC 绑定实测查询（2026-11-10）────────────────────────────────────────
 

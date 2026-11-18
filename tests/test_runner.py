@@ -11053,5 +11053,164 @@ class IspCliDryRunTests(unittest.TestCase):
         )
 
 
+class IspBackendVerifyTests(unittest.TestCase):
+    """ISP backend read-only ops: etcd keys/values, FRR FIB and kernel routes."""
+
+    BASE = "https://192.0.2.1"
+
+    def _write_session(self, tmp: str) -> Path:
+        session_file = Path(tmp) / "session.json"
+        write_session_file(
+            session_file,
+            base_url=self.BASE,
+            username="admin",
+            session_value="abc123",
+            source_op_id="fw_login_web_management",
+        )
+        return session_file
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "cli", *argv]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _execute(self, func_name: str, stdout: str, **extra: object) -> dict:
+        from atomic_ops.runner import ssh
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            with patch.object(
+                ssh,
+                "_run_shell_command",
+                return_value=SimpleNamespace(stdout=stdout, stderr="", exit_code=0),
+            ), patch.dict(os.environ, {"PTM_TEST_ISP_CRED": "dummy"}):
+                return getattr(ssh, func_name)(
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    transport="ssh",
+                    host=None,
+                    port=None,
+                    username="root",
+                    credential_env="PTM_TEST_ISP_CRED",
+                    timeout=10.0,
+                    **extra,
+                )
+
+    def test_fib_dry_run_lists_etcd_keys_by_default(self) -> None:
+        payload = self._dry_run(["verify-isp-route-fib"])
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_fib")
+        data = payload["data"]
+        self.assertEqual(data["request"]["username"], "root")
+        command = data["request"]["command"]
+        self.assertIn("--keys-only --prefix / | grep ippool", command)
+        self.assertNotIn("--print-value-only", command)
+        self.assertNotIn("name", data)
+
+    def test_fib_dry_run_with_name_appends_value_query(self) -> None:
+        payload = self._dry_run(["verify-isp-route-fib", "--name", "ChinaMobile"])
+        command = payload["data"]["request"]["command"]
+        self.assertIn("===ISP_POOL_VALUE===", command)
+        self.assertIn(
+            "--print-value-only /vnf-agent/vpp1/config/vpp/v1/ippool/ChinaMobile", command
+        )
+        self.assertEqual(payload["data"]["name"], "ChinaMobile")
+
+    def test_fib_dry_run_rejects_unsafe_name(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "cli",
+                    "verify-isp-route-fib",
+                    "--name",
+                    "bad/name",
+                ]
+            )
+        self.assertEqual(exit_code, 49)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_frr_and_stats_dry_run_commands(self) -> None:
+        frr = self._dry_run(["verify-isp-route-frr"])
+        self.assertEqual(frr["op_id"], "fw_verify_isp_route_frr")
+        self.assertEqual(
+            frr["data"]["request"]["command"],
+            '/opt/dbappsecurity/bin/vtysh -c "show ip fib"',
+        )
+        stats = self._dry_run(["verify-isp-route-stats"])
+        self.assertEqual(stats["op_id"], "fw_verify_isp_route_stats")
+        self.assertEqual(stats["data"]["request"]["command"], "ip r")
+        self.assertEqual(stats["data"]["request"]["username"], "root")
+
+    def test_fib_execute_reads_keys_and_value(self) -> None:
+        stdout = "\n".join(
+            [
+                "/vnf-agent/vpp1/config/vpp/v1/ippool/ChinaMobile",
+                "/vnf-agent/vpp1/config/vpp/v1/refcnt/ippool/ChinaMobile",
+                "===ISP_POOL_VALUE===",
+                '{ "name": "ChinaMobile","type": "ISP","config_source": 18}',
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_fib",
+            stdout,
+            name="ChinaMobile",
+            expect_substring='"config_source": 18',
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["name"], "ChinaMobile")
+        self.assertIn("--keys-only --prefix / | grep ippool", result["request"]["command"])
+        self.assertIn("===ISP_POOL_VALUE===", result["output_raw"])
+
+    def test_fib_execute_fails_when_no_ippool_key_is_returned(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute("execute_verify_isp_route_fib", "no such key")
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_frr_execute_returns_fib_output(self) -> None:
+        result = self._execute(
+            "execute_verify_isp_route_frr",
+            "Codes: K - kernel route\nS>* 192.168.201.0/24 [1/0] via 10.1.1.2",
+            expect_substring="192.168.201.0/24",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertIn("192.168.201.0/24", result["output_raw"])
+
+    def test_stats_execute_returns_kernel_routes(self) -> None:
+        result = self._execute(
+            "execute_verify_isp_route_stats",
+            "192.168.201.0/24 via 10.1.1.2 dev GE0_2 proto 196 metric 20",
+            expect_substring="dev GE0_2",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertIn("dev GE0_2", result["output_raw"])
+
+    def test_stats_execute_mismatch_raises_state_mismatch(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute(
+                "execute_verify_isp_route_stats",
+                "1.1.1.0/24 dev HA proto kernel scope link",
+                expect_substring="203.0.113.0/24",
+            )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+
 if __name__ == "__main__":
     unittest.main()

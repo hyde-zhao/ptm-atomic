@@ -1,0 +1,88 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_route_fib
+device_type: fw
+transport: ssh
+description: >-
+  List ISP address-library etcd keys over SSH/Telnet; optionally read one
+  library value; routes are not in etcd.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because etcdctl requires root privileges.
+  name:
+    type: string
+    required: false
+    description: >-
+      Optional ISP address-library name; when given, the runner also reads the
+      etcd value at /vnf-agent/vpp1/config/vpp/v1/ippool/<name>. Without it,
+      only the ippool key list is returned.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  name: ""
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    output_raw: "<isp-etcd-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: isp_etcd_keys_returned
+      input_ref: "<isp-etcd-raw-ref>"
+      expected_result: >-
+        The device returns the etcd config and refcnt keys under
+        /vnf-agent/vpp1/config/vpp/v1/ippool/ and, when name is supplied, the
+        JSON value with name, desc, refcnt, type ISP, config_source and
+        integer-encoded ranges.
+  summary_ref: "<isp-etcd-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via the runner credential env var.
+  - The etcdctl binary is available at /opt/dbappsecurity/bin/etcdctl.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo or etcd.
+tags:
+  - firewall
+  - isp
+  - isp_route
+  - etcd
+  - verification
+  - cli
+aliases:
+  - isp-route-fib
+  - isp-etcd
+since_version: "1.24.0"

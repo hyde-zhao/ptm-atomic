@@ -308,6 +308,30 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_ippool_args,
         ),
         CommandSpec(
+            name="verify-isp-route-fib",
+            help="Query the ISP address-library backend etcd keys and value over SSH (etcdctl get .../v1/ippool/...).",
+            description=(
+                "List the etcd ippool keys (config and refcnt) and optionally read one ISP address "
+                "library value; ISP route configuration itself is not stored in etcd."
+            ),
+            handler=_run_verify_isp_route_fib,
+            add_args=_add_verify_isp_route_fib_args,
+        ),
+        CommandSpec(
+            name="verify-isp-route-frr",
+            help="Query the effective FRR FIB over SSH (vtysh -c 'show ip fib').",
+            description="Read the FRR forwarding table and optionally assert a route substring.",
+            handler=_run_verify_isp_route_frr,
+            add_args=_add_verify_isp_route_shell_args,
+        ),
+        CommandSpec(
+            name="verify-isp-route-stats",
+            help="Query the kernel routing table over SSH (ip r).",
+            description="Read the kernel routes and optionally assert a route substring.",
+            handler=_run_verify_isp_route_stats,
+            add_args=_add_verify_isp_route_shell_args,
+        ),
+        CommandSpec(
             name="verify-ipmac-etcd",
             help="Query the IP-MAC binding backend etcd table over SSH/Telnet (etcdctl get .../v1/ipmacbilist).",
             description="Read the IP-MAC binding backend etcd table and optionally assert a substring.",
@@ -1883,6 +1907,40 @@ def _add_verify_ippool_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_verify_isp_route_fib_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--name",
+        default=None,
+        help=(
+            "Optional ISP address-pool name; when given, the runner also reads the etcd value at "
+            ".../v1/ippool/<name>. Without it only the ippool key list is returned."
+        ),
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _add_verify_isp_route_shell_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vtysh/ip require root privileges).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
+    )
+
+
 def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:
     _add_transport_args(parser)
     parser.add_argument(
@@ -2152,6 +2210,98 @@ def _run_verify_ippool_etcd(args: argparse.Namespace) -> int:
 
 def _run_verify_ippool_vpp(args: argparse.Namespace) -> int:
     return _run_verify_ippool_family(args, "vpp")
+
+
+def _run_verify_isp_route_fib(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_isp_route_fib_dry_run,
+        execute_verify_isp_route_fib,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            username=username,
+            name=getattr(args, "name", None),
+            expect_substring=getattr(args, "expect_substring", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_verify_isp_route_fib_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_isp_route_fib(credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_isp_route_shell(args: argparse.Namespace, kind: str) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_isp_route_frr_dry_run,
+        execute_verify_isp_route_frr,
+        build_verify_isp_route_stats_dry_run,
+        execute_verify_isp_route_stats,
+    )
+
+    funcs = {
+        "frr": (build_verify_isp_route_frr_dry_run, execute_verify_isp_route_frr),
+        "stats": (build_verify_isp_route_stats_dry_run, execute_verify_isp_route_stats),
+    }
+    build_fn, execute_fn = funcs[kind]
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            username=username,
+            expect_substring=getattr(args, "expect_substring", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_fn(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_fn(credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_isp_route_frr(args: argparse.Namespace) -> int:
+    return _run_verify_isp_route_shell(args, "frr")
+
+
+def _run_verify_isp_route_stats(args: argparse.Namespace) -> int:
+    return _run_verify_isp_route_shell(args, "stats")
 
 
 def _run_verify_dns_resolution(args: argparse.Namespace) -> int:

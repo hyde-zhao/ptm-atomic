@@ -88,6 +88,24 @@ VERSION_STDOUT = "NGFW version v5.0 build 20260101"
 
 SHELL_STDOUT = "arbitrary shell output 2249"
 
+ISP_ETCD_STDOUT = "\n".join(
+    [
+        "/vnf-agent/vpp1/config/vpp/v1/ippool/ChinaMobile",
+        "/vnf-agent/vpp1/config/vpp/v1/refcnt/ippool/ChinaMobile",
+        "===ISP_POOL_VALUE===",
+        '{ "name": "ChinaMobile","type": "ISP","config_source": 18,"ranges": [{"start":612368384,"end":616562687}]}',
+    ]
+)
+
+ISP_FRR_STDOUT = "\n".join(
+    [
+        "Codes: K - kernel route, C - connected, S - static",
+        "S>* 192.168.201.0/24 [1/0] via 10.1.1.2, GE0_2, weight 1",
+    ]
+)
+
+ISP_STATS_STDOUT = "192.168.201.0/24 via 10.1.1.2 dev GE0_2 proto 196 metric 20"
+
 DNS_STDOUT = "64 bytes from 110.242.68.66: icmp_seq=1 ttl=52 time=12.3 ms"
 
 VPP_ZONE_STDOUT = "Name  Idx  Interface\ntrust-zone  0  port1"
@@ -221,6 +239,27 @@ OPS = (
         "build_verify_abf_policy_dry_run",
         {**_SHELL_KWARGS, "username": "root", "policy_route_id": 1, "policy_type": "ipv4"},
         ABF_POLICY_STDOUT,
+    ),
+    (
+        "fw_verify_isp_route_fib",
+        "execute_verify_isp_route_fib",
+        "build_verify_isp_route_fib_dry_run",
+        {**_SHELL_KWARGS, "name": "ChinaMobile", "expect_substring": "config_source"},
+        ISP_ETCD_STDOUT,
+    ),
+    (
+        "fw_verify_isp_route_frr",
+        "execute_verify_isp_route_frr",
+        "build_verify_isp_route_frr_dry_run",
+        {**_SHELL_KWARGS, "expect_substring": "Codes"},
+        ISP_FRR_STDOUT,
+    ),
+    (
+        "fw_verify_isp_route_stats",
+        "execute_verify_isp_route_stats",
+        "build_verify_isp_route_stats_dry_run",
+        {**_SHELL_KWARGS, "expect_substring": "via"},
+        ISP_STATS_STDOUT,
     ),
 )
 

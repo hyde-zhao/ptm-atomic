@@ -1,0 +1,76 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_route_stats
+device_type: fw
+transport: ssh
+description: >-
+  Query the kernel routing table over SSH/Telnet with ip r to observe the
+  routes that are effective in the kernel.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because the kernel routing table requires root privileges.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    output_raw: "<isp-kernel-route-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: kernel_routes_returned
+      input_ref: "<isp-kernel-route-raw-ref>"
+      expected_result: >-
+        The device returns the kernel routing table from ip r, including the
+        destination, gateway or device and the protocol/metric fields.
+  summary_ref: "<isp-kernel-route-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via the runner credential env var.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo or device.
+tags:
+  - firewall
+  - isp
+  - isp_route
+  - kernel
+  - verification
+  - cli
+aliases:
+  - isp-route-stats
+since_version: "1.24.0"
