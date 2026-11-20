@@ -195,6 +195,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # run-20260921-190022 实测 3 条：028/029/030）。反例 eIntfisRefed（被引用）
     # 是**另一个 errCode**，不在 RESOURCE_NOT_FOUND_ERR_CODES 内，仍判真失败。
     "fw_delete_interface": frozenset({"RESOURCE_NOT_FOUND"}),
+    # IP-Link 族删除（2026-11-20 实测补）：用例清理步删掉 IP-Link 后，创建步的
+    # 回滚（fw_config_iplink -> inverse_op fw_delete_iplink）再删一次，设备答
+    # 400 eRequestParam「Couldn't found sub6_17217 from DB」——与 NAT 删除族同码同文案。
+    # 此前 iplink.py 未接入归一，致回滚恒报 CLEANUP_FAILED 假阳性
+    # （链路探测 run-20261120-105423 实测：PC-IPLINK-02-06）。
+    "fw_delete_iplink": frozenset({"RESOURCE_NOT_FOUND"}),
+    "fw_delete_iplink_group": frozenset({"RESOURCE_NOT_FOUND"}),
     # 400 eRequestParam「Couldn't found obj-dom-边界-030 from DB」（r3 探针实测）；『不存在』回显 9 条
     "fw_delete_domainpool": frozenset({"RESOURCE_NOT_FOUND"}),
     # 对象族删除同构（本域『不存在』回显 0 条；首轮计入的 25 条属 D1「type 注入阻塞」）
