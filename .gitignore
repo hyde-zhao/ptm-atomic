@@ -62,3 +62,7 @@ session.json
 
 # Generated device-case run reports
 out/
+
+# CI 缓存与测试报告
+.uv-cache/
+report.xml

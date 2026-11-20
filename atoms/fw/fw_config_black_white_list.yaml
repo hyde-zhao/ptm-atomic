@@ -1,87 +1,161 @@
 schema_version: "1.1"
 op_id: fw_config_black_white_list
 device_type: fw
-description: Define list entry configuration contract for NGFW capacity operations.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_black_white_list
+description: Create, update, delete, clear, enable/disable, or globally toggle NGFW black/white/domain list entries.
 parameters:
-  state_ref:
-    type: string
-    required: false
-    description: Non-sensitive state reference from an external orchestrator.
   session_ref:
     type: string
     required: false
-    description: Non-sensitive session reference from an external orchestrator.
+    description: Non-sensitive session reference from the runner session file.
   config_domain:
     type: string
     required: true
-    description: Must be black_white_list for this operation.
-  params:
-    type: json
-    required: true
-    description: List configuration object with required domain fields.
-  idempotency_key:
+    description: Must be black_white_list.
+  list_type:
     type: string
     required: true
-    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+    description: black, white, or domain.
+  action:
+    type: string
+    required: true
+    description: create, update, delete, enable, disable, clear, or global.
+  family:
+    type: string
+    required: false
+    description: ipv4, ipv6, mac, or domain.
+  entry_id:
+    type: string
+    required: false
+    description: Numeric id for black/DNS update/delete; whitelist delete uses name.
+  name:
+    type: string
+    required: false
+    description: Whitelist name (required for white create/update/delete).
+  names:
+    type: list
+    required: false
+    description: >-
+      Whitelist names for action=clear (POST /api/v1/batch). When omitted, the
+      runner queries all whitelist names first and deletes them in one batch.
+  src_addr:
+    type: string
+    required: false
+    description: Source IP/MAC/object for blacklist.
+  dst_addr:
+    type: string
+    required: false
+    description: Destination IP/MAC/object for blacklist.
+  s_addrs:
+    type: list
+    required: false
+    description: Whitelist source address array.
+  d_addrs:
+    type: list
+    required: false
+    description: Whitelist destination address array.
+  domain_name:
+    type: string
+    required: false
+    description: DNS blacklist domain name.
+  domain_action:
+    type: int
+    required: false
+    description: DNS action; verified values 1/2.
+  des:
+    type: string
+    required: false
+    description: DNS description (field name is des).
+  desc:
+    type: string
+    required: false
+    description: IP/MAC/white description.
+  lifespan:
+    type: int
+    required: false
+    description: 0 permanent, 5s, or up to 2592000 seconds.
+  enable:
+    type: bool
+    required: false
+    description: Entry/global enable state.
+  proto:
+    type: int
+    required: false
+    description: Protocol number when is_choose_service=true.
+  port:
+    type: json
+    required: false
+    description: Port object {s_start,s_end,d_start,d_end}.
+  is_choose_service:
+    type: bool
+    required: false
+    description: Enable service matching.
+  s_is_domain:
+    type: bool
+    required: false
+    description: Source is a domain/object reference.
+  d_is_domain:
+    type: bool
+    required: false
+    description: Destination is a domain/object reference.
+  s_is_mac:
+    type: bool
+    required: false
+    description: Source is MAC.
+  d_is_mac:
+    type: bool
+    required: false
+    description: Destination is MAC.
 inputs:
-  state_ref: "<state-ref>"
-  session_ref: "<session-ref>"
   config_domain: black_white_list
-  params:
-    list_type: allow_list
-    entry_ref: "<entry-ref>"
-    action: permit
-    scope_ref: "<scope-ref>"
-  idempotency_key: "<idempotency-key>"
+  list_type: black
+  action: create
+  family: ipv4
+side_effect: configuration
 returns:
   status: success
   data:
-    config_result:
-      status: succeeded
-      config_domain: black_white_list
-      applied_ref: "<list-config-result-ref>"
-    state_ref: "<state-ref>"
-    state_status: valid
-    expires_at: null
-    manual_handling_ref: "<manual-handling-ref>"
+    entry_id: 0
+    entry_name: ""
+    response_ref: "<blacklist-config-result-ref>"
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
-idempotent: true
+idempotent: false
+rollback_strategy:
+  # 同 op 多 action 的族：删除仍是本 op 的 action=delete，不存在独立的 fw_delete_*。
+  # type 保持 manual_required —— 框架不自动逆删（黑名单清空必须走 batch 批量删除，
+  # 见 adapters/ngfw/default.yaml 的 P0-3 警告），由用例末尾显式清理步骤承担。
+  # 本块存在的目的是给 op_mapper.resolve_id 提供 id_source/id_field 口径，
+  # 让用例的 ${STEP-N.id} 能解析到创建返回的条目 id。
+  type: manual_required
+  required_inputs:
+    - entry_id
+  id_source: response
+  id_field: entry_id
+  notes: >-
+    entry_id 取自 POST /api/v1/{black,whitelist,domainBlackList} 响应的 val.id；
+    runner 已把它同时放在 envelope 顶层与 data 内。白名单删除按 name、黑名单/域名
+    按 entry_id 下发 DELETE。
+dry_run_supported: true
+risk_level: high
 timeout_ms: 30000
 error_types:
   - NONE
-  - STATE_INVALID
   - VALIDATION_FAILED
-  - GATE_MISSING
   - CONFIG_REJECTED
   - DEVICE_UNREACHABLE
-  - UNKNOWN_ERROR
-risk:
-  level: high
-  categories:
-    - configuration
-    - capacity_domain
-gate:
-  required: true
-  reason: List changes can affect access decisions and require review.
-  approver_role: change_reviewer
-  evidence_required:
-    - approved_change_record
-    - state_reference
-    - parameter_digest
+  - UNSUPPORTED
 preconditions:
-  - External orchestration holds a valid state_ref or session_ref.
-  - Gate evidence exists before this high-risk configuration contract is used.
+  - A valid session reference exists.
+  - DNS global switch is enabled for DNS entries.
 postconditions:
-  - Configuration result and diagnostic references are available to the caller.
+  - Configuration result and entry id/name are available.
 tags:
   - firewall
-  - capacity
   - black_white_list
   - configuration
 aliases:
   - blacklist
   - whitelist
-  - url-filter
-  - url-filtering
-since_version: "1.1.0"
+  - dns-blacklist
+since_version: "1.10.0"

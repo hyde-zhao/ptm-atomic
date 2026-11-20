@@ -1,0 +1,106 @@
+schema_version: "1.1"
+op_id: fw_verify_black_white_list_log
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_black_white_list_log
+description: Query NGFW black/white hit logs or DNS blacklist logs and assert result counts.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from the runner session file.
+  list_type:
+    type: string
+    required: true
+    description: black, white, or domain.
+  timetype:
+    type: string
+    required: false
+    description: Log time window understood by the device, e.g. 24h or absolute.
+  gid:
+    type: int
+    required: false
+    description: DNS log group id (list_type=domain), default 1.
+  page:
+    type: int
+    required: false
+    description: Page number, default 1.
+  size:
+    type: int
+    required: false
+    description: Page size, default 50.
+  log_type:
+    type: int
+    required: false
+    description: >-
+      Response type field. 0=whitelist, 1=blacklist (verified 2026-11-04).
+      Defaults from list_type; only used for black/white.
+  entry_id:
+    type: string
+    required: false
+    description: Log entry ID filter.
+  src_addr:
+    type: string
+    required: false
+    description: Source address/name filter (s_addr for wblistlog, sip for DNS log).
+  dst_addr:
+    type: string
+    required: false
+    description: Destination address/name filter (d_addr for wblistlog, dip for DNS log).
+  domain_name:
+    type: string
+    required: false
+    description: DNS log domain filter.
+  min_count:
+    type: int
+    required: false
+    description: Require at least this many matched entries.
+  expected_count:
+    type: int
+    required: false
+    description: Require exactly this many matched entries.
+  fail_on_empty:
+    type: bool
+    required: false
+    description: Raise NOT_FOUND when no entry matches.
+inputs:
+  list_type: black
+  timetype: 24h
+  page: 1
+  size: 50
+  log_type: 1
+side_effect: observation
+returns:
+  status: success
+  data:
+    list_type: black
+    type: "1"
+    count: 9
+    matched_count: 3
+    entries: []
+    passed: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - NOT_FOUND
+preconditions:
+  - A valid session reference exists.
+postconditions:
+  - Matched log entries and pass/fail status are available.
+tags:
+  - firewall
+  - black_white_list
+  - log
+  - verification
+aliases:
+  - blacklist-log
+  - whitelist-log
+  - dns-blacklist-log
+since_version: "1.10.0"

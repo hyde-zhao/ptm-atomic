@@ -1,0 +1,110 @@
+schema_version: "1.1"
+op_id: fw_config_system_time
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_system_time
+description: Set NGFW system time through PUT /api/v1/systime.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be system_time for this operation.
+  date:
+    type: string
+    required: false
+    description: Target date in YYYY-MM-DD form for manual mode; requires time unless offset_seconds is used.
+  time:
+    type: string
+    required: false
+    description: Target time in HH:MM:SS form for manual mode; requires date unless offset_seconds is used.
+  offset_seconds:
+    type: int
+    required: false
+    description: Resolve date/time from the runner-side UTC+8 (Beijing) clock plus this offset; 0 restores Beijing time. Mutually exclusive with date/time.
+  enable_ntp:
+    type: bool
+    required: false
+    description: Enable NTP automatic time sync instead of a manual clock; cannot be combined with date/time/offset_seconds.
+  ntp_main_server:
+    type: string
+    required: false
+    description: NTP main server stored with the setting (captured default 0.centos.pool.ntp.org).
+  ntp_interval:
+    type: int
+    required: false
+    description: NTP sync interval stored with the setting (captured default 10).
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: system_time
+  date: "2026-11-09"
+  time: "17:12:18"
+  enable_ntp: false
+  ntp_main_server: "0.centos.pool.ntp.org"
+  ntp_interval: 10
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: system_time
+      applied_ref: "<system-time-set-result-ref>"
+    requested_date: "2026-11-09"
+    requested_time: "17:12:18"
+    requested_enable: false
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: >-
+    The device clock is global. Restore it explicitly with fw_config_system_time
+    offset_seconds=0 (runner-side UTC+8 / Beijing time); cases MUST include that
+    restore step in their cleanup.
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - global_setting
+gate:
+  required: true
+  reason: Changing the system clock affects logging, certificates, sessions and HA timers.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - Callers must plan a restore step (offset_seconds=0) after the test.
+postconditions:
+  - The device clock is set to the requested date/time (manual mode) or NTP mode is enabled.
+  - A read-back through fw_verify_system_time confirms the applied value.
+tags:
+  - firewall
+  - system
+  - time
+  - configuration
+aliases:
+  - system-time-set
+  - set-system-time
+since_version: "1.4.0"

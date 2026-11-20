@@ -3,9 +3,10 @@
 package_id: ngfw_verification
 display_name: NGFW Capacity Verification
 description: Capacity verification contract operations for NGFW domains.
-version: "1.10.0"
+version: "1.17.0"
 operations:
   - fw_verify_interface
+  - fw_verify_interface_status
   - fw_verify_interface_pair
   - fw_verify_system_time
   - fw_verify_object
@@ -16,6 +17,7 @@ operations:
   - fw_verify_policy_route_hitcount
   - fw_verify_iplink
   - fw_verify_iplink_group
+  - fw_verify_collaboration_group
   - fw_verify_ospfv2_global
   - fw_verify_ospfv2_redistribution
   - fw_verify_ospfv2_network
@@ -36,6 +38,14 @@ operations:
   - fw_verify_nat_snat
   - fw_verify_nat_dnat
   - fw_verify_nat_static
+  - fw_verify_nat_snat_etcd
+  - fw_verify_nat_snat_vpp
+  - fw_verify_nat_snat_idpriv
+  - fw_verify_nat_dnat_idpriv
+  - fw_verify_nat_serverload_idpriv
+  - fw_verify_nat_static_idpriv
+  - fw_verify_nat_dnat_etcd
+  - fw_verify_nat_static_etcd
   - fw_verify_ipsec_policy
   - fw_verify_ipsec_port
   - fw_verify_ipsec_ikesa
@@ -51,6 +61,9 @@ operations:
   - fw_verify_servicepool_preset
   - fw_verify_servicepool_group
   - fw_verify_ippool_group
+  - fw_verify_ippool
+  - fw_verify_ippool_etcd
+  - fw_verify_ippool_vpp
   - fw_verify_ip6pool_group
   - fw_verify_timeobject
   - fw_verify_macpool
@@ -63,8 +76,10 @@ operations:
   - fw_verify_crl
   - fw_verify_dhcp_server
   - fw_verify_dhcp_static_ip
+  - fw_verify_dhcp_lease
   - fw_verify_dhcpv6_server
   - fw_verify_dhcpv6_static_ip
+  - fw_verify_dhcpv6_lease
   - fw_verify_ips_rule
   - fw_verify_ips_profile
   - fw_capture_ips_log
@@ -83,3 +98,14 @@ operations:
   - fw_verify_system_resource
   - fw_verify_capture_storage
   - fw_capture_system_log
+  - fw_query_system_log
+  - fw_verify_isp_ippool
+  - fw_verify_isp_ippool_refcount
+  - fw_verify_isp_ip6pool
+  - fw_verify_isp_ip6pool_refcount
+  - fw_verify_isp_route
+  - fw_verify_isp_route_fib
+  - fw_verify_isp_route_etcd
+  - fw_verify_isp_route_frr
+  - fw_verify_isp_route_stats
+  - fw_verify_isp_route_vpp

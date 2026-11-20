@@ -58,6 +58,11 @@ returns:
     passed: true
     tx_packets: 500
     rx_packets: 500
+    tx_bytes: 32000
+    rx_bytes: 32000
+    bytes_source: port_stats
+    stats_source: port_stats_fallback
+    baseline_applied: true
     loss: 0
     loss_ratio: 0
     max_loss: 0
@@ -92,6 +97,12 @@ error_types:
 preconditions:
   - The named TRex runtime stream is still running.
   - This operation is executed before tg_stop_traffic_stream.
+  - >-
+    Port counters are cumulative: tg_start_traffic_stream records a per-port
+    counter snapshot (port_stats_baseline) after clear_stats, and this operation
+    subtracts it (baseline_applied=true) so historical/background traffic does
+    not distort this round's tx/rx. Streams started before the baseline feature
+    (or without a snapshot) keep raw cumulative values (baseline_applied=false).
 postconditions:
   - TRex traffic runtime is not modified by the verification.
 tags:

@@ -1,0 +1,42 @@
+# 合并前门禁（2026-11-13）
+# 目标：MR/main 必须全量单测通过（与 ptm-team 同款策略，测试命令用本仓 tests/）。
+stages:
+  - test
+
+variables:
+  UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+default:
+  image: python:3.12
+  interruptible: true
+  cache:
+    key:
+      files:
+        - uv.lock
+    paths:
+      - .uv-cache/
+
+unit-tests:
+  stage: test
+  before_script:
+    - python -m pip install --quiet uv
+  script:
+    - find . -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+    - >
+      uv run --python 3.12 --with pytest --with pyyaml --with paramiko pytest
+      tests
+      -q --junitxml=report.xml
+  artifacts:
+    when: always
+    reports:
+      junit: report.xml
+    expire_in: 1 week
+  rules:
+    # 2026-11-17：GitLab Runner 暂未配置就绪，暂停合并前门禁（MR/main 均不触发）。
+    # 恢复方法：删除下面 `when: never` 行并取消注释原两条 if 规则。
+    # 合并前仍由本地 pytest 全量（1322 例）把关。
+    # - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # - if: '$CI_COMMIT_BRANCH == "main"'
+    - when: never

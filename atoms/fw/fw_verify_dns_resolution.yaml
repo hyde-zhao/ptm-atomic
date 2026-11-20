@@ -1,0 +1,129 @@
+schema_version: "1.1"
+op_id: fw_verify_dns_resolution
+device_type: fw
+transport: ssh
+description: Resolve a domain with the device python3 standard-library DNS client over SSH and verify the answer against expected IPs, rcode, or failure modes.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_dns_resolution
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url. Useful when the SSH target differs from the management host.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username used for the DNS query. Defaults to root because the python3 query runs in the Linux shell; the web session username (admin) lands in the FW CLI interactive shell where the query cannot execute.
+  domain:
+    type: string
+    required: true
+    description: Domain name to resolve, e.g. example.com.
+  server:
+    type: string
+    required: false
+    description: DNS server queried by the on-device UDP client (port 53). When omitted the first nameserver from the device /etc/resolv.conf is used. Use a local service address (e.g. 127.0.0.1 or a client-facing interface address) to exercise the on-device DNS service.
+  qtype:
+    type: string
+    required: false
+    description: Query type; one of A, AAAA, CNAME, MX, TXT, NS, PTR. Defaults to A.
+  expected_ip:
+    type: string
+    required: false
+    description: Comma-separated IPv4 addresses asserted present in the answer section. Special values, used alone, select a verdict mode - any (NOERROR with at least one answer), 0.0.0.0 or fail (expects no usable resolution), not-static (answer is not static-authored, i.e. no TTL at or above 1000), responsive (any rcode from the server counts, including NXDOMAIN/REFUSED).
+  expect_rcode:
+    type: string
+    required: false
+    description: Require this DNS rcode, e.g. NOERROR, NXDOMAIN, or REFUSED.
+  query_timeout:
+    type: int
+    required: false
+    description: UDP query timeout in seconds, 1-30. Defaults to 3. The SSH channel timeout is extended automatically.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+  domain: example.com
+  server: "192.168.101.1"
+  qtype: A
+  expected_ip: "1.1.1.1"
+  expect_rcode: ""
+  query_timeout: 3
+side_effect: observation
+returns:
+  status: success
+  data:
+    domain: example.com
+    server: "192.168.101.1"
+    qtype: A
+    expected:
+      - 1.1.1.1
+    rcode: NOERROR
+    answers:
+      - name: example.com
+        ttl: 60
+        type: A
+        value: 1.1.1.1
+    timed_out: false
+    verdict: PASS
+    matched: true
+    reason: expected 1.1.1.1 present in answer
+    elapsed_ms: 12
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+risk:
+  level: high
+  categories:
+    - dns
+    - verification
+    - diagnostic
+gate:
+  required: true
+  reason: The resolution check sends DNS queries as root on the firewall and requires review before execution.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+verification:
+  kind: capacity_domain
+  rules:
+    - name: dns_resolution_matches_expectation
+      input_ref: "<dns-query-output-ref>"
+      expected_result: verdict is PASS when the parsed answer satisfies the expectation (expected IP present, required rcode observed, any usable answer, or the documented no-resolution/NODATA semantics for 0.0.0.0 and not-static).
+  summary_ref: "<dns-resolution-verification-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable with a root-capable credential via the runner credential env var.
+  - /usr/bin/python3 is present on the device (standard library socket/base64 only); no dig, nslookup, host, or dnspython is required.
+  - The queried DNS server (system resolver or an explicit --server) is reachable from the query vantage.
+postconditions:
+  - The query outcome, parsed answer, and verdict are captured in diag_snapshot_ref; nothing is written to the repo.
+  - A non-PASS verdict is reported in data.verdict and data.matched instead of failing the query itself, so the caller can distinguish a wrong answer from an execution error.
+tags:
+  - firewall
+  - dns
+  - verification
+  - cli
+aliases:
+  - verify-dns-resolution
+  - dns-resolution-check
+  - dns-query-verify
+  - dns-answer-verify
+since_version: "1.9.0"

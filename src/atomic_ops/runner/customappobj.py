@@ -175,6 +175,8 @@ def build_customappobj_dry_run(
     payload: dict[str, Any] | None,
     search_keyword: str,
     istagcustom: int,
+    app_id: str = "",
+    scope: str = "all",
     verify_tls: bool,
     timeout: float,
 ) -> dict[str, Any]:
@@ -205,6 +207,8 @@ def execute_customappobj(
     payload: dict[str, Any] | None,
     search_keyword: str,
     istagcustom: int,
+    app_id: str = "",
+    scope: str = "all",
     verify_tls: bool,
     timeout: float,
 ) -> dict[str, Any]:
@@ -237,6 +241,9 @@ def execute_customappobj(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
+    response_out = response_payload
+    if op_id == "fw_verify_customappobj" and (app_id or scope != "all"):
+        response_out = _filter_app_tree(response_payload, app_id=app_id, scope=scope)
     return {
         "op_id": op_id,
         "status": "success",
@@ -246,8 +253,40 @@ def execute_customappobj(
             "path": path,
             "auth": {"name": auth_header, "value": "<session-ref>"},
         },
-        "response": response_payload,
+        "response": response_out,
     }
+
+
+def _filter_app_tree(response: dict, *, app_id: str = "", scope: str = "all") -> dict:
+    """按 app_id/scope 本地过滤 appobjsearch 的响应树（设备 API 只支持按名称 searchkeyword）。
+
+    - ``scope=custom``：只保留 ``AppCustom``（自定义应用）；
+    - ``scope=preset``：保留 ``AppClass``/``AppGroup``/``AppStatic``（预定义应用树）；
+    - ``scope=all``：保留全部四类；
+    - ``app_id`` 非空：对 ``AppCustom``/``AppStatic`` 按 ``id`` 精确过滤（``AppClass``/
+      ``AppGroup`` 保留全量，供 path 分类展示）。
+    """
+    if not isinstance(response, dict):
+        return response
+    out = dict(response)
+    keep = {
+        "custom": {"AppCustom"},
+        "preset": {"AppClass", "AppGroup", "AppStatic"},
+        "all": {"AppClass", "AppGroup", "AppStatic", "AppCustom"},
+    }.get(str(scope), {"AppClass", "AppGroup", "AppStatic", "AppCustom"})
+    for key in ("AppClass", "AppGroup", "AppStatic", "AppCustom"):
+        if key not in out:
+            continue
+        items = out[key]
+        if key not in keep:
+            out[key] = []
+            continue
+        if app_id and key in ("AppCustom", "AppStatic") and isinstance(items, list):
+            out[key] = [
+                it for it in items
+                if isinstance(it, dict) and str(it.get("id")) == str(app_id)
+            ]
+    return out
 
 
 def _request_url(

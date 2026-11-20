@@ -1,0 +1,83 @@
+schema_version: "1.1"
+op_id: fw_delete_batch_ipmacbind
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_batch_ipmacbind
+description: Batch-delete NGFW IP-MAC bindings through /api/v1/batch.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be ipmacbind for this operation.
+  params:
+    type: json
+    required: true
+    description: Batch delete payload with one /api/v1/ipmacbind DELETE item whose body.id is a non-empty list of rule names.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: ipmacbind
+  params: {"batch": [{"method": "DELETE", "resource": "/api/v1/ipmacbind", "body": {"id": ["v4ipmac绑定1", "v4ipmac绑定2"]}}]}
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: ipmacbind
+      applied_ref: "<ipmacbind-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - network
+gate:
+  required: true
+  reason: IP-MAC binding entries change L2/L3 admission checks and require review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+postconditions:
+  - All targeted IP-MAC bindings are deleted.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - ip-mac-binding
+  - configuration
+aliases:
+  - ipmacbind
+  - ip-mac-binding
+  - ipmac
+since_version: "1.7.0"

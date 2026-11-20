@@ -15,7 +15,7 @@ parameters:
   module:
     type: string
     required: true
-    description: uploadType value; documented values are ippool, ip6pool and ip4group.
+    description: uploadType value; documented values are ippool, ip6pool and ip4group; verified on 10.113.55.102 (2026-11-13) also ispippool and ispip6pool.
   output_path:
     type: string
     required: false

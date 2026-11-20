@@ -1,0 +1,61 @@
+schema_version: "1.1"
+op_id: fw_verify_ipmac_etcd
+device_type: fw
+transport: ssh
+description: Query the IP-MAC binding backend etcd table over SSH or Telnet via etcdctl.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because etcdctl requires root privileges.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: "<host>"
+  expect_substring: "<optional-substring>"
+returns:
+  status: success
+  data:
+    config_raw: "<ipmac-etcd-raw-ref>"
+  error_type: NONE
+idempotent: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - observation
+gate:
+  required: false
+tags:
+  - firewall
+  - network
+  - ipmac
+  - etcd
+  - observation
+since_version: "1.7.0"

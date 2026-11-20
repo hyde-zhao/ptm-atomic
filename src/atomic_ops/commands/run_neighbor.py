@@ -60,6 +60,21 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
         default=0,
         help="Address family selector; 0 queries the IPv4 ARP table and 1 queries the IPv6 ND table. Defaults to 0.",
     )
+    parser.add_argument(
+        "--expect-ip",
+        default="",
+        help="Assert the neighbor table contains this IP (STATE_MISMATCH otherwise).",
+    )
+    parser.add_argument(
+        "--expect-mac",
+        default="",
+        help="Assert the neighbor table entry for --expect-ip has this MAC (STATE_MISMATCH otherwise).",
+    )
+    parser.add_argument(
+        "--expect-absent",
+        action="store_true",
+        help="Assert the neighbor table does NOT contain --expect-ip (STATE_MISMATCH otherwise).",
+    )
 
 
 def _run_create(args: argparse.Namespace) -> int:
@@ -107,6 +122,9 @@ def _run_neighbor(args: argparse.Namespace, op_id: str) -> int:
         size = int(getattr(args, "size", 40))
         keywords = getattr(args, "keywords", "")
         is_ip6 = int(getattr(args, "is_ip6", 0))
+        expect_ip = getattr(args, "expect_ip", "") or ""
+        expect_mac = getattr(args, "expect_mac", "") or ""
+        expect_absent = bool(getattr(args, "expect_absent", False))
         payload: dict[str, Any] | None
 
         if op_id in {"fw_config_neighbor", "fw_update_neighbor"}:
@@ -172,6 +190,8 @@ def _run_neighbor(args: argparse.Namespace, op_id: str) -> int:
                 page=page, size=size, keywords=keywords, is_ip6=is_ip6,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_ip=expect_ip, expect_mac=expect_mac,
+                expect_absent=expect_absent,
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0

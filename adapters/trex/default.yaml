@@ -165,6 +165,44 @@ operations:
         - A failed check returns error_type STATE_MISMATCH (not an HTTP error), which the CLI maps to RUNNER_VALIDATION_FAILED so case assertions can drive PASS/FAIL.
         - ARP assertions (check_arp_opcode) require the trex-api ARP parse branch added 2026-09-12; ARP packets deliberately keep l4_protocol=None so they stay excluded from count-stream flow filtering.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_send_arp:
+    atom_ref: atoms/tg/tg_send_arp.yaml
+    intent: >-
+      Send ARP requests/replies or IPv6 ND advertisements from a TRex port;
+      pair with tg_start_capture/tg_stop_capture for assertions.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_send_arp
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        ports: "{{ params.ports }}"
+        txport: "{{ params.txport }}"
+        targets: "{{ params.targets }}"
+        sender_ip: "{{ params.sender_ip }}"
+        sender_mac: "{{ params.sender_mac }}"
+        count: "{{ params.count }}"
+        pps: "{{ params.pps }}"
+        vlan: "{{ params.vlan }}"
+        mode: "{{ params.mode }}"
+        opcode: "{{ params.opcode }}"
+        dst_mac: "{{ params.dst_mac }}"
+        dst_ip: "{{ params.dst_ip }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-send-arp-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - trex-api is an unauthenticated lab service; no credential header is sent at runtime.
+        - ARP requests are emitted as a single burst per target; use tg_start_capture before and tg_stop_capture after to assert replies (check_arp_opcode=2 / check_arp_sender_ips).
+        - ptm-atomic run can execute this request only when --execute is explicit.
   tg_verify_traffic_loss:
     atom_ref: atoms/tg/tg_verify_traffic_loss.yaml
     intent: Build a TRex port-stat loss verification request against a maximum allowed loss ratio.
@@ -391,6 +429,7 @@ operations:
         user_id: "{{ params.user_id }}"
         template: "{{ params.template }}"
         tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
     response:
       success_status:
         - 200
@@ -442,6 +481,7 @@ operations:
         user_id: "{{ params.user_id }}"
         template: "{{ params.template }}"
         tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
     response:
       success_status:
         - 200
@@ -483,9 +523,38 @@ operations:
         - Apply failure aborts the composite op and no start request is sent; the error details carry composite_step=apply and start_skipped=true.
         - pcap accepts a basename only (no path separators or ".."); the TG resolves it under the avl directory.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_switch_stateful_profile:
+    atom_ref: atoms/tg/tg_switch_stateful_profile.yaml
+    intent: Build a composite ASTF request that idempotently stops the current profile, waits a drain interval, applies any template and then starts stateful traffic.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_apply_stateful_template
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        template: "{{ params.template }}"
+        tunables: "{{ params.tunables }}"
+        scenario: "{{ params.scenario }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-switch-stateful-profile-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'This atom is a composite op. The request block documents the apply step; before it the runner sends an idempotent POST /api/v1/ops/tg_stop_stateful_stream (RESOURCE_NOT_FOUND = already stopped = success) and waits settle_ms locally, and after apply succeeds it sends POST /api/v1/ops/tg_start_stateful_stream with {"user_id": ..., "mult": ..., "duration": ...}.'
+        - Apply failure aborts the composite op and no start request is sent; the error details carry composite_step=apply and start_skipped=true.
+        - 'An apply rejected with "Invalid state: Transmitting" is retried once after another settle_ms drain wait (the ASTF engine may still be tearing the previous profile down).'
+        - The template is not whitelisted in the runner; any template registered on trex-api (e.g. udp-dnat, http-simple) is accepted and an unknown name fails at apply.
+        - ptm-atomic run can execute this request only when --execute is explicit.
   tg_verify_stateful_metrics:
     atom_ref: atoms/tg/tg_verify_stateful_metrics.yaml
-    intent: Build an ASTF metrics verification request against an optional max loss ratio.
+    intent: Build an ASTF metrics verification request against optional L7 and port-level max loss ratios.
     request:
       method: POST
       path: /api/v1/ops/tg_verify_stateful_metrics
@@ -497,6 +566,7 @@ operations:
       payload_template:
         user_id: "{{ params.user_id }}"
         max_loss: "{{ params.max_loss }}"
+        port_max_loss: "{{ params.port_max_loss }}"
     response:
       success_status:
         - 200
@@ -529,6 +599,31 @@ operations:
       runner_required: true
       notes:
         - trex-api uses a single POST /api/v1/ops/{op_id} endpoint; success is determined by the response envelope status and error_type, not the HTTP status code.
+        - 'Idempotent stop: when no stateful stream is running for the user_id, trex-api answers error_type=RESOURCE_NOT_FOUND ("no running stateful stream"); the runner normalizes it to success with data.idempotent=true (target state already reached).'
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_verify_health:
+    atom_ref: atoms/tg/tg_verify_health.yaml
+    intent: Query the trex-api health snapshot (ASTF instance RPC probes, port link, running streams, restore summary).
+    request:
+      method: GET
+      path: /api/v1/health/detail
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <trex-verify-health-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - 'Read-only GET endpoint (not an OperationEnvelope): HTTP 2xx = request succeeded; the semantic judgement (status must be ok unless require_ok=false) is done locally by the runner.'
+        - The probe calls ASTFClient.get_port_info (no acquire, no stop) and never modifies engine runtime state.
+        - A degraded/down status means the ASTF engine is partially or fully unreachable (t-rex process down, RPC hung); check the trex-astf-<inst> systemd unit on the TG machine.
         - ptm-atomic run can execute this request only when --execute is explicit.
   tg_delete_stateful_template:
     atom_ref: atoms/tg/tg_delete_stateful_template.yaml
@@ -552,4 +647,97 @@ operations:
       runner_required: true
       notes:
         - trex-api uses a single POST /api/v1/ops/{op_id} endpoint; success is determined by the response envelope status and error_type, not the HTTP status code.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_config_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_config_stateful_virtual_interfaces.yaml
+    intent: Create ASTF Linux namespace virtual interfaces (port/mac/ip/vlan).
+    request:
+      method: POST
+      path: /api/v1/ops/tg_config_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        interfaces: "{{ params.interfaces }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-config-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Requires stack: linux_based and a live ASTF instance.
+        - Service mode is enabled only for the namespace batch and restored afterwards.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_delete_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_delete_stateful_virtual_interfaces.yaml
+    intent: Delete ASTF Linux namespace virtual interfaces by port and MAC.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_delete_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        interfaces: "{{ params.interfaces }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-delete-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Delete is targeted by MAC; never use remove_all on shared ports.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  tg_verify_stateful_virtual_interfaces:
+    atom_ref: atoms/tg/tg_verify_stateful_virtual_interfaces.yaml
+    intent: Query ASTF Linux namespace virtual interfaces.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_verify_stateful_virtual_interfaces
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        ports: "{{ params.ports }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-verify-stateful-virtual-interfaces-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; no namespace changes.
+  tg_resolve_stateful_gateway:
+    atom_ref: atoms/tg/tg_resolve_stateful_gateway.yaml
+    intent: Resolve ASTF gateway targets via ARP/ND and return DMACs.
+    request:
+      method: POST
+      path: /api/v1/ops/tg_resolve_stateful_gateway
+      content_type: application/json
+      auth:
+        mode: external_credential_ref
+        header_name: X-Session-Ref
+        value_ref: <trex-no-auth>
+      payload_template:
+        user_id: "{{ params.user_id }}"
+        targets: "{{ params.targets }}"
+    response:
+      success_status: [200]
+      result_ref: <trex-resolve-stateful-gateway-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Must run after all ports/interfaces are configured (transparent mode included).
+        - IPv6 ND requires stack: linux_based.
         - ptm-atomic run can execute this request only when --execute is explicit.

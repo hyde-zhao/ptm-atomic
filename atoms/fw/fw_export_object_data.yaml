@@ -15,7 +15,7 @@ parameters:
   module:
     type: string
     required: true
-    description: Module type for the export; documented value ip6pool, device-verified on 55.63 also ippool, macpool and geoip.
+    description: Module type for the export; documented value ip6pool, device-verified on 55.63 also ippool, macpool and geoip, and on 10.113.55.102 (2026-11-13) also ispippool and ispip6pool with exported rows.
   output_path:
     type: string
     required: false

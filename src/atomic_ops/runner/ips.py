@@ -21,13 +21,16 @@ item，每个 item 的 ``body.id`` 是单元素列表。该 helper 同时保证
 from __future__ import annotations
 
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
 from atomic_ops.runner.batch import build_batch_delete_payload, summarize_batch_result
 from atomic_ops.runner.errors import (
+    IDEMPOTENT_ERROR_TYPES,
     RunnerError,
+    is_resource_not_found,
     raise_if_device_session_rejected,
     raise_if_resource_not_found,
 )
@@ -167,6 +170,7 @@ def build_ips_profile_payload(
     white_list: list[Any] | None = None,
     custom_add_rule_list: list[Any] | None = None,
     desc: str = "",
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造防护模板新建载荷 ``{"val": {...}}``。"""
     return {
@@ -177,6 +181,7 @@ def build_ips_profile_payload(
             white_list=white_list,
             custom_add_rule_list=custom_add_rule_list,
             desc=desc,
+            conditions=conditions,
         )
     }
 
@@ -190,6 +195,7 @@ def build_ips_profile_update_payload(
     white_list: list[Any] | None = None,
     custom_add_rule_list: list[Any] | None = None,
     desc: str = "",
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造防护模板编辑载荷 ``{"id": <数字字符串>, "val": {...}}``。"""
     return {
@@ -201,6 +207,7 @@ def build_ips_profile_update_payload(
             white_list=white_list,
             custom_add_rule_list=custom_add_rule_list,
             desc=desc,
+            conditions=conditions,
         ),
     }
 
@@ -288,6 +295,29 @@ def _ips_delete_query(op_id: str, payload: dict[str, Any] | None) -> dict[str, A
             {"op_id": op_id, "field": "id"},
         )
     return {"id": payload["id"]}
+
+
+def _profile_delete_retryable(status_code: int, response_payload: Any) -> bool:
+    """判断 profile 删除是否属于「引用未释放」的瞬时失败（可重试）。
+
+    设备在控制策略刚删除后未及时释放 profile 引用，batch item 返回
+    eConfigWrite「删除profile错误」；间隔约 1s 重发即成功。
+    """
+    if status_code not in SUCCESS_STATUS or not isinstance(response_payload, dict):
+        return False
+    try:
+        summary = summarize_batch_result(response_payload, requested_count=1)
+    except Exception:  # noqa: BLE001 - 结构异常时不重试，走原失败语义
+        return False
+    failed = summary.get("failed") or []
+    if not failed:
+        return False
+    return all(
+        isinstance(item, dict)
+        and str(item.get("error_code")) == "eConfigWrite"
+        and "删除profile错误" in str(item.get("message"))
+        for item in failed
+    )
 
 
 def _ips_profile_delete_batch_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
@@ -391,20 +421,50 @@ def execute_ips(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
-    status_code, response_payload, _text = request_json(
-        method,
-        f"{normalize_base_url(base_url)}{path}",
-        headers=headers,
-        json_payload=request_payload,
-        params=query,
-        timeout=timeout,
-        verify_tls=verify_tls,
-    )
+    # 2026-10-22：profile 删除对「控制策略刚删、设备引用未释放」的窗口敏感——
+    # 同一 batch 请求间隔数秒后重发即成功（实测 014 清理步失败、30s 后手工同请求成功）。
+    # 仅对 eConfigWrite「删除profile错误」做短重试，其他失败保持原语义。
+    delete_attempts = 3 if op_id == "fw_delete_ips_profile" else 1
+    for attempt in range(1, delete_attempts + 1):
+        status_code, response_payload, _text = request_json(
+            method,
+            f"{normalize_base_url(base_url)}{path}",
+            headers=headers,
+            json_payload=request_payload,
+            params=query,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+        if attempt < delete_attempts and _profile_delete_retryable(status_code, response_payload):
+            time.sleep(1.0)
+            continue
+        break
     success_status = GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS
     if status_code not in success_status:
         raise_if_device_session_rejected(status_code, response_payload, op_id=op_id)
-        # 重复删除（eConfigWrite + 专属文案）按「目标状态已达成」归一，
-        # 权威门是 errors.py 的 IDEMPOTENT_ERROR_TYPES 登记表。
+        # 2026-10-22：删除类幂等归一 —— 目标不存在 == 目标状态已达成。
+        # 设备对重复删除返回 eConfigWrite，旧实现仍判失败致清理步 ERROR；
+        # 这里直接归一为 success（带 idempotent 标记），权威门仍是
+        # errors.py 的 IDEMPOTENT_ERROR_TYPES 登记表。
+        if (op_id in IDEMPOTENT_ERROR_TYPES
+                and "RESOURCE_NOT_FOUND" in IDEMPOTENT_ERROR_TYPES[op_id]
+                and is_resource_not_found(status_code, response_payload, op_id=op_id)):
+            idem_request: dict[str, Any] = {
+                "method": method, "path": path,
+                "auth": {"name": auth_header, "value": "<session-ref>"},
+            }
+            if query is not None:
+                idem_request["query"] = query
+            return {
+                "op_id": op_id,
+                "status": "success",
+                "status_code": status_code,
+                "request": idem_request,
+                "response": response_payload,
+                "idempotent": True,
+                "idempotent_source": f"atoms/fw/{op_id}.yaml#idempotent",
+                "idempotent_note": "目标资源不存在，按目标状态已达成归一为成功",
+            }
         raise_if_resource_not_found(status_code, response_payload, op_id=op_id)
         raise RunnerError(
             "RUNNER_RESPONSE_INVALID" if method == "GET" else "RUNNER_CONFIG_REJECTED",
@@ -447,18 +507,34 @@ def execute_ips(
         # 返回 200 + BatchResult failed，旧实现 error_type=NONE，用例负例被判 FAIL）。
         # 任一条目失败即抛 RUNNER_CONFIG_REJECTED，details 保留 batch_result 明细；
         # 用例侧以 expected_failure 承接负例。
+        failed_items = batch_summary.get("failed") or []
+        idempotent_all = bool(failed_items) and all(
+            str(item.get("error_code")) == "eConfigWrite"
+            and any(marker in str(item.get("message"))
+                    for marker in ("读取profile错误", "删除规则失败", "不存在"))
+            for item in failed_items if isinstance(item, dict))
         if int(batch_summary.get("failed_count") or 0) > 0:
-            raise RunnerError(
-                "RUNNER_CONFIG_REJECTED",
-                "IPS batch operation reported failed items.",
-                {
-                    "op_id": op_id,
-                    "failed_count": batch_summary.get("failed_count"),
-                    "success_count": batch_summary.get("success_count"),
-                    "failed": batch_summary.get("failed"),
-                    "batch_result": result["batch_result"],
-                },
-            )
+            success_count = int(batch_summary.get("success_count") or 0)
+            # 全部条目都是“目标不存在”且无一成功 -> 幂等归一成功；
+            # 部分成功 + 部分失败保留失败语义（抛错，details 含 batch_result），
+            # 供用例 expected_failure 承接“失败条目可识别”。
+            if idempotent_all and success_count == 0:
+                result["idempotent"] = True
+                result["idempotent_source"] = f"atoms/fw/{op_id}.yaml#idempotent"
+                result["idempotent_note"] = "批删目标不存在，按目标状态已达成归一为成功"
+                result["batch_result"]["status"] = "succeeded"
+            else:
+                raise RunnerError(
+                    "RUNNER_CONFIG_REJECTED",
+                    "IPS batch operation reported failed items.",
+                    {
+                        "op_id": op_id,
+                        "failed_count": batch_summary.get("failed_count"),
+                        "success_count": batch_summary.get("success_count"),
+                        "failed": batch_summary.get("failed"),
+                        "batch_result": result["batch_result"],
+                    },
+                )
     return result
 
 
@@ -499,6 +575,7 @@ def _ips_profile_val(
     white_list: list[Any] | None,
     custom_add_rule_list: list[Any] | None,
     desc: str,
+    conditions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(name, str) or not name.strip():
         raise RunnerError(
@@ -514,6 +591,9 @@ def _ips_profile_val(
         "customAddRuleList": _ensure_list("customAddRuleList", custom_add_rule_list),
         "desc": "" if desc is None else str(desc),
     }
+    # 2026-10-22：设备接受 val.conditions（条件关系 relation/rules），原样透传
+    if conditions is not None:
+        val["conditions"] = conditions
     return validate_ips_profile_val(val)
 
 
@@ -1117,7 +1197,21 @@ def execute_ips_log(
         "page": response_payload.get("page", query.get("page")),
         "size": response_size,
         "page_count": _page_count(count, page_size),
+        # 2026-10-23：返回首条非空 pcap_filename，供用例 ${STEP-N.pcap_filename} 引用
+        # （下载抓包步依赖；此前只在 response.vals 里，摘要层取不到）。
+        "pcap_filename": _first_pcap_filename(response_payload),
     }
+
+
+def _first_pcap_filename(response_payload: dict[str, Any]) -> str:
+    vals = response_payload.get("vals")
+    if isinstance(vals, list):
+        for item in vals:
+            if isinstance(item, dict):
+                value = item.get("pcap_filename")
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return ""
 
 
 def build_ips_evidence_query(*, meta_file: str) -> dict[str, str]:

@@ -69,11 +69,15 @@ IMPORT_MODULES = (
     "sergrouppool",
     "appObject",
     "urlObject",
+    # ISP address libraries (live-probed 2026-11-12 on 10.113.55.102).
+    "ispippool",
+    "ispip6pool",
 )
-EXPORT_POLICY_MODULES = ("ippool", "ip6pool", "ip4group")
+EXPORT_POLICY_MODULES = ("ippool", "ip6pool", "ip4group", "ispippool", "ispip6pool")
 # The spec documents ip6pool; 55.63 probes (2026-09-03) confirmed ippool,
 # macpool and geoip answer /api/v1/dataexport with the same exportDir shape.
-DATA_EXPORT_MODULES = ("ippool", "ip6pool", "macpool", "geoip")
+# 10.113.55.102 (2026-11-12) confirmed ispippool and ispip6pool as well.
+DATA_EXPORT_MODULES = ("ippool", "ip6pool", "macpool", "geoip", "ispippool", "ispip6pool")
 
 # Fields inspected (in order) when a response must name a staged or generated
 # file. Key shapes differ across device versions; generic candidates keep the

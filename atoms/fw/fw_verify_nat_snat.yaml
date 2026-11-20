@@ -18,6 +18,19 @@ parameters:
     description: >-
       Source NAT list query with page, size, and natType. The device exposes
       these as query-string values and the request carries no JSON body.
+  id:
+    type: string
+    required: false
+    description: Optional rule id; the runner keeps only the matching vals entry so single-rule assertions (e.g. hitcount) are unambiguous.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the JSON-serialized query response; mismatch raises STATE_MISMATCH.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Optional substring that must NOT appear in the JSON-serialized query response; presence raises STATE_MISMATCH.
+
 inputs:
   session_ref: "<session-ref>"
   config_domain: nat
@@ -25,6 +38,9 @@ inputs:
     page: "1"
     size: "10"
     natType: nat44
+    id: ""
+    expect_substring: ""
+    expect_absent_substring: ""
 side_effect: observation
 returns:
   status: success

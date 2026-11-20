@@ -1,0 +1,54 @@
+schema_version: "1.1"
+op_id: fw_cli_trace_show
+device_type: fw
+transport: ssh
+description: Show the VPP trace output over SSH or Telnet (vppctl show trace).
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vppctl requires root privileges.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password.
+inputs:
+  transport: ssh
+  host: "<host>"
+returns:
+  status: success
+  data:
+    output_raw: "<trace-result-ref>"
+  error_type: NONE
+idempotent: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - observation
+gate:
+  required: false
+tags:
+  - firewall
+  - vpp
+  - trace
+  - observation
+since_version: "1.7.0"

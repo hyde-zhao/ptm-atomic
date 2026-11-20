@@ -14,13 +14,17 @@ Security invariants:
 
 from __future__ import annotations
 
+import base64
+import ipaddress
+import logging
 import os
+import random
 import re
 import shlex
 import socket
+import struct
 import time
 import warnings
-import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,9 +37,15 @@ from atomic_ops.runner.session import read_session_file
 VERSION_COMMAND = "cat /appdata/etc/version"
 VERSION_SUCCESS_PATTERN = r"\S+"
 
+# 非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin，且 127.0.0.1:2379 需要 etcd 用户名口令；
+# 统一走全路径 + HTTPS(23790) + 客户端证书（与 IPLINK 校验同形态），console/ssh 均可执行。
+_BVI_ETCD_PREFIX = (
+    "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 "
+    "--cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem "
+    "--key=/appdata/etc/etcdcerts/etcd-client-key.pem get --print-value-only "
+)
 BVI_CONFIG_COMMAND_TEMPLATE = (
-    "etcdctl get --print-value-only "
-    "/vnf-agent/vpp1/config/vpp/v2/interfaces/bvi{{id}}"
+    _BVI_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/v2/interfaces/bvi{{id}}"
 )
 BVI_CONFIG_SUCCESS_PATTERN = r"\S+"
 BRIDGE_DOMAIN_COMMAND = "/opt/dbappsecurity/bin/vppctl show bridge-domain"
@@ -72,6 +82,228 @@ BRIDGE_DOMAIN_COLUMNS = (
 )
 _MAC_AGE_SET_FAILURE_RE = re.compile(r"(?i)expecting|error|invalid|unknown")
 
+# ── 串口/控制台登录横幅竞态治理 ──────────────────────────────
+# 远端控制台（telnet 串口）登录后可能先回显登录横幅（"Last login: ... on
+# ttyAMA0"）；该横幅若被当作命令 stdout，基于 stdout 正则的成功判定就会误判：
+#   - 命中宽模式（如 \S+）→ 假成功（负向断言永不满足）；
+#   - 挤占/截断真实输出致 stdout 为空或只剩横幅 → 假失败（正向断言恒不匹配）。
+# 治理三板斧（均在 _run_telnet_command / _execute_shell_op 落地）：
+#   ① 登录后先发无副作用哨兵命令并读到"哨兵 + 提示符"，排出横幅与首提示符；
+#   ② 匹配前剥离横幅/裸提示符/哨兵等噪声行（防御性兜底）；
+#   ③ 只读查询若 stdout 为空则重连重试（横幅挤占真实输出的最终兜底）。
+_CONSOLE_NOISE_RE = re.compile(
+    r"^\s*(Last login:|Using username|Welcome to "
+    r"|DAS-[A-Za-z0-9_.-]* ?login:|Password:|Login incorrect)",
+    re.IGNORECASE,
+)
+_PROMPT_ONLY_RE = re.compile(r"^\s*\S{0,40}[#>$]\s*$")
+_SHELL_SYNC_TOKEN = "__PTM_SHELL_READY__"
+_SHELL_READ_ATTEMPTS = 3
+# 2026-10-23：控制台是共享串口 tty，前一会话若进入交互式 vppctl 会把整条线留在
+# VPP-CLI（vpp#）。此后新连接拿不到登录提示，cli 族 op 的 etcdctl/vppctl 会被打进
+# vpp# 得到 "unknown input ..."，登录阶段还会白等 password 提示直到 45s 超时。
+# 治理：登录前先发回车让滞留提示符重现，识别 vpp# 后 quit 回 Linux shell。
+_SYNC_WAIT_SEC = 8.0
+
+
+def _prompt_is_vpp(buf: bytes) -> bool:
+    """判断缓冲区末尾提示符是否为 VPP-CLI（vpp# / vpp>）。"""
+    if not buf:
+        return False
+    lines = buf.decode("utf-8", "replace").strip().splitlines()
+    if not lines:
+        return False
+    return bool(re.fullmatch(r"vpp[#>]", lines[-1].strip()))
+
+
+def _read_until_prompt(tn: Any, timeout: float) -> bytes:
+    """读任意 shell/VPP 提示符（短超时），返回读到的内容。"""
+    try:
+        buf = tn.read_until(b"#", timeout=min(timeout, 3)) or b""
+        if not buf:
+            buf = tn.read_until(b">", timeout=1) or b""
+        if not buf:
+            buf = tn.read_until(b"$", timeout=1) or b""
+    except EOFError:
+        return b""
+    return buf
+
+
+def _leave_vpp_cli(tn: Any, timeout: float, max_hops: int = 3) -> bool:
+    """若控制台停在 VPP-CLI，发 quit 退回 Linux shell；返回是否退出过。"""
+    left = False
+    tn.write(b"\n")  # telnet-serial 不回放历史输出，回车让遗留提示符重现
+    for _ in range(max_hops):
+        buf = _read_until_prompt(tn, timeout)
+        if not _prompt_is_vpp(buf):
+            return left
+        tn.write(b"quit\n")
+        left = True
+    return left
+
+
+def _sync_console_shell(tn: Any, timeout: float) -> bool:
+    """登录后同步：退出 VPP-CLI，发哨兵命令，读到哨兵与其后的提示符。
+
+    把登录横幅、以及"已登录 shell 下乱登录"产生的 command-not-found 回显等
+    全部排出，使后续 ``read_until(prompt)`` 从干净起点读取命令输出。
+
+    Returns:
+        是否随后读到了 shell 提示符（未读到说明登录/串口状态异常）。
+    """
+    _leave_vpp_cli(tn, timeout)
+    token = _SHELL_SYNC_TOKEN.encode("utf-8")
+    wait = min(timeout, _SYNC_WAIT_SEC)  # 哨兵等待不占满单请求超时
+    tn.write(b"echo " + token + b"\n")
+    tn.read_until(token, timeout=wait)  # 命令回显（终端有本地回显时）
+    tn.read_until(token, timeout=2)  # 实际输出（无回显时容忍超时）
+    for prompt in (b"#", b"$", b">"):
+        if tn.read_until(prompt, timeout=2):
+            return True
+    return False
+
+
+_LOGIN_PROMPT_PATTERNS = [
+    rb"ogin:\s*$",        # "localhost login:"
+    rb"login:",
+    rb"[Pp]assword:\s*$",  # 上一会话异常中断时残留在口令提示
+    rb"[#$>]\s*$",        # 已登录 shell / VPP-CLI
+]
+
+
+def _wait_shell_prompt(tn: Any, timeout: float) -> bool:
+    """等待 shell 提示符（#/$）；仍停在 login:/Password: 视为登录失败。"""
+    try:
+        buf = tn.read_until(b"#", timeout=min(timeout, 10))
+        if not buf:
+            buf = tn.read_until(b"$", timeout=2)
+    except EOFError:
+        return False
+    if not buf:
+        return False
+    return not re.search(rb"(?i)(login:\s*$|password:\s*$)", buf)
+
+
+def _telnet_login(tn: Any, *, username: str, credential: str, timeout: float) -> bool:
+    """控制台登录并**确认**拿到 shell 提示符（#/$）。
+
+    2026-11-05（HA .32 实测）：串口控制台是共享 tty，上一会话异常中断会把它留在
+    ``Password:`` 提示（getty 已收下用户名、只差口令）。旧实现只认 login:/提示符：
+    - 停在 ``Password:`` 时被判为"未知状态"→盲发用户名当口令 → Login incorrect，
+      随后读到的 ``localhost login:`` 被当作命令 stdout（读查询假成功、BD 查询假失败）；
+    - 登录结果不做校验，中间态直接进入命令阶段。
+    这里识别四种提示：登录页 / 口令页 / shell / VPP-CLI；口令页直接补口令，
+    登录后必须读到 shell 提示符才算成功（由调用方重试）。
+
+    Returns:
+        是否已登录（拿到 shell/VPP-CLI 提示符）。
+    """
+    try:
+        idx, _match, _buf = tn.expect(_LOGIN_PROMPT_PATTERNS, timeout=min(timeout, 4))
+    except EOFError:
+        return False
+    if idx < 0:
+        # 串口不回放历史输出时先回车让当前提示符重现（不要先写口令页，
+        # 空行会被 getty 当口令提交）。
+        tn.write(b"\r\n")
+        try:
+            idx, _match, _buf = tn.expect(_LOGIN_PROMPT_PATTERNS, timeout=min(timeout, 6))
+        except EOFError:
+            return False
+
+    if idx == 3:
+        return True  # 已登录（shell / vpp#）
+    if idx == 2:
+        tn.write(credential.encode("utf-8") + b"\n")
+        return _wait_shell_prompt(tn, timeout)
+    if idx in (0, 1):
+        tn.write(username.encode("utf-8") + b"\n")
+        try:
+            got_pw = tn.read_until(b"assword:", timeout=min(timeout, 10))
+        except EOFError:
+            return False
+        if not got_pw:
+            return False
+        tn.write(credential.encode("utf-8") + b"\n")
+        return _wait_shell_prompt(tn, timeout)
+    # idx < 0：4+6s 内无任何提示（慢速控制台）——按传统流程盲登一次，
+    # 若其实已在 shell，口令提示等不到，直接复核提示符即可。
+    tn.write(username.encode("utf-8") + b"\n")
+    try:
+        got_pw = tn.read_until(b"assword:", timeout=min(timeout, 6))
+    except EOFError:
+        return False
+    if not got_pw:
+        return _wait_shell_prompt(tn, timeout)
+    tn.write(credential.encode("utf-8") + b"\n")
+    return _wait_shell_prompt(tn, timeout)
+
+
+def _strip_echoed_command(text: str, command: str) -> Optional[str]:
+    """剥离串口回显的命令，容忍 tty 按终端宽度折行与 PS2 ``> `` 续行提示。
+
+    2026-11-05（HA .32 实测）：串口 tty 会把超过终端宽度的输入回显折成多行
+    （长命令如 pgrep/etcdctl 必然触发，折行处还会补一个空格）。旧实现按整行
+    ``command in line`` 匹配，折行后回显匹配不上、被当成命令输出：
+      - fw_verify_process_state 的 pid 变成整段回显 → kill -9 '<pgrep ...>' 失败；
+      - fw_check_bvi_interface_config 的输出只剩回显 → 命中 \\S+ 假成功，
+        expected_failure 反向断言恒不成立。
+
+    这里逐字符消费命令（同时跳过文本与命令中的空白），折行处 bash 可能补
+    PS2 提示符 ``> ``（只在该行行首、且已消费过命令字符时跳过），命令消费完
+    后丢弃回显行余下内容，返回其后的真实输出。
+
+    Returns:
+        剩余输出文本；文本开头不是该命令的回显时返回 None（调用方回退原逻辑）。
+    """
+    if not command or not text:
+        return None
+    i = matched = 0
+    n = len(command)
+    while i < len(text) and matched < n:
+        while matched < n and command[matched].isspace():
+            matched += 1
+        if matched >= n:
+            break
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == ">" and matched > 0:
+            # 折行处 bash 的 PS2 续行提示 "> "：仅当该字符位于行首时跳过
+            j = i - 1
+            while j >= 0 and text[j] in " \t":
+                j -= 1
+            if j < 0 or text[j] in "\r\n":
+                i += 1
+                while i < len(text) and text[i] in " \t":
+                    i += 1
+                continue
+        if ch != command[matched]:
+            return None
+        i += 1
+        matched += 1
+    if command[matched:].strip():
+        return None
+    nl = text.find("\n", i)
+    return text[nl + 1:] if nl != -1 else text[i:]
+
+
+def _strip_console_noise(text: str) -> str:
+    """剥离登录横幅/裸提示符/哨兵等控制台噪声行，仅保留真实命令输出。"""
+    if not text:
+        return ""
+    kept = [
+        line
+        for line in text.splitlines()
+        if line.strip()
+        and not _CONSOLE_NOISE_RE.match(line)
+        and not _PROMPT_ONLY_RE.match(line)
+        and _SHELL_SYNC_TOKEN not in line
+    ]
+    return "\n".join(kept).strip()
+
+
 # iplink / linkgroup 后端 etcd 校验（链路探测, houjialin 2026-10-19 上游化）
 # 全路径 etcdctl + HTTPS endpoint(23790) + 客户端证书；非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin
 _IPLINK_ETCD_PREFIX = (
@@ -103,6 +335,54 @@ SUBINTERFACE_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/conf
 # _shell_output_succeeded：exit ∈ {0, -1} + 模式锚定「接口名出现在输出行首」。
 SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show interface {{name}}"
 SUBINTERFACE_VPP_SUCCESS_PATTERN = r"\S+"
+
+
+NAT_SNAT_ETCD_COMMAND_TEMPLATE = (
+    _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/nat/v2/snat44/{{id}}"
+)
+NAT_DNAT_ETCD_COMMAND_TEMPLATE = (
+    _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/nat/v2/iterate/dnat/{{id}}"
+)
+# 服务器负载（/api/v1/natdnat st_mappings）落 etcd 的 dnat44/<id> 节点（2026-10-23 实测）。
+NAT_DNAT44_ETCD_COMMAND_TEMPLATE = (
+    _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/nat/v2/dnat44/{{id}}"
+)
+NAT_STATIC_ETCD_COMMAND_TEMPLATE = (
+    _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/nat/v2/staticnat44/{{id}}"
+)
+# NAT 地址池（type=5）只读校验：etcd 节点为 v1/ippool/<name>，VPP 为 show ippool name <name>。
+NAT_IPPOOL_ETCD_COMMAND_TEMPLATE = (
+    _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/v1/ippool/{{name}}"
+)
+NAT_IPPOOL_VPP_SUCCESS_PATTERN = r"ippool name"
+NAT_VPP_COMMAND_PREFIX = "/opt/dbappsecurity/bin/vppctl "
+NAT_IPPOOL_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show ippool name {name}"
+
+# IP-MAC 绑定后端查询（2026-11-10 用户口径：ETCD 走 etcdctl、VPP 走 vppctl，
+# 与 ippool/nat 族同款 SSH 只读通道）。
+# etcd 路径为用户实测：/vnf-agent/vpp1/config/vpp/v1/ipmacbilist（整表，无 name）。
+# 2026-11-10 DUT3 实测：etcd 实际 key 为**逐条** `.../v1/ipmacbind/<name>`（value=JSON），
+# 另有全局 `.../v1/l3ipmacglobal`；用例 10027 口径的整表 key `ipmacbilist` 在 DUT3 上
+# 不存在（可能为 DUT1/DUT2 生产版本差异）。故 op 支持 --path 覆盖 + --prefix 前缀查询。
+IPMAC_ETCD_DEFAULT_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmacbilist"
+IPMAC_ETCD_PREFIX_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmac"
+IPMAC_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show acl-plugin macip acl"
+# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
+# 空输出是合法结果（DUT3 实测：无绑定时两命令均 RC=0 且 stdout 为空），
+# 故 success_pattern 不能用 `\S+`（会把空表误判 STATE_MISMATCH），改匹配任意输出，
+# 由 exit_code 与可选 expect_substring 判成败。
+IPMAC_ETCD_SUCCESS_PATTERN = r"(?s).*"
+IPMAC_VPP_SUCCESS_PATTERN = r"(?s).*"
+NAT_SNAT_VPP_TABLE_COMMANDS = {
+    "acl-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 acl rule",
+    "static-mappings": NAT_VPP_COMMAND_PREFIX + "show nat44 static mappings",
+    "interfaces": NAT_VPP_COMMAND_PREFIX + "show nat44 interfaces",
+    "addresses": NAT_VPP_COMMAND_PREFIX + "show nat44 addresses",
+    "sessions": NAT_VPP_COMMAND_PREFIX + "show nat44 sessions",
+    # 2026-11-10：DNAT44 iterate 规则在 VPP 的独立表；static-mappings 只含服务器负载/静态NAT。
+    "dnat-rule": NAT_VPP_COMMAND_PREFIX + "show nat44 dnat rule",
+}
+NAT_SNAT_VPP_SUCCESS_PATTERN = r"NAT"
 
 
 def _validate_status_args(name: str, state: str) -> None:
@@ -240,7 +520,7 @@ def _resolve_host(*, explicit_host: str | None, base_url: str) -> str:
     return _host_from_base_url(base_url)
 
 
-def _username_from_session(session_payload: dict[str, Any], *, default: str = "admin") -> str:
+def _username_from_session(session_payload: dict[str, Any], *, default: str = "root") -> str:
     username = session_payload.get("username")
     if isinstance(username, str) and username.strip():
         return username
@@ -261,6 +541,81 @@ def _default_port(transport: str) -> int:
 
 
 # ── Transport primitives ─────────────────────────────────
+
+
+def upload_file_over_ssh(
+    *,
+    host: str,
+    port: int,
+    username: str,
+    credential: str,
+    local_path: Path,
+    remote_path: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """把本地文件经 SFTP 放到设备指定路径（目录不存在则先创建）。
+
+    2026-11-11：IPv4 路由数据导入要求文件在设备
+    ``/userdata/userfile/policyfile/<module_type>/`` 下，而需求侧没有提供上传 HTTP
+    接口；设备又不固定，不能预置，因此由 runner 在执行期用 SFTP 投放。
+    """
+    try:
+        import paramiko  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            "paramiko is required for SSH transport but is not installed.",
+            {"host": host, "port": port, "missing_dependency": "paramiko"},
+            retryable=False,
+        ) from exc
+
+    logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs: dict[str, Any] = {
+        "hostname": host, "port": port, "username": username,
+        "timeout": timeout, "allow_agent": True, "look_for_keys": True,
+    }
+    if credential:
+        connect_kwargs["password"] = credential
+    try:
+        client.connect(**connect_kwargs)
+    except paramiko.AuthenticationException as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            f"SSH authentication failed for user {username!r}.",
+            {"host": host, "port": port, "username": username}, retryable=False,
+        ) from exc
+    except (paramiko.SSHException, socket.error, OSError) as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            f"SSH connection to {host}:{port} failed.",
+            {"host": host, "port": port, "error": str(exc)}, retryable=True,
+        ) from exc
+
+    remote_dir = str(Path(remote_path).parent)
+    try:
+        # 目标目录权限是 d-wxr----x（不可读），mkdir -p 幂等且不会因已存在失败
+        client.exec_command(f"mkdir -p {remote_dir}", timeout=timeout)
+        sftp = client.open_sftp()
+        try:
+            sftp.put(str(local_path), remote_path)
+            sftp.chmod(remote_path, 0o644)
+        finally:
+            sftp.close()
+    except (paramiko.SSHException, socket.error, OSError) as exc:
+        raise RunnerError(
+            "RUNNER_SHELL_CONNECT_FAILED",
+            "SFTP upload to device failed.",
+            {"host": host, "port": port, "remote_path": remote_path, "error": str(exc)},
+            retryable=True,
+        ) from exc
+    finally:
+        client.close()
+
+    return {"host": host, "remote_path": remote_path,
+            "local_path": str(local_path), "file_size": local_path.stat().st_size}
+
 
 
 def _run_ssh_command(
@@ -323,10 +678,14 @@ def _run_ssh_command(
 
     try:
         stdin, stdout, stderr = client.exec_command(command, timeout=timeout)
-        stdin.close()
         stdout_bytes = stdout.read()
         stderr_bytes = stderr.read()
         exit_code = stdout.channel.recv_exit_status()
+        # stdin.close() 必须在 recv_exit_status() 之后：设备 SSH 服务端在 stdin
+        # 提前关闭时会先关通道、不发 exit-status，recv_exit_status() 返回 -1，
+        # 导致 evaluate_success 把「输出完整但退出码丢失」误判 STATE_MISMATCH
+        # （2026-10-23 实测：bridge-domain 查询 stdout 完整、rc=-1）。
+        stdin.close()
     except socket.timeout as exc:
         raise RunnerError(
             "RUNNER_SHELL_COMMAND_TIMEOUT",
@@ -357,17 +716,14 @@ def _run_telnet_command(
 
     Uses telnetlib (Python stdlib, deprecated in 3.11, removed in 3.13).
     """
+    # 2026-11-16：Python 3.13+ 移除标准库 telnetlib，uv tool 环境为 3.14 →
+    # 回退到 socket 兼容层 _telnet_compat（最小 telnetlib.Telnet 子集）。
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             import telnetlib
-    except ImportError as exc:
-        raise RunnerError(
-            "RUNNER_SHELL_CONNECT_FAILED",
-            "telnetlib is not available in this Python version (removed in 3.13+).",
-            {"host": host, "port": port, "python_requirement": ">=3.11,<3.13"},
-            retryable=False,
-        ) from exc
+    except ImportError:
+        from atomic_ops.runner import _telnet_compat as telnetlib  # type: ignore[no-redef]
 
     try:
         with warnings.catch_warnings():
@@ -382,14 +738,38 @@ def _run_telnet_command(
         ) from exc
 
     try:
-        tn.read_until(b"ogin:", timeout=timeout)
-        tn.write(username.encode("utf-8") + b"\n")
+        # 2026-10-23：telnet-serial 不回放历史输出，控制台可能已被占用（停在
+        # vpp# 或已登录 shell）。登录必须确认拿到 shell 提示符（2026-11-05）：
+        # getty 重生竞态会停在 login: 中间态，旧实现会把 "localhost login:"
+        # 当命令输出返回（读查询假成功/BD 查询假失败）。失败时在连接内重试一次。
+        logged_in = _telnet_login(
+            tn, username=username, credential=credential, timeout=timeout
+        )
+        if not logged_in:
+            try:
+                tn.read_very_eager()  # 排空残留提示符/横幅后再试一次
+            except EOFError:
+                pass
+            logged_in = _telnet_login(
+                tn, username=username, credential=credential, timeout=timeout
+            )
+        if not logged_in:
+            raise RunnerError(
+                "RUNNER_SHELL_CONNECT_FAILED",
+                "Console login did not reach a shell prompt.",
+                {"host": host, "port": port, "username": username},
+                retryable=True,
+            )
 
-        tn.read_until(b"assword:", timeout=timeout)
-        tn.write(credential.encode("utf-8") + b"\n")
-
-        time.sleep(0.5)
-        tn.read_very_eager()
+        # 登录后先同步（退出 VPP-CLI、排出登录横幅与首提示符），再下发真正的命令 ——
+        # 否则横幅会被 read_until(prompt) 当作本命令的 stdout（横幅竞态）。
+        if not _sync_console_shell(tn, timeout):
+            raise RunnerError(
+                "RUNNER_SHELL_CONNECT_FAILED",
+                "Console shell did not answer the sync sentinel.",
+                {"host": host, "port": port},
+                retryable=True,
+            )
 
         tn.write(command.encode("utf-8") + b"\n")
 
@@ -399,6 +779,10 @@ def _run_telnet_command(
         if not raw_output:
             raw_output = tn.read_until(b">", timeout=1)
 
+        # 收尾：绝不把共享串口留在 VPP-CLI（会污染后续用例的控制台会话）。
+        if _prompt_is_vpp(raw_output):
+            tn.write(b"quit\n")
+            _read_until_prompt(tn, timeout)
         tn.write(b"exit\n")
     except EOFError as exc:
         raise RunnerError(
@@ -418,17 +802,24 @@ def _run_telnet_command(
         tn.close()
 
     text = raw_output.decode("utf-8", errors="replace")
-    lines = text.splitlines()
-    stdout_lines: list[str] = []
-    found_echo = False
-    for line in lines:
-        if not found_echo and command in line:
-            found_echo = True
-            continue
-        stdout_lines.append(line)
+    # 先按字符剥离回显（容忍 tty 折行/PS2 续行提示）；匹配不上再退回整行匹配。
+    un_echoed = _strip_echoed_command(text, command)
+    if un_echoed is not None:
+        text = un_echoed
+    else:
+        lines = text.splitlines()
+        stdout_lines: list[str] = []
+        found_echo = False
+        for line in lines:
+            if not found_echo and command in line:
+                found_echo = True
+                continue
+            stdout_lines.append(line)
+        text = "\n".join(stdout_lines)
+    stdout_lines = text.splitlines()
     if stdout_lines and re.search(r"[#>$]\s*$", stdout_lines[-1].strip()):
         stdout_lines.pop()
-    stdout = "\n".join(stdout_lines).strip()
+    stdout = _strip_console_noise("\n".join(stdout_lines))
 
     return ShellCommandResult(stdout=stdout, stderr="", exit_code=0)
 
@@ -463,6 +854,23 @@ def _run_shell_command(
 
 
 # ── Unified query executor ───────────────────────────────
+
+# 只读查询的失败特征：telnet 通道恒 exit_code=0（拿不到真实退出码），etcd/命令错误
+# 会以文本形式出现在 stdout，若只按 `\S+` 判成功会被误判（2026-11-05 CFG-03-11：
+# `context deadline exceeded` 命中了 BVI_CONFIG_SUCCESS_PATTERN 导致 expected_failure 假失败）。
+_SHELL_FAILURE_MARKER_RE = re.compile(
+    r"(context deadline exceeded|retrying of unary invoker|rpc error:|etcdserver:"
+    r"|command not found|localhost login:|Permission denied)",
+    re.IGNORECASE,
+)
+
+
+def _shell_output_failed(result: ShellCommandResult) -> bool:
+    """只读查询结果是否携带失败特征（SSH 靠退出码，telnet 靠输出特征）。"""
+    if result.exit_code not in (0, -1):
+        return True
+    text = f"{result.stdout or ''}\n{result.stderr or ''}"
+    return bool(_SHELL_FAILURE_MARKER_RE.search(text))
 
 
 def _execute_shell_op(
@@ -502,21 +910,73 @@ def _execute_shell_op(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
-    result = _run_shell_command(
-        transport=transport,
-        host=target_host,
-        port=target_port,
-        username=effective_username,
-        credential=credential,
-        command=command,
-        timeout=timeout,
-    )
+    # 串口横幅/登录竞态兜底（只读查询安全重试）：
+    #   ① 连接/登录/哨兵失败（retryable）直接重连重试 —— 2026-11-05 HA .32 实测
+    #      getty 重生竞态会让登录停在 login: 中间态，宁可重试也不能把 "localhost
+    #      login:" 当输出（假成功/假失败）；
+    #   ② 首读 stdout 为空说明横幅/空读挤占了真实输出，同样重连重试；有内容则不
+    #      重试（含合法的空期望场景）。
+    attempts = 1
+    while True:
+        try:
+            result = _run_shell_command(
+                transport=transport,
+                host=target_host,
+                port=target_port,
+                username=effective_username,
+                credential=credential,
+                command=command,
+                timeout=timeout,
+            )
+            break
+        except RunnerError as exc:
+            if not getattr(exc, "retryable", False) or attempts >= _SHELL_READ_ATTEMPTS:
+                raise
+            time.sleep(0.5)
+            attempts += 1
 
     pattern = success_pattern_override if success_pattern_override else success_pattern
-    if not _shell_output_succeeded(result, pattern, acceptable_exit_codes=acceptable_exit_codes or {0}):
+    while attempts < _SHELL_READ_ATTEMPTS and (
+        not result.stdout.strip() or _shell_output_failed(result)
+    ):
+        time.sleep(1.0 if _shell_output_failed(result) else 0.5)
+        result = _run_shell_command(
+            transport=transport,
+            host=target_host,
+            port=target_port,
+            username=effective_username,
+            credential=credential,
+            command=command,
+            timeout=timeout,
+        )
+        attempts += 1
+
+    if _shell_output_failed(result):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"Shell command reported a failure signature for {op_id}.",
+            {
+                "op_id": op_id,
+                "transport": transport,
+                "exit_code": result.exit_code,
+                "stdout_preview": (result.stdout[:200] if result.stdout else ""),
+                "stderr_preview": (result.stderr[:200] if result.stderr else ""),
+            },
+        )
+
+    success = (
+        _shell_output_succeeded(
+            result,
+            pattern,
+            acceptable_exit_codes=acceptable_exit_codes,
+        )
+        if acceptable_exit_codes is not None
+        else evaluate_success(result, pattern)
+    )
+    if not success:
         raise RunnerError(
             "STATE_MISMATCH",
             f"Shell command output did not match the success pattern for {op_id}.",
@@ -565,7 +1025,7 @@ def build_verify_system_version_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_verify_system_version",
         "status": "dry_run",
@@ -598,7 +1058,7 @@ def execute_verify_system_version(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -666,7 +1126,7 @@ def build_check_bvi_interface_config_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     command = render_command(BVI_CONFIG_COMMAND_TEMPLATE, {"id": bvi_id})
     return {
         "op_id": "fw_check_bvi_interface_config",
@@ -750,7 +1210,7 @@ def build_check_bridge_domain_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_check_bridge_domain",
         "status": "dry_run",
@@ -1052,17 +1512,14 @@ def _run_telnet_cli_session(
     timeout: float,
 ) -> ShellCommandResult:
     """Run one command inside an interactive tgfw-cli session over Telnet."""
+    # 2026-11-16：Python 3.13+ 移除标准库 telnetlib，uv tool 环境为 3.14 →
+    # 回退到 socket 兼容层 _telnet_compat（最小 telnetlib.Telnet 子集）。
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             import telnetlib
-    except ImportError as exc:
-        raise RunnerError(
-            "RUNNER_SHELL_CONNECT_FAILED",
-            "telnetlib is not available in this Python version (removed in 3.13+).",
-            {"host": host, "port": port, "python_requirement": ">=3.11,<3.13"},
-            retryable=False,
-        ) from exc
+    except ImportError:
+        from atomic_ops.runner import _telnet_compat as telnetlib  # type: ignore[no-redef]
 
     try:
         with warnings.catch_warnings():
@@ -1236,7 +1693,7 @@ def build_verify_l2fib_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    username = "root"
     return {
         "op_id": "fw_verify_l2fib",
         "status": "dry_run",
@@ -1275,7 +1732,9 @@ def execute_verify_l2fib(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    username = _username_from_session(session_payload)
+    # 2026-10-23：l2fib 是 TGFW CLI 命令（show l2fib all），必须 admin 身份
+    # （root 落 Linux shell，提示符不匹配 → 超时）。
+    username = _username_from_session(session_payload, default="admin")
     credential = _read_credential_env(credential_env)
 
     result = _run_cli_session_command(
@@ -1757,7 +2216,7 @@ def build_verify_bridge_domain_mac_age_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     return {
         "op_id": "fw_verify_bridge_domain_mac_age",
         "status": "dry_run",
@@ -1794,7 +2253,7 @@ def execute_verify_bridge_domain_mac_age(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -1806,6 +2265,21 @@ def execute_verify_bridge_domain_mac_age(
         command=command,
         timeout=timeout,
     )
+
+    # 串口横幅竞态兜底（只读 show 安全重试）：输出为空/无表头时重连重试。
+    attempts = 1
+    while attempts < _SHELL_READ_ATTEMPTS and not _show_output_valid(result):
+        time.sleep(0.5)
+        result = _run_shell_command(
+            transport=transport,
+            host=target_host,
+            port=target_port,
+            username=effective_username,
+            credential=credential,
+            command=command,
+            timeout=timeout,
+        )
+        attempts += 1
 
     if not _show_output_valid(result):
         raise RunnerError(
@@ -1879,7 +2353,7 @@ def build_config_bridge_domain_mac_age_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     return {
         "op_id": "fw_config_bridge_domain_mac_age",
         "status": "dry_run",
@@ -1938,7 +2412,7 @@ def execute_config_bridge_domain_mac_age(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or "root"
     credential = _read_credential_env(credential_env)
 
     set_result = _run_shell_command(
@@ -2222,6 +2696,12 @@ PROCESS_COMMANDS = {
     "vpp": 'pgrep -f "^/opt/dbappsecurity/bin/vpp -c /appdata/etc/vpp/startup.conf"',
     "dnsmasq": 'pgrep -f "^/opt/dbappsecurity/bin/dnsmasq -k -C /appdata/etc/dns/dnsmasq.conf"',
     "agent": 'pgrep -f "^/opt/dbappsecurity/bin/vpp-agent -config-dir=/appdata/etc/agentcfg"',
+    # 2026-11-10：IPv4 路由相关用例要验的守护进程是 FRR 的 watchfrr/zebra/staticd，
+    # 原来枚举只有 vpp/dnsmasq/agent，用例传 "watchfrr" 直接被 argparse 拒掉。
+    # 命令行取自真机 `ps -eo pid,args`（PREFIX 匹配到命令行开头，与上面三条同口径）。
+    "watchfrr": 'pgrep -f "^/opt/dbappsecurity/bin/watchfrr"',
+    "zebra": 'pgrep -f "^/opt/dbappsecurity/bin/zebra"',
+    "staticd": 'pgrep -f "^/opt/dbappsecurity/bin/staticd"',
 }
 PROCESS_SUCCESS_PATTERN = r"\d+"
 
@@ -2281,23 +2761,36 @@ def execute_verify_process_state(
     credential_env: str,
     process: str,
     timeout: float,
+    wait_seconds: float = 0,
 ) -> dict[str, Any]:
     command = _process_command(process)
-    result = _execute_shell_op(
-        op_id="fw_verify_process_state",
-        transport=transport,
-        command=command,
-        success_pattern=PROCESS_SUCCESS_PATTERN,
-        result_key="pid",
-        stdout_ref_label="<process-state-ref>",
-        base_url=base_url,
-        session_file=session_file,
-        host=host,
-        port=port,
-        credential_env=credential_env,
-        timeout=timeout,
-        username=username,
-    )
+    # 2026-11-11：支持「等待进程出现」——验证守护进程被杀后自动拉起时，pgrep 单次
+    # 探测抓不到重启窗口（DFX-008-001 现场：watchfrr 实际已重启，但首次查询在窗口内）。
+    deadline = time.time() + max(0.0, float(wait_seconds))
+    attempts = 0
+    while True:
+        attempts += 1
+        try:
+            result = _execute_shell_op(
+                op_id="fw_verify_process_state",
+                transport=transport,
+                command=command,
+                success_pattern=PROCESS_SUCCESS_PATTERN,
+                result_key="pid",
+                stdout_ref_label="<process-state-ref>",
+                base_url=base_url,
+                session_file=session_file,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                timeout=timeout,
+                username=username,
+            )
+            break
+        except Exception:  # noqa: BLE001 —— 进程未出现时继续等，超时后原样抛出最后一次结果
+            if time.time() >= deadline:
+                raise
+            time.sleep(1.0)
     pid = result["pid"]
     result["running"] = bool(re.search(r"\d+", pid))
     result["process"] = process
@@ -2364,7 +2857,7 @@ def execute_kill_process(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    effective_username = username or _username_from_session(session_payload)
+    effective_username = username or _username_preview(session_file)
     credential = _read_credential_env(credential_env)
     command = render_command(KILL_COMMAND_TEMPLATE, {"pid": pid})
 
@@ -2568,7 +3061,7 @@ def build_verify_neighbor_probe_dry_run(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    resolved_user = username or _username_from_session(session_payload)
+    resolved_user = username or "root"
     return {
         "op_id": "fw_verify_neighbor_probe",
         "status": "dry_run",
@@ -2606,7 +3099,7 @@ def execute_verify_neighbor_probe(
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     target_host = _resolve_host(explicit_host=host, base_url=base_url)
     target_port = port if port is not None else _default_port(transport)
-    resolved_user = username or _username_from_session(session_payload)
+    resolved_user = username or "root"
     credential = _read_credential_env(credential_env)
 
     result = _run_shell_command(
@@ -3095,6 +3588,526 @@ def execute_verify_iplink_group_status_etcd(
 
 # 进程映射表：后续新增进程类型只需扩展此表。
 # snort -> 单个进程；vpp -> vpp-agent-init / vpp-agent / vpp 多个进程。
+def _validate_nat_rule_id(rule_id: str) -> str:
+    value = str(rule_id or "").strip()
+    if not re.fullmatch(r"[0-9]+", value):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "NAT rule id must be a non-negative integer.",
+            {"id": rule_id},
+        )
+    return value
+
+
+def _nat_snat_vpp_command(table: str) -> str:
+    command = NAT_SNAT_VPP_TABLE_COMMANDS.get(table)
+    if command is None:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Unsupported NAT SNAT VPP table.",
+            {"table": table, "allowed": sorted(NAT_SNAT_VPP_TABLE_COMMANDS)},
+        )
+    return command
+
+
+def _apply_expect_substring(
+    result: dict[str, Any],
+    *,
+    result_key: str,
+    op_id: str,
+    expect_substring: str | None,
+) -> dict[str, Any]:
+    if not expect_substring:
+        result["matched"] = None
+        return result
+    stdout = str(result.get(result_key) or "")
+    if expect_substring not in stdout:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"Expected substring was not found in {op_id} output.",
+            {
+                "op_id": op_id,
+                "expect_substring": expect_substring,
+                "stdout_preview": stdout[:300],
+            },
+        )
+    result["matched"] = True
+    return result
+
+
+def build_verify_nat_snat_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    rule_id: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    normalized_id = _validate_nat_rule_id(rule_id)
+    command = render_command(NAT_SNAT_ETCD_COMMAND_TEMPLATE, {"id": normalized_id})
+    return {
+        "op_id": "fw_verify_nat_snat_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "id": normalized_id,
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_nat_snat_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    rule_id: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_id = _validate_nat_rule_id(rule_id)
+    command = render_command(NAT_SNAT_ETCD_COMMAND_TEMPLATE, {"id": normalized_id})
+    result = _execute_shell_op(
+        op_id="fw_verify_nat_snat_etcd",
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<nat-snat-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    result["id"] = normalized_id
+    return _apply_expect_substring(
+        result,
+        result_key="config_raw",
+        op_id="fw_verify_nat_snat_etcd",
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_nat_snat_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    table: str,
+    expect_substring: str | None,
+    expect_absent_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = _nat_snat_vpp_command(table)
+    return {
+        "op_id": "fw_verify_nat_snat_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": NAT_SNAT_VPP_SUCCESS_PATTERN,
+        },
+        "table": table,
+        "expect_substring": expect_substring or None,
+        "expect_absent_substring": expect_absent_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_nat_snat_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    table: str,
+    expect_substring: str | None,
+    expect_absent_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _nat_snat_vpp_command(table)
+    result = _execute_shell_op(
+        op_id="fw_verify_nat_snat_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=NAT_SNAT_VPP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<nat-snat-vpp-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+    )
+    result["table"] = table
+    result = _apply_expect_substring(
+        result,
+        result_key="output_raw",
+        op_id="fw_verify_nat_snat_vpp",
+        expect_substring=expect_substring,
+    )
+    # 2026-10-26 服务器负载 P2：删除/禁用后需断言 VPP 静态映射已消失。
+    if expect_absent_substring:
+        haystack = str(result.get("output_raw") or "")
+        if expect_absent_substring in haystack:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "VPP output contains the substring that was expected to be absent.",
+                {
+                    "op_id": "fw_verify_nat_snat_vpp",
+                    "table": table,
+                    "expect_absent_substring": expect_absent_substring,
+                    "response_excerpt": haystack[:2000],
+                },
+            )
+        result["expect_absent_substring"] = expect_absent_substring
+        result["absent_matched"] = True
+    return result
+
+
+# ── NAT44 DNAT / STATIC etcd 只读校验 ───────────────────
+
+
+def _build_nat_etcd_dry_run(
+    *,
+    op_id: str,
+    command_template: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    rule_id: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    normalized_id = _validate_nat_rule_id(rule_id)
+    command = render_command(command_template, {"id": normalized_id})
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "id": normalized_id,
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _execute_nat_etcd(
+    *,
+    op_id: str,
+    command_template: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    rule_id: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_id = _validate_nat_rule_id(rule_id)
+    command = render_command(command_template, {"id": normalized_id})
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<nat-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    result["id"] = normalized_id
+    return _apply_expect_substring(
+        result,
+        result_key="config_raw",
+        op_id=op_id,
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_nat_dnat_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_nat_etcd_dry_run(
+        op_id="fw_verify_nat_dnat_etcd",
+        command_template=NAT_DNAT_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+def execute_verify_nat_dnat_etcd(**kwargs: Any) -> dict[str, Any]:
+    return _execute_nat_etcd(
+        op_id="fw_verify_nat_dnat_etcd",
+        command_template=NAT_DNAT_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+def build_verify_nat_dnat44_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_nat_etcd_dry_run(
+        op_id="fw_verify_nat_dnat44_etcd",
+        command_template=NAT_DNAT44_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+def execute_verify_nat_dnat44_etcd(**kwargs: Any) -> dict[str, Any]:
+    return _execute_nat_etcd(
+        op_id="fw_verify_nat_dnat44_etcd",
+        command_template=NAT_DNAT44_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+def build_verify_nat_static_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_nat_etcd_dry_run(
+        op_id="fw_verify_nat_static_etcd",
+        command_template=NAT_STATIC_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+def execute_verify_nat_static_etcd(**kwargs: Any) -> dict[str, Any]:
+    return _execute_nat_etcd(
+        op_id="fw_verify_nat_static_etcd",
+        command_template=NAT_STATIC_ETCD_COMMAND_TEMPLATE,
+        **kwargs,
+    )
+
+
+# ── NAT 地址池（type=5）只读校验（etcd / vppctl）────────
+
+
+def _validate_ippool_name_for_ssh(name: str) -> str:
+    value = str(name or "").strip()
+    # 与 runner/ippool.py 的名称规则保持一致；同时保证可安全拼接进 shell 命令。
+    if not re.fullmatch(r"[A-Za-z0-9一-鿿._-]{1,31}", value) or value in {".", ".."}:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "NAT address-pool name must be 1-31 chars of letters, digits, Chinese, hyphen, underscore or dot.",
+            {"name": name},
+        )
+    return value
+
+
+def _build_nat_ippool_etcd_dry_run(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    normalized_name = _validate_ippool_name_for_ssh(name)
+    command = render_command(NAT_IPPOOL_ETCD_COMMAND_TEMPLATE, {"name": normalized_name})
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "name": normalized_name,
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _execute_nat_ippool_etcd(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_name = _validate_ippool_name_for_ssh(name)
+    command = render_command(NAT_IPPOOL_ETCD_COMMAND_TEMPLATE, {"name": normalized_name})
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<nat-ippool-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    result["name"] = normalized_name
+    return _apply_expect_substring(
+        result,
+        result_key="config_raw",
+        op_id=op_id,
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_ippool_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_nat_ippool_etcd_dry_run(op_id="fw_verify_ippool_etcd", **kwargs)
+
+
+def execute_verify_ippool_etcd(**kwargs: Any) -> dict[str, Any]:
+    return _execute_nat_ippool_etcd(op_id="fw_verify_ippool_etcd", **kwargs)
+
+
+def build_verify_ippool_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    normalized_name = _validate_ippool_name_for_ssh(name)
+    command = render_command(NAT_IPPOOL_VPP_COMMAND_TEMPLATE, {"name": normalized_name})
+    return {
+        "op_id": "fw_verify_ippool_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": NAT_IPPOOL_VPP_SUCCESS_PATTERN,
+        },
+        "name": normalized_name,
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ippool_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_name = _validate_ippool_name_for_ssh(name)
+    command = render_command(NAT_IPPOOL_VPP_COMMAND_TEMPLATE, {"name": normalized_name})
+    result = _execute_shell_op(
+        op_id="fw_verify_ippool_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=NAT_IPPOOL_VPP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<nat-ippool-vpp-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+    )
+    result["name"] = normalized_name
+    return _apply_expect_substring(
+        result,
+        result_key="output_raw",
+        op_id="fw_verify_ippool_vpp",
+        expect_substring=expect_substring,
+    )
 PROCESS_RESTART_MAP: dict[str, dict[str, Any]] = {
     "snort": {
         "patterns": ("snort",),
@@ -3118,6 +4131,795 @@ IPV4_POLICY_KEYWORD = "后台加载IPv4控制策略成功(system:0)"
 IPV6_POLICY_KEYWORD = "后台加载IPv6控制策略成功(system:0)"
 SYSTEM_LOG_KEYWORDS = (IPV4_POLICY_KEYWORD, IPV6_POLICY_KEYWORD)
 
+
+# ── ISP 后端只读校验：etcd / FRR FIB / VPP FIB / 内核路由（2026-11-18）────
+# 用户补充口径：ISP 地址库配置保存在 etcd 的
+# /vnf-agent/vpp1/config/vpp/v1/ippool/<name>（另有 .../refcnt/ippool/<name>
+# 引用计数键）；ISP 路由配置保存在 v2/isproute 下（ispetcd.txt 实机抓包）：
+# /vnf-agent/vpp1/config/vpp/v2/isproute/name/<name>/gw/<nh>Preference/<pref>
+# 或 .../name/<name>/if/<ifname>/Preference/<pref>，另有
+# /vnf-agent/vpp1/config/linux/l3/v2/rest/isproutes/id/<id> 索引键。
+# 生效路由分别从 FRR（vtysh "show ip fib"）、VPP（vppctl show ip fib <prefix>）
+# 和内核（ip r）观察。
+# 非交互 SSH 的 PATH 不含 /opt/dbappsecurity/bin，且 127.0.0.1:2379 需要 etcd
+# 用户名口令，故 etcd 查询沿用 iplink/NAT 族的全路径 + HTTPS(23790) + 客户端证书。
+# 2026-11-18 实测于 10.113.55.63 (V6R01C03SPC200B001)：etcd 键列表与 ChinaMobile
+# 值（type=ISP, config_source=18, ranges 为整数起止）与用户补充完全一致；
+# vtysh -c "show ip fib" 与 ip r 均返回路由表。2026-11-18 又在 10.113.55.102
+# 实测 v2/isproute 键（gw/ 与 if/ 两种后缀）和 vppctl show ip fib <prefix>。
+_ISP_ETCD_PREFIX = (
+    "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 "
+    "--cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem "
+    "--key=/appdata/etc/etcdcerts/etcd-client-key.pem get "
+)
+ISP_ETCD_KEYS_COMMAND = _ISP_ETCD_PREFIX + "--keys-only --prefix / | grep ippool"
+ISP_ETCD_VALUE_COMMAND_TEMPLATE = (
+    _ISP_ETCD_PREFIX + "--print-value-only /vnf-agent/vpp1/config/vpp/v1/ippool/{{name}}"
+)
+ISP_ETCD_VALUE_MARKER = "===ISP_POOL_VALUE==="
+ISP_ETCD_SUCCESS_PATTERN = r"ippool"
+ISP_ROUTE_FRR_COMMAND = '/opt/dbappsecurity/bin/vtysh -c "show ip fib"'
+ISP_ROUTE_FRR_SUCCESS_PATTERN = r"(?s).*"
+ISP_ROUTE_STATS_COMMAND = "ip r"
+ISP_ROUTE_STATS_SUCCESS_PATTERN = r"(?s).*"
+ISP_ROUTE_ETCD_KEYS_COMMAND = (
+    _ISP_ETCD_PREFIX + "--keys-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/"
+)
+ISP_ROUTE_ETCD_KEY_MARKER = "===ISP_ROUTE_KEYS==="
+ISP_ROUTE_ETCD_FAMILY_PREFIXES = ("IPV4_ISP", "IPV6_ISP")
+ISP_ROUTE_ETCD_VALUE_MARKER_TEMPLATE = "===ISP_ROUTE_VALUE:{{key_name}}==="
+ISP_ROUTE_ETCD_SUCCESS_PATTERN = r"===ISP_ROUTE_KEYS==="
+ISP_ROUTE_VPP_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show ip fib {{prefix}}"
+ISP_ROUTE_VPP6_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show ip6 fib {{prefix}}"
+ISP_ROUTE_VPP_SUCCESS_PATTERN = r"(?s).*"
+
+
+def _validate_isp_pool_name_for_ssh(name: str) -> str:
+    value = str(name or "").strip()
+    # 与 runner/isp_pool.py 的池名规则保持一致；同时保证可安全拼接进 etcd key。
+    if not re.fullmatch(r"[A-Za-z0-9一-鿿._-]{1,31}", value) or value in {".", ".."}:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "ISP address-pool name must be 1-31 chars of letters, digits, Chinese, hyphen, underscore or dot.",
+            {"name": name},
+        )
+    return value
+
+
+def _normalize_optional_isp_name(name: str | None) -> str | None:
+    """空串/纯空白视为未指定；非空值按池名规则校验。"""
+    if name is None:
+        return None
+    value = str(name).strip()
+    return _validate_isp_pool_name_for_ssh(value) if value else None
+
+
+def _isp_etcd_command(name: str | None) -> str:
+    """列出 ippool 键；给了 name 时再追加该地址库的 etcd 值查询。"""
+    if not name:
+        return ISP_ETCD_KEYS_COMMAND
+    normalized = _validate_isp_pool_name_for_ssh(name)
+    value_command = render_command(ISP_ETCD_VALUE_COMMAND_TEMPLATE, {"name": normalized})
+    return f"{ISP_ETCD_KEYS_COMMAND}; echo '{ISP_ETCD_VALUE_MARKER}'; {value_command}"
+
+
+def _isp_route_key_names(name: str | None) -> list[str]:
+    """把裸名或 IPV4_ISP/IPV6_ISP 前缀名展开成 etcd 里可能出现的候选 key 名。
+
+    设备既可能用裸名（如 ChinaMobile）也可能用带族前缀的对象名
+    （如 IPV4_ISPgouhonglin）落库，故按三种写法逐一查询，输出处用 marker
+    区分是哪一个候选命中。
+    """
+    if not name:
+        return []
+    value = str(name).strip()
+    base = value
+    for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES:
+        if base.startswith(prefix) and len(base) > len(prefix):
+            base = base[len(prefix):]
+            break
+    base = _validate_isp_pool_name_for_ssh(base)
+    candidates = [f"{prefix}{base}" for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES]
+    candidates.append(base)
+    if value not in candidates:
+        candidates.append(value)
+    return list(dict.fromkeys(candidates))
+
+
+def _isp_route_etcd_command(name: str | None) -> str:
+    """列出 v2/isproute 键；给了 name 时再按候选 key 名查询该路由的值。"""
+    parts = [f"echo '{ISP_ROUTE_ETCD_KEY_MARKER}'", ISP_ROUTE_ETCD_KEYS_COMMAND]
+    for key_name in _isp_route_key_names(name):
+        marker = render_command(
+            ISP_ROUTE_ETCD_VALUE_MARKER_TEMPLATE,
+            {"key_name": key_name},
+        )
+        parts.append(f"echo '{marker}'")
+        parts.append(
+            _ISP_ETCD_PREFIX
+            + f"--print-value-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/name/{key_name}/"
+        )
+    return "; ".join(parts)
+
+
+def _normalize_optional_isp_route_name(name: str | None) -> str | None:
+    """路由名允许裸名或带 IPV4_ISP/IPV6_ISP 前缀；空白视为未指定。"""
+    if name is None:
+        return None
+    value = str(name).strip()
+    if not value:
+        return None
+    base = value
+    for prefix in ISP_ROUTE_ETCD_FAMILY_PREFIXES:
+        if base.startswith(prefix) and len(base) > len(prefix):
+            base = base[len(prefix):]
+            break
+    _validate_isp_pool_name_for_ssh(base)
+    return value
+
+
+def _validate_isp_fib_prefix(prefix: str | None) -> str:
+    """校验并规范化 VPP FIB 查询前缀（裸 IP 会补全为 /32 或 /128）。"""
+    value = str(prefix or "").strip()
+    if not value:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "An IP address or CIDR prefix is required for VPP FIB verification.",
+            {"prefix": prefix},
+        )
+    try:
+        interface = ipaddress.ip_interface(value)
+    except ValueError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "prefix must be a valid IPv4 or IPv6 address or CIDR.",
+            {"prefix": prefix},
+        ) from exc
+    return f"{interface.ip}/{interface.network.prefixlen}"
+
+
+def _isp_fib_command(prefix: str) -> str:
+    """IPv6 前缀必须走 show ip6 fib：show ip fib 对 IPv6 输入会静默转储整张 IPv4 表。"""
+    template = (
+        ISP_ROUTE_VPP6_COMMAND_TEMPLATE
+        if ":" in prefix
+        else ISP_ROUTE_VPP_COMMAND_TEMPLATE
+    )
+    return render_command(template, {"prefix": prefix})
+
+
+def _build_isp_shell_dry_run(
+    *,
+    op_id: str,
+    command: str,
+    success_pattern: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+    name: str | None = None,
+    acceptable_exit_codes: set[int] | None = None,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file, default="root")
+    payload: dict[str, Any] = {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": success_pattern,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+    if name is not None:
+        payload["name"] = name
+    if acceptable_exit_codes is not None:
+        payload["request"]["acceptable_exit_codes"] = sorted(acceptable_exit_codes)
+    return payload
+
+
+def _execute_isp_shell(
+    *,
+    op_id: str,
+    command: str,
+    success_pattern: str,
+    stdout_ref_label: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+    name: str | None = None,
+    acceptable_exit_codes: set[int] | None = None,
+) -> dict[str, Any]:
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=success_pattern,
+        result_key="output_raw",
+        stdout_ref_label=stdout_ref_label,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        acceptable_exit_codes=acceptable_exit_codes,
+        timeout=timeout,
+    )
+    if name is not None:
+        result["name"] = _validate_isp_pool_name_for_ssh(name)
+    return _apply_expect_substring(
+        result,
+        result_key="output_raw",
+        op_id=op_id,
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_isp_route_fib_dry_run(**kwargs: Any) -> dict[str, Any]:
+    kwargs["name"] = _normalize_optional_isp_name(kwargs.get("name"))
+    command = _isp_etcd_command(kwargs["name"])
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_fib",
+        command=command,
+        success_pattern=ISP_ETCD_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_fib(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    name: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    name = _normalize_optional_isp_name(name)
+    command = _isp_etcd_command(name)
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_fib",
+        command=command,
+        success_pattern=ISP_ETCD_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+        name=name,
+    )
+
+
+def build_verify_isp_route_frr_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_frr",
+        command=ISP_ROUTE_FRR_COMMAND,
+        success_pattern=ISP_ROUTE_FRR_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_frr(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_frr",
+        command=ISP_ROUTE_FRR_COMMAND,
+        success_pattern=ISP_ROUTE_FRR_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-frr-fib-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+
+
+def build_verify_isp_route_stats_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_stats",
+        command=ISP_ROUTE_STATS_COMMAND,
+        success_pattern=ISP_ROUTE_STATS_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_stats(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    return _execute_isp_shell(
+        op_id="fw_verify_isp_route_stats",
+        command=ISP_ROUTE_STATS_COMMAND,
+        success_pattern=ISP_ROUTE_STATS_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-kernel-route-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+
+
+def build_verify_isp_route_etcd_dry_run(**kwargs: Any) -> dict[str, Any]:
+    kwargs["name"] = _normalize_optional_isp_route_name(kwargs.get("name"))
+    command = _isp_route_etcd_command(kwargs["name"])
+    return _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_etcd",
+        command=command,
+        success_pattern=ISP_ROUTE_ETCD_SUCCESS_PATTERN,
+        **kwargs,
+    )
+
+
+def execute_verify_isp_route_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    name: str | None = None,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_name = _normalize_optional_isp_route_name(name)
+    command = _isp_route_etcd_command(normalized_name)
+    result = _execute_isp_shell(
+        op_id="fw_verify_isp_route_etcd",
+        command=command,
+        success_pattern=ISP_ROUTE_ETCD_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-route-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+    )
+    result["name"] = normalized_name
+    return result
+
+
+def build_verify_isp_route_vpp_dry_run(**kwargs: Any) -> dict[str, Any]:
+    prefix = _validate_isp_fib_prefix(kwargs.pop("prefix", None))
+    command = _isp_fib_command(prefix)
+    payload = _build_isp_shell_dry_run(
+        op_id="fw_verify_isp_route_vpp",
+        command=command,
+        success_pattern=ISP_ROUTE_VPP_SUCCESS_PATTERN,
+        acceptable_exit_codes={0, -1},
+        **kwargs,
+    )
+    payload["prefix"] = prefix
+    return payload
+
+
+def execute_verify_isp_route_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    prefix: str,
+    expect_substring: str | None = None,
+    timeout: float,
+) -> dict[str, Any]:
+    normalized_prefix = _validate_isp_fib_prefix(prefix)
+    command = _isp_fib_command(normalized_prefix)
+    result = _execute_isp_shell(
+        op_id="fw_verify_isp_route_vpp",
+        command=command,
+        success_pattern=ISP_ROUTE_VPP_SUCCESS_PATTERN,
+        stdout_ref_label="<isp-route-vpp-fib-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        transport=transport,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        expect_substring=expect_substring,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+    )
+    result["prefix"] = normalized_prefix
+    return result
+
+
+# ── IP-MAC 绑定实测查询（2026-11-10）────────────────────────────────────────
+
+
+_ETCD_BASE = _IPLINK_ETCD_PREFIX[: -len("get --print-value-only ")]
+
+
+def _build_ipmac_etcd_command(path: str | None, prefix: bool, keys_only: bool) -> str:
+    """构建 etcd 查询命令。
+
+    2026-11-10 DUT1（DAS-OS）与 DUT3 双机实测：实际 key 为**逐条**
+    ``/vnf-agent/vpp1/config/vpp/v1/ipmacbind/<name>``（value=JSON）+ 全局
+    ``.../v1/l3ipmacglobal``；用例 10027 口径的整表 key ``ipmacbilist`` **不存在**。
+    故**默认即前缀查询**（.../v1/ipmac）：无参数返回全部绑定值，--keys-only 列 key，
+    --path 查单个 key。
+    """
+    use_prefix = prefix or keys_only or path is None
+    if path is None:
+        path = IPMAC_ETCD_PREFIX_PATH
+    if keys_only:
+        flags = "get --keys-only --prefix"
+    elif use_prefix:
+        flags = "get --print-value-only --prefix"
+    else:
+        flags = "get --print-value-only"
+    return f"{_ETCD_BASE}{flags} {path}"
+
+
+def build_verify_ipmac_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    return {
+        "op_id": "fw_verify_ipmac_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_ETCD_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+    path: str | None = None,
+    prefix: bool = False,
+    keys_only: bool = False,
+) -> dict[str, Any]:
+    command = _build_ipmac_etcd_command(path, prefix, keys_only)
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_etcd",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_ETCD_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<ipmac-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="config_raw", op_id="fw_verify_ipmac_etcd",
+        expect_substring=expect_substring,
+    )
+
+
+def build_verify_ipmac_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    return {
+        "op_id": "fw_verify_ipmac_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": IPMAC_VPP_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipmac_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(IPMAC_VPP_COMMAND_TEMPLATE, {})
+    result = _execute_shell_op(
+        op_id="fw_verify_ipmac_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=IPMAC_VPP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<ipmac-vpp-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    return _apply_expect_substring(
+        result, result_key="output_raw", op_id="fw_verify_ipmac_vpp",
+        expect_substring=expect_substring,
+    )
+
+
+# ── VPP trace 取证（2026-11-10 用户口径，DUT3 实测）──────────────────────────
+
+TRACE_COMMAND_PREFIX = NAT_VPP_COMMAND_PREFIX
+TRACE_SUCCESS_PATTERN = r"(?s).*"  # add/clear 无输出、show 输出文本；成败看 exit_code
+
+
+def _build_trace_add_command(
+    *,
+    node: str,
+    count: int,
+    intf: str | None = None,
+    l2_mac: str | None = None,
+    l3_proto: str | None = None,
+    l3_ip: str | None = None,
+    src_ip: str | None = None,
+    dst_ip: str | None = None,
+    l4_port: str | None = None,
+    src_port: str | None = None,
+    dst_port: str | None = None,
+    pkt_len: str | None = None,
+) -> str:
+    parts = ["trace", "add", node, str(count)]
+    for flag, value in (
+        ("intf", intf), ("l2_mac", l2_mac), ("l3_proto", l3_proto),
+        ("l3_ip", l3_ip), ("src_ip", src_ip), ("dst_ip", dst_ip),
+        ("l4_port", l4_port), ("src_port", src_port), ("dst_port", dst_port),
+    ):
+        if value:
+            parts += [flag, str(value)]
+    if pkt_len:
+        parts += ["pkt_len", str(pkt_len)]
+    return TRACE_COMMAND_PREFIX + " ".join(parts)
+
+
+def _trace_op_common(
+    *,
+    op_id: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str | None,
+    command: str,
+    timeout: float,
+    dry_run: bool,
+    result_key: str = "output_raw",
+    stdout_ref_label: str,
+    expect_substring: str | None = None,
+    not_expect_substring: str | None = None,
+) -> dict[str, Any]:
+    if dry_run:
+        target_host = _resolve_host(explicit_host=host, base_url=base_url)
+        target_port = port if port is not None else _default_port(transport)
+        resolved_username = username if username else _username_preview(session_file)
+        return {
+            "op_id": op_id,
+            "status": "dry_run",
+            "execute_required": True,
+            "transport": transport,
+            "request": {
+                "command": command,
+                "host": target_host,
+                "port": target_port,
+                "username": resolved_username,
+                "success_pattern": TRACE_SUCCESS_PATTERN,
+            },
+            "session_file": str(session_file),
+            "timeout": timeout,
+        }
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=TRACE_SUCCESS_PATTERN,
+        result_key=result_key,
+        stdout_ref_label=stdout_ref_label,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env or "FW_SSH_PASSWORD",
+        timeout=timeout,
+    )
+    if expect_substring:
+        result = _apply_expect_substring(
+            result, result_key=result_key, op_id=op_id,
+            expect_substring=expect_substring,
+        )
+    if not_expect_substring:
+        # 2026-11-11：负向断言（如 IPMAC 优先级用例：报文必须在 ip4-inacl 就被丢弃，
+        # trace 中不得出现 fwsession/policy 节点）。出现在输出中即 STATE_MISMATCH。
+        stdout = str(result.get(result_key) or "")
+        if not_expect_substring in stdout:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"Forbidden substring was found in {op_id} output.",
+                {
+                    "op_id": op_id,
+                    "not_expect_substring": not_expect_substring,
+                    "stdout_preview": stdout[:300],
+                },
+            )
+        result["not_matched"] = True
+    return result
+
+
+def build_trace_clear_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=True, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def execute_trace_clear(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_clear",
+        command=TRACE_COMMAND_PREFIX + "clear trace",
+        dry_run=False, stdout_ref_label="<trace-clear-ref>", **kwargs,
+    )
+
+
+def build_trace_show_dry_run(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=True, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def execute_trace_show(**kwargs: Any) -> dict[str, Any]:
+    return _trace_op_common(
+        op_id="fw_cli_trace_show",
+        command=TRACE_COMMAND_PREFIX + "show trace",
+        dry_run=False, result_key="trace_raw", stdout_ref_label="<trace-show-ref>", **kwargs,
+    )
+
+
+def build_trace_add_dry_run(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=True, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def execute_trace_add(**kwargs: Any) -> dict[str, Any]:
+    add_kwargs = _pop_trace_add_kwargs(kwargs)
+    return _trace_op_common(
+        op_id="fw_cli_trace_add",
+        command=_build_trace_add_command(**add_kwargs),
+        dry_run=False, stdout_ref_label="<trace-add-ref>", **kwargs,
+    )
+
+
+def _pop_trace_add_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    keys = ("node", "count", "intf", "l2_mac", "l3_proto", "l3_ip", "src_ip",
+            "dst_ip", "l4_port", "src_port", "dst_port", "pkt_len")
+    return {k: kwargs.pop(k, None) for k in keys if k in kwargs} or {
+        "node": "dpdk-input", "count": 1000,
+    }
 
 def _validate_process_restart_type(process_type: str) -> dict[str, Any]:
     key = str(process_type).strip().lower()
@@ -3203,6 +5005,9 @@ def execute_verify_process_restart(
 ) -> dict[str, Any]:
     mapping = _validate_process_restart_type(process_type)
     command = _process_restart_command(process_type, wait_seconds)
+    # 2026-10-23：命令内含 sleep(wait_seconds)（默认 300s），CLI 默认 timeout 10s
+    # 必然超时；有效超时按采样窗口放大。
+    effective_timeout = max(float(timeout), float(wait_seconds) + 30.0)
     requested_pid_before = _normalize_pid_before(pid_before)
     result = _execute_shell_op(
         op_id="fw_verify_process_restart",
@@ -3216,7 +5021,7 @@ def execute_verify_process_restart(
         host=host,
         port=port,
         credential_env=credential_env,
-        timeout=timeout,
+        timeout=effective_timeout,
         username=username,
     )
     sections = _parse_sections(result["raw_output"])
@@ -3361,6 +5166,8 @@ def execute_verify_system_resource(
     timeout: float,
 ) -> dict[str, Any]:
     command = _system_resource_command(sample_interval_seconds)
+    # 2026-10-23：命令内含 sleep(sample_interval)（默认 60s），按采样窗口放大有效超时。
+    effective_timeout = max(float(timeout), float(sample_interval_seconds) + 30.0)
     result = _execute_shell_op(
         op_id="fw_verify_system_resource",
         transport=transport,
@@ -3373,7 +5180,7 @@ def execute_verify_system_resource(
         host=host,
         port=port,
         credential_env=credential_env,
-        timeout=timeout,
+        timeout=effective_timeout,
         username=username,
     )
     sections = _parse_sections(result["raw_output"])
@@ -3861,3 +5668,875 @@ def _int_or_none(value: str) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+# ── fw_verify_dns_resolution ──────────────────────────────
+
+
+DNS_RESOLUTION_QTYPES = ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "PTR")
+DNS_RESOLUTION_DEFAULT_QTYPE = "A"
+DNS_RESOLUTION_DEFAULT_QUERY_TIMEOUT = 3
+DNS_RESOLUTION_QUERY_TIMEOUT_MAX = 30
+DNS_RESOLUTION_SSH_TIMEOUT_MARGIN = 15
+DNS_RESOLUTION_STATIC_TTL_THRESHOLD = 1000
+DNS_RESOLUTION_FAIL_EXPECTATIONS = ("0.0.0.0", "fail")
+DNS_RESOLUTION_SPECIAL_EXPECTATIONS = ("any", "not-static", "responsive") + DNS_RESOLUTION_FAIL_EXPECTATIONS
+DNS_RESOLUTION_QTYPE_CODES = {"A": 1, "NS": 2, "CNAME": 5, "PTR": 12, "MX": 15, "TXT": 16, "AAAA": 28}
+DNS_RESOLUTION_RECORD_TYPES = {
+    1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR",
+    15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 257: "CAA",
+}
+DNS_RESOLUTION_RCODE_NAMES = {
+    0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN", 4: "NOTIMP",
+    5: "REFUSED", 6: "YXDOMAIN", 7: "YXRRSET", 8: "NXRRSET", 9: "NOTAUTH", 10: "NOTZONE",
+}
+# 装置为 Ubuntu 精简镜像，无 dig/nslookup/host/dnspython；仅 /usr/bin/python3 可用。
+DNS_RESOLUTION_PYTHON = "/usr/bin/python3"
+DNS_RESOLUTION_RESPONSE_MARKER = "DNS_RESPONSE:"
+DNS_RESOLUTION_TIMEOUT_MARKER = "DNS_TIMEOUT"
+DNS_RESOLUTION_ERROR_MARKER = "DNS_ERROR:"
+DNS_RESOLUTION_NO_NAMESERVER_MARKER = "DNS_NO_NAMESERVER"
+# 标记必须位于行首：telnet 回显的命令文本里含 print("DNS_TIMEOUT") 等字面量，
+# 行首锚定可避免把回显误判成真实结果。
+DNS_RESOLUTION_OUTCOME_PATTERN = (
+    rf"^{re.escape(DNS_RESOLUTION_RESPONSE_MARKER)}[A-Za-z0-9+/=]+"
+    rf"|^{re.escape(DNS_RESOLUTION_TIMEOUT_MARKER)}"
+    rf"|^{re.escape(DNS_RESOLUTION_ERROR_MARKER)}"
+    rf"|^{re.escape(DNS_RESOLUTION_NO_NAMESERVER_MARKER)}"
+)
+DNS_RESOLUTION_QUERY_SCRIPT = """\
+import base64, socket, sys
+server = sys.argv[1]
+query = base64.b64decode(sys.argv[2])
+timeout = float(sys.argv[3])
+def resolve_target():
+    if server:
+        return server
+    try:
+        with open("/etc/resolv.conf") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) > 1 and parts[0] == "nameserver":
+                    return parts[1]
+    except OSError:
+        pass
+    return ""
+target = resolve_target()
+if not target:
+    print("DNS_NO_NAMESERVER")
+    sys.exit(3)
+family = socket.AF_INET6 if ":" in target else socket.AF_INET
+sock = socket.socket(family, socket.SOCK_DGRAM)
+sock.settimeout(timeout)
+try:
+    sock.sendto(query, (target, 53))
+    data, _ = sock.recvfrom(4096)
+except socket.timeout:
+    print("DNS_TIMEOUT")
+    sys.exit(9)
+except OSError as exc:
+    print("DNS_ERROR:" + str(exc))
+    sys.exit(9)
+print("DNS_RESPONSE:" + base64.b64encode(data).decode("ascii"))
+"""
+
+_DNS_RESOLUTION_DOMAIN_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,252})$")
+_DNS_RESOLUTION_IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def _validation_error(message: str, details: dict[str, Any]) -> RunnerError:
+    return RunnerError("RUNNER_VALIDATION_FAILED", message, details)
+
+
+def validate_dns_resolution_inputs(
+    *,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    query_timeout: int,
+    expected_ip: list[str] | None = None,
+    expect_rcode: str | None = None,
+) -> tuple[str, list[str], str | None]:
+    """Validate and normalize the DNS query inputs; returns (qtype, expected, expect_rcode)."""
+    if not isinstance(domain, str) or not _DNS_RESOLUTION_DOMAIN_RE.match(domain):
+        raise _validation_error(
+            "Domain must be 1-253 characters of letters, digits, dots, and hyphens.",
+            {"domain": domain},
+        )
+    if server is not None and not _DNS_RESOLUTION_IPV4_RE.match(server):
+        raise _validation_error(
+            "DNS server must be an IPv4 address.",
+            {"server": server},
+        )
+    qtype_normalized = str(qtype).upper()
+    if qtype_normalized not in DNS_RESOLUTION_QTYPES:
+        raise _validation_error(
+            "Unsupported DNS query type.",
+            {"qtype": qtype, "supported": list(DNS_RESOLUTION_QTYPES)},
+        )
+    try:
+        timeout_value = int(query_timeout)
+    except (TypeError, ValueError) as exc:
+        raise _validation_error(
+            "Query timeout must be an integer number of seconds.",
+            {"query_timeout": query_timeout},
+        ) from exc
+    if not 1 <= timeout_value <= DNS_RESOLUTION_QUERY_TIMEOUT_MAX:
+        raise _validation_error(
+            "Query timeout must be between 1 and 30 seconds.",
+            {"query_timeout": query_timeout, "max": DNS_RESOLUTION_QUERY_TIMEOUT_MAX},
+        )
+    expected = [entry.strip().lower() for entry in (expected_ip or []) if entry.strip()]
+    for entry in expected:
+        if entry in DNS_RESOLUTION_SPECIAL_EXPECTATIONS:
+            continue
+        if not _DNS_RESOLUTION_IPV4_RE.match(entry):
+            raise _validation_error(
+                "Each expected value must be an IPv4 address or one of any/fail/0.0.0.0/not-static/responsive.",
+                {"expected_ip": entry, "supported": list(DNS_RESOLUTION_SPECIAL_EXPECTATIONS)},
+            )
+    if len([entry for entry in expected if entry in DNS_RESOLUTION_SPECIAL_EXPECTATIONS]) and len(expected) > 1:
+        raise _validation_error(
+            "Special expectation keywords cannot be combined with other values.",
+            {"expected_ip": expected},
+        )
+    expect_rcode_normalized: str | None = None
+    if expect_rcode:
+        expect_rcode_normalized = str(expect_rcode).upper()
+        if not re.match(r"^[A-Z]+$", expect_rcode_normalized):
+            raise _validation_error(
+                "Expected rcode must be an uppercase DNS rcode name.",
+                {"expect_rcode": expect_rcode},
+            )
+    return qtype_normalized, expected, expect_rcode_normalized
+
+
+def build_dns_query(*, domain: str, qtype: str, query_id: int | None = None) -> bytes:
+    """Build a minimal recursive DNS query packet: header plus one question."""
+    qname = b""
+    for label in domain.rstrip(".").split("."):
+        encoded = label.encode("ascii")
+        if not 1 <= len(encoded) <= 63:
+            raise ValueError(f"DNS label out of range: {label!r}")
+        qname += bytes([len(encoded)]) + encoded
+    qname += b"\x00"
+    if query_id is None:
+        query_id = random.randint(0, 0xFFFF)
+    header = struct.pack("!HHHHHH", query_id & 0xFFFF, 0x0100, 1, 0, 0, 0)
+    question = struct.pack("!HH", DNS_RESOLUTION_QTYPE_CODES[str(qtype).upper()], 1)
+    return header + qname + question
+
+
+def build_dns_resolution_command(
+    *,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    query_timeout: int,
+    query_id: int | None = None,
+) -> str:
+    query = build_dns_query(domain=domain, qtype=qtype, query_id=query_id)
+    arguments = [
+        DNS_RESOLUTION_PYTHON,
+        "-c",
+        DNS_RESOLUTION_QUERY_SCRIPT,
+        server or "",
+        base64.b64encode(query).decode("ascii"),
+        str(int(query_timeout)),
+    ]
+    return " ".join(shlex.quote(argument) for argument in arguments)
+
+
+def _dns_decode_name(data: bytes, offset: int) -> tuple[str, int]:
+    """Decode a (possibly compressed) DNS name; returns the dotted name and next offset."""
+    labels: list[str] = []
+    next_offset: int | None = None
+    jumps = 0
+    while True:
+        if offset >= len(data):
+            raise ValueError("DNS name runs past packet end")
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            if next_offset is None:
+                next_offset = offset
+            break
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(data):
+                raise ValueError("truncated DNS compression pointer")
+            if next_offset is None:
+                next_offset = offset + 2
+            jumps += 1
+            if jumps > 32:
+                raise ValueError("DNS compression pointer loop")
+            offset = ((length & 0x3F) << 8) | data[offset + 1]
+            continue
+        if length & 0xC0:
+            raise ValueError("unsupported DNS label type")
+        offset += 1
+        if offset + length > len(data):
+            raise ValueError("DNS label runs past packet end")
+        labels.append(data[offset:offset + length].decode("latin-1"))
+        offset += length
+    return (".".join(labels) + "." if labels else "."), next_offset
+
+
+def _decode_dns_rdata(data: bytes, rtype: int, offset: int, rdlength: int) -> str:
+    rdata = data[offset:offset + rdlength]
+    if rtype == 1 and rdlength == 4:
+        return socket.inet_ntoa(rdata)
+    if rtype == 28 and rdlength == 16:
+        return socket.inet_ntop(socket.AF_INET6, rdata)
+    if rtype in (2, 5, 12):
+        name, _ = _dns_decode_name(data, offset)
+        return name
+    if rtype == 15 and rdlength >= 3:
+        preference = struct.unpack("!H", rdata[:2])[0]
+        name, _ = _dns_decode_name(data, offset + 2)
+        return f"{preference} {name}"
+    if rtype == 16:
+        strings: list[str] = []
+        cursor = 0
+        while cursor < len(rdata):
+            chunk_length = rdata[cursor]
+            cursor += 1
+            if cursor + chunk_length > len(rdata):
+                raise ValueError("truncated TXT character-string")
+            strings.append('"' + rdata[cursor:cursor + chunk_length].decode("latin-1") + '"')
+            cursor += chunk_length
+        return " ".join(strings)
+    return rdata.hex()
+
+
+def parse_dns_response(data: bytes) -> tuple[str | None, list[dict[str, Any]]]:
+    """Parse a raw DNS response packet into (rcode name, answer records)."""
+    if len(data) < 12:
+        raise ValueError("DNS response header truncated")
+    _, flags, question_count, answer_count, _, _ = struct.unpack("!HHHHHH", data[:12])
+    rcode_value = flags & 0x000F
+    rcode = DNS_RESOLUTION_RCODE_NAMES.get(rcode_value, f"RCODE{rcode_value}")
+    offset = 12
+    for _ in range(question_count):
+        _, offset = _dns_decode_name(data, offset)
+        offset += 4
+        if offset > len(data):
+            raise ValueError("DNS question section truncated")
+    answers: list[dict[str, Any]] = []
+    for _ in range(answer_count):
+        name, offset = _dns_decode_name(data, offset)
+        if offset + 10 > len(data):
+            raise ValueError("DNS answer record header truncated")
+        rtype, _, ttl, rdlength = struct.unpack("!HHIH", data[offset:offset + 10])
+        offset += 10
+        if offset + rdlength > len(data):
+            raise ValueError("DNS answer rdata truncated")
+        answers.append({
+            "name": name,
+            "ttl": ttl,
+            "type": DNS_RESOLUTION_RECORD_TYPES.get(rtype, f"TYPE{rtype}"),
+            "value": _decode_dns_rdata(data, rtype, offset, rdlength),
+        })
+        offset += rdlength
+    return rcode, answers
+
+
+def dns_resolution_verdict(
+    *,
+    rcode: str | None,
+    answers: list[dict[str, Any]],
+    timed_out: bool,
+    expected: list[str],
+    expect_rcode: str | None,
+) -> tuple[str, str]:
+    """Map a DNS query outcome to a verdict in the fw_verify_dns_resolution vocabulary."""
+    if expected == ["responsive"]:
+        if timed_out:
+            return "DNS_TIMEOUT", "no reply from server"
+        return "PASS", f"service responded (rcode {rcode})"
+    if expected == ["not-static"]:
+        if timed_out:
+            return "DNS_TIMEOUT", "no reply from server"
+        if rcode != "NOERROR":
+            return "PASS", f"non-NOERROR rcode {rcode} - no static answer"
+        if not answers:
+            return "PASS", "NOERROR without answer (NODATA) - no static answer"
+        ttls = [answer["ttl"] for answer in answers]
+        if max(ttls) < DNS_RESOLUTION_STATIC_TTL_THRESHOLD:
+            return "PASS", f"answer ttl {ttls} below static threshold {DNS_RESOLUTION_STATIC_TTL_THRESHOLD}"
+        return "RESOLUTION_MISMATCH", f"static-authored answer still present (ttl {ttls})"
+    if expected and expected[0] in DNS_RESOLUTION_FAIL_EXPECTATIONS:
+        if timed_out or rcode != "NOERROR" or not answers:
+            return "PASS", "expected resolution failure satisfied (no usable answer)"
+        return "RESOLUTION_MISMATCH", f"expected no resolution, got {[answer['value'] for answer in answers]}"
+    if timed_out:
+        return "DNS_TIMEOUT", "no reply from server"
+    if expect_rcode and rcode != expect_rcode:
+        return f"DNS_RCODE_{rcode}", f"expected rcode {expect_rcode}"
+    if expected == ["any"]:
+        if rcode == "NOERROR" and answers:
+            return "PASS", "any-answer satisfied"
+        if rcode != "NOERROR":
+            return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+        return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+    if expected:
+        values = [answer["value"] for answer in answers]
+        hit = [value for value in expected if value in values]
+        if hit:
+            return "PASS", f"expected {hit} present in answer"
+        if rcode != "NOERROR":
+            return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+        if not answers:
+            return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+        return "RESOLUTION_MISMATCH", f"got {values}"
+    if expect_rcode:
+        return "PASS", f"rcode as expected ({rcode})"
+    if rcode == "NOERROR" and answers:
+        return "PASS", "NOERROR with answer"
+    if rcode and rcode != "NOERROR":
+        return f"DNS_RCODE_{rcode}", "non-NOERROR rcode"
+    return "NO_ANSWER", "NOERROR with empty answer (NODATA)"
+
+
+def build_dns_resolution_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    expected_ip: list[str] | None,
+    expect_rcode: str | None,
+    query_timeout: int,
+    timeout: float,
+) -> dict[str, Any]:
+    qtype_normalized, expected, expect_rcode_normalized = validate_dns_resolution_inputs(
+        domain=domain, server=server, qtype=qtype, query_timeout=query_timeout,
+        expected_ip=expected_ip, expect_rcode=expect_rcode,
+    )
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    command = build_dns_resolution_command(
+        domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
+    )
+    return {
+        "op_id": "fw_verify_dns_resolution",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+            "success_pattern": DNS_RESOLUTION_OUTCOME_PATTERN,
+        },
+        "domain": domain,
+        "server": server or "",
+        "qtype": qtype_normalized,
+        "expected": expected,
+        "expect_rcode": expect_rcode_normalized or "",
+        "query_timeout": int(query_timeout),
+        "session_file": str(session_file),
+        "timeout": max(timeout, int(query_timeout) + DNS_RESOLUTION_SSH_TIMEOUT_MARGIN),
+    }
+
+
+def execute_dns_resolution(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    username: str | None = None,
+    domain: str,
+    server: str | None,
+    qtype: str,
+    expected_ip: list[str] | None,
+    expect_rcode: str | None,
+    query_timeout: int,
+    timeout: float,
+) -> dict[str, Any]:
+    qtype_normalized, expected, expect_rcode_normalized = validate_dns_resolution_inputs(
+        domain=domain, server=server, qtype=qtype, query_timeout=query_timeout,
+        expected_ip=expected_ip, expect_rcode=expect_rcode,
+    )
+    session_payload = read_session_file(session_file)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    command = build_dns_resolution_command(
+        domain=domain, server=server, qtype=qtype_normalized, query_timeout=int(query_timeout)
+    )
+    ssh_timeout = max(timeout, int(query_timeout) + DNS_RESOLUTION_SSH_TIMEOUT_MARGIN)
+
+    started = time.monotonic()
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=command,
+        timeout=ssh_timeout,
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+
+    stdout = result.stdout or ""
+    error_details: dict[str, Any] = {
+        "op_id": "fw_verify_dns_resolution",
+        "transport": transport,
+        "exit_code": result.exit_code,
+        "stdout_preview": stdout[:200],
+        "stderr_preview": (result.stderr[:200] if result.stderr else ""),
+    }
+    response_match = re.search(
+        rf"^{re.escape(DNS_RESOLUTION_RESPONSE_MARKER)}([A-Za-z0-9+/=]+)", stdout, re.MULTILINE
+    )
+    if response_match:
+        try:
+            rcode, answers = parse_dns_response(
+                base64.b64decode(response_match.group(1), validate=True)
+            )
+        except ValueError as exc:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "DNS response packet could not be parsed for fw_verify_dns_resolution.",
+                {**error_details, "parse_error": str(exc)},
+            ) from exc
+        timed_out = False
+    elif re.search(
+        rf"^{re.escape(DNS_RESOLUTION_TIMEOUT_MARKER)}|^{re.escape(DNS_RESOLUTION_ERROR_MARKER)}",
+        stdout, re.MULTILINE,
+    ):
+        # 无应答/网络不可达与 dig 退出码 9 同义：达到明确结局，交给 verdict 判定。
+        rcode, answers, timed_out = None, [], True
+    elif re.search(rf"^{re.escape(DNS_RESOLUTION_NO_NAMESERVER_MARKER)}", stdout, re.MULTILINE):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "No DNS nameserver is configured on the device and no --server was given.",
+            error_details,
+        )
+    else:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "DNS query did not produce a parsable response for fw_verify_dns_resolution.",
+            error_details,
+        )
+    verdict, reason = dns_resolution_verdict(
+        rcode=rcode, answers=answers, timed_out=timed_out,
+        expected=expected, expect_rcode=expect_rcode_normalized,
+    )
+    return {
+        "op_id": "fw_verify_dns_resolution",
+        "status": "success",
+        "transport": transport,
+        "data": {
+            "domain": domain,
+            "server": server or "",
+            "qtype": qtype_normalized,
+            "expected": expected,
+            "expect_rcode": expect_rcode_normalized or "",
+            "rcode": rcode,
+            "answers": answers,
+            "timed_out": timed_out,
+            "verdict": verdict,
+            "matched": verdict == "PASS",
+            "reason": reason,
+            "elapsed_ms": elapsed_ms,
+        },
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {
+            "exit_code": result.exit_code,
+            "stdout_ref": "<dns-query-output-ref>",
+            "stderr_ref": "<diag-snapshot-ref>",
+        },
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+def parse_vpp_fib(raw: str, prefix: str) -> dict[str, Any]:
+    """判定前缀是否已下发到 VPP 转发面（依据 2026-11-10 真机样本）。
+
+    生效（30.1.1.0/24）:
+        ``30.1.1.0/24 fib:0 index:37 locks:2``  —— 前缀以表项头行出现，
+        后续 forwarding 段为 ``ipv4-glean`` / ``ipv4 via <nh> <if>``
+    不生效（80.1.1.0/24）:
+        输出里根本没有该前缀，只有默认路由 ``0.0.0.0/0 ... dpo-drop``
+
+    故判据为「存在以该前缀开头的表项行」，且该表项不是 ``dpo-drop``（黑洞）。
+    """
+    lines = raw.splitlines()
+    header_index = None
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith(prefix + " fib:") or s.startswith(prefix + " "):
+            header_index = i
+            break
+
+    header_found = header_index is not None
+    block = chr(10).join(lines[header_index:]) if header_found else ""
+    drop = "dpo-drop" in block
+    installed = header_found and not drop
+
+    next_hop: str | None = None
+    interface: str | None = None
+    if installed:
+        m = re.search(r"ipv4 via (\d+\.\d+\.\d+\.\d+)\s+([\w./-]+)", block)
+        if m:
+            next_hop, interface = m.group(1), m.group(2)
+        if interface is None:
+            m = re.search(r"(?:ipv4-glean|dpo-receive): ([\w./-]+)", block)
+            if m:
+                interface = m.group(1)
+        if interface is None:
+            m = re.search(r"^\s+([A-Z]{2}[\w./-]*)\s*$", block, re.M)
+            if m:
+                interface = m.group(1)
+
+    return {
+        "prefix": prefix,
+        "installed": installed,
+        "drop": drop,
+        "next_hop": next_hop,
+        "interface": interface,
+        "raw": raw,
+    }
+
+
+def parse_frr_route(raw: str, prefix: str) -> dict[str, Any]:
+    """判定前缀是否存在于 FRR 路由表（依据 2026-11-10 真机样本）。
+
+    生效（30.1.1.0/24）:
+        ``Routing entry for 30.1.1.0/24`` + ``Known via "connected", distance 0, metric 0, best``
+        + ``* directly connected, GE5_3`` 或 ``* 30.1.1.2, via GE5_3, weight 1``
+    不生效（80.1.1.0/24）:
+        整段输出只有 ``% Network not in table``
+    """
+    installed = ("Routing entry for" in raw) and ("% Network not in table" not in raw)
+
+    protocol = distance = metric = None
+    next_hop: str | None = None
+    interface: str | None = None
+
+    if installed:
+        m = re.search(r'Known via "([^"]+)",\s*distance (\d+),\s*metric (\d+)', raw)
+        if m:
+            protocol, distance, metric = m.group(1), m.group(2), m.group(3)
+        m = re.search(r"\*\s*(\d+\.\d+\.\d+\.\d+),\s*via\s+([\w./-]+)", raw)
+        if m:
+            next_hop, interface = m.group(1), m.group(2)
+        else:
+            m = re.search(r"\*\s*directly connected,\s*([\w./-]+)", raw)
+            if m:
+                interface = m.group(1)
+
+    return {
+        "prefix": prefix,
+        "installed": installed,
+        "protocol": protocol,
+        "distance": distance,
+        "metric": metric,
+        "next_hop": next_hop,
+        "interface": interface,
+        "raw": raw,
+    }
+
+
+def _build_route_query_dry_run(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": op_id,
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+            "success_pattern": _ROUTE_QUERY_SUCCESS_PATTERN,
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _execute_route_query(
+    *,
+    op_id: str,
+    command: str,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    timeout: float,
+    parser,
+    prefix: str,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host,
+        port=target_port,
+        username="root",
+        credential=credential,
+        command=command,
+        timeout=timeout,
+    )
+    # vppctl 经非交互通道执行时 channel 可能无退出码（paramiko 返回 -1），
+    # 此时以输出判定为准，不因退出码报错。
+    if result.exit_code not in (0, None, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            f"{op_id} command exited non-zero.",
+            {
+                "op_id": op_id,
+                "exit_code": result.exit_code,
+                "command": command,
+                "stderr_preview": (result.stderr[:2000] if result.stderr else ""),
+            },
+        )
+    parsed = parser(result.stdout or "", prefix)
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "transport": transport,
+        "prefix": parsed["prefix"],
+        "installed": parsed["installed"],
+        "next_hop": parsed["next_hop"],
+        "interface": parsed["interface"],
+        "detail": {k: v for k, v in parsed.items()
+                   if k not in ("prefix", "installed", "next_hop", "interface", "raw")},
+        "raw": parsed["raw"],
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+        },
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_verify_fib_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _build_route_query_dry_run(op_id="fw_verify_static_route_vpp",
+                                     command=command, **kw)
+
+
+def execute_verify_fib_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _execute_route_query(op_id="fw_verify_static_route_vpp", command=command,
+                                parser=parse_vpp_fib, prefix=prefix, **kw)
+
+
+def build_verify_frr_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _build_route_query_dry_run(op_id="fw_verify_static_route_frr",
+                                     command=command, **kw)
+
+
+def execute_verify_frr_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
+    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
+    return _execute_route_query(op_id="fw_verify_static_route_frr", command=command,
+                                parser=parse_frr_route, prefix=prefix, **kw)
+
+
+# ── 链路负载分担策略实时速率（VPP LB policy）──────────────────────────────
+# 实测命令（2026-11-10，10.113.55.122，打流中采样）：
+#   vppctl: /opt/dbappsecurity/bin/vppctl show lb-policy all
+# 样例回显：
+#   id 0, name LB-V4ROUTE, vrf 0
+#       mode WEIGHT, session-hold 0, overload-protection 0
+#       interface info (2):
+#           [ 0]sw_if_index 15, ..., weight 1 priority 1, health-check OFF||1, rate 788576
+#           [ 1]sw_if_index 16, ..., weight 2 priority 1, health-check OFF||1, rate 1573658
+# rate 是**实时平滑速率（bit/s）**：停流后回落为 0，
+# 因此采样必须与打流同时进行，停流之后再读只会拿到 0。
+LB_POLICY_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show lb-policy all"
+_LB_POLICY_HEADER_RE = re.compile(r"^id\s+(\d+),\s*name\s+(\S+?),\s*vrf\s+(\d+)\s*$")
+_LB_POLICY_MODE_RE = re.compile(
+    r"^\s*mode\s+(\S+),\s*session-hold\s+(\d+),\s*overload-protection\s+(\d+)\s*$")
+_LB_POLICY_IFACE_RE = re.compile(
+    r"\[\s*(\d+)\]\s*sw_if_index\s+(\d+),.*?"
+    r"bandwidth\s+(\d+),\s*threshold\s+(\d+),.*?"
+    r"weight\s+(\d+)\s+priority\s+(\d+),\s*health-check\s+(\S+?)(?:,)?\s*rate\s+(\d+)")
+
+
+def parse_lb_policy_rates(raw: str, policy_name: str = "") -> dict[str, Any]:
+    """解析 `vppctl show lb-policy all`，提取每条出口的实时速率与分担占比。
+
+    Args:
+        raw: 命令原始回显。
+        policy_name: 只看该策略名；空串表示全部策略。
+
+    Returns:
+        {"policies": [...], "matched": bool, "total_rate": int, "raw": raw}
+
+    每条 interface 额外给出：
+      - ``share``：rate / 本策略所有出口 rate 之和（保留 4 位小数）；
+        所有出口都为 0（无流量）时统一记 0.0，不臆造比例。
+      - ``rate_ratio``：与本策略首个非零出口的整数比值描述，如 ``"1:2"``；
+        无流量时为 ``""``。
+    """
+    policies: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+
+    for line in (raw or "").splitlines():
+        stripped = line.strip()
+        m = _LB_POLICY_HEADER_RE.match(stripped)
+        if m:
+            current = {
+                "id": int(m.group(1)),
+                "name": m.group(2),
+                "vrf": int(m.group(3)),
+                "mode": "",
+                "session_hold": 0,
+                "overload_protection": 0,
+                "interfaces": [],
+            }
+            policies.append(current)
+            continue
+        if current is None:
+            continue
+        m = _LB_POLICY_MODE_RE.match(line)
+        if m:
+            current["mode"] = m.group(1)
+            current["session_hold"] = int(m.group(2))
+            current["overload_protection"] = int(m.group(3))
+            continue
+        m = _LB_POLICY_IFACE_RE.search(line)
+        if m:
+            current["interfaces"].append({
+                "index": int(m.group(1)),
+                "sw_if_index": int(m.group(2)),
+                "bandwidth": int(m.group(3)),
+                "threshold": int(m.group(4)),
+                "weight": int(m.group(5)),
+                "priority": int(m.group(6)),
+                "health_check": m.group(7),
+                "rate": int(m.group(8)),
+            })
+
+    if policy_name:
+        policies = [p for p in policies if p["name"] == policy_name]
+
+    for policy in policies:
+        total = sum(i["rate"] for i in policy["interfaces"])
+        policy["total_rate"] = total
+        for iface in policy["interfaces"]:
+            iface["share"] = round(iface["rate"] / total, 4) if total else 0.0
+        # 策略级比值：以最小非零速率为 1，四舍五入到整数（差值 <0.1 视为整数倍）。
+        # 实测速率有抖动（791131 / 1571745），逐对求 gcd 会得到无意义的长串，
+        # 因此比值只在策略级给出，且容差内归整。
+        nonzero = [i["rate"] for i in policy["interfaces"] if i["rate"] > 0]
+        if nonzero:
+            base = min(nonzero)
+            parts = []
+            for iface in policy["interfaces"]:
+                ratio = iface["rate"] / base
+                parts.append(str(int(round(ratio)))
+                             if abs(ratio - round(ratio)) < 0.1 else f"{ratio:.2f}")
+            policy["rate_ratio"] = ":".join(parts)
+        else:
+            policy["rate_ratio"] = ""
+
+    return {
+        "policies": policies,
+        "matched": bool(policies),
+        "total_rate": sum(p["total_rate"] for p in policies),
+        "raw": raw or "",
+    }
+
+
+def build_verify_interface_statistics_dry_run(**kw: Any) -> dict[str, Any]:
+    return _build_route_query_dry_run(
+        op_id="fw_verify_interface_statistics",
+        command=LB_POLICY_COMMAND_TEMPLATE,
+        **kw,
+    )
+
+
+def execute_verify_interface_statistics(
+    *,
+    policy_name: str = "",
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host,
+        port=target_port,
+        username="root",
+        credential=credential,
+        command=LB_POLICY_COMMAND_TEMPLATE,
+        timeout=timeout,
+    )
+    # vppctl 经非交互通道执行时 channel 可能无退出码（paramiko 返回 -1），
+    # 此时以输出判定为准，不因退出码报错。
+    if result.exit_code not in (0, None, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            "fw_verify_interface_statistics command exited non-zero.",
+            {
+                "op_id": "fw_verify_interface_statistics",
+                "exit_code": result.exit_code,
+                "command": LB_POLICY_COMMAND_TEMPLATE,
+                "stderr_preview": (result.stderr[:2000] if result.stderr else ""),
+            },
+        )
+    parsed = parse_lb_policy_rates(result.stdout or "", policy_name)
+    return {
+        "op_id": "fw_verify_interface_statistics",
+        "status": "success",
+        "transport": transport,
+        "policy_name": policy_name,
+        "matched": parsed["matched"],
+        "total_rate": parsed["total_rate"],
+        "policies": parsed["policies"],
+        "raw": parsed["raw"],
+        "request": {
+            "command": LB_POLICY_COMMAND_TEMPLATE,
+            "host": target_host,
+            "port": target_port,
+            "username": "root",
+        },
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }

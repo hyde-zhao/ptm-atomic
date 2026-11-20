@@ -42,6 +42,14 @@ def _add_capture_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--starttime", type=int, help="Unix-second start timestamp (required for custom).")
     parser.add_argument("--endtime", type=int, help="Unix-second end timestamp (required for custom).")
+    parser.add_argument(
+        "--expect-substring",
+        help="Fail with STATE_MISMATCH unless at least one entry message contains this substring.",
+    )
+    parser.add_argument(
+        "--expect-absent-substring",
+        help="Fail with STATE_MISMATCH if any entry message contains this substring.",
+    )
 
 
 def _run_capture(args: argparse.Namespace) -> int:
@@ -59,6 +67,8 @@ def _run_capture(args: argparse.Namespace) -> int:
         timetype = getattr(args, "timetype", "1h")
         starttime: Any = getattr(args, "starttime", None)
         endtime: Any = getattr(args, "endtime", None)
+        expect_substring = getattr(args, "expect_substring", None)
+        expect_absent_substring = getattr(args, "expect_absent_substring", None)
 
         if not ctx.get("execute"):
             result = build_operation_log_dry_run(
@@ -67,6 +77,8 @@ def _run_capture(args: argparse.Namespace) -> int:
                 page=page, size=size, timetype=timetype, starttime=starttime, endtime=endtime,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
             )
         else:
             result = execute_operation_log(
@@ -75,6 +87,8 @@ def _run_capture(args: argparse.Namespace) -> int:
                 page=page, size=size, timetype=timetype, starttime=starttime, endtime=endtime,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=expect_substring,
+                expect_absent_substring=expect_absent_substring,
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
