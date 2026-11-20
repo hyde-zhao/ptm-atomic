@@ -52,6 +52,19 @@ returns:
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
 idempotent: true
+rollback_strategy:
+  # 2026-11-20 补登记：同 fw_config_iplink —— 原无声明导致中断时组对象残留，
+  # 重跑同名组报 eObjCreateExist。name 即 DELETE /api/v1/linkgroup?id=<name> 的 id。
+  type: inverse_op
+  op_id: fw_delete_iplink_group
+  required_inputs:
+    - name
+  id_source: response
+  id_field: linkgroup_name
+  notes: >-
+    用例结束按 name 删除本次创建的 IP-Link 组。id 取自创建响应 data.linkgroup_name，
+    不用 args：创建失败（负例 / eObjCreateExist）时响应无该字段，resolve_id 返回
+    None，框架不构造定位键并判「无物可回收」跳过，不误删设备上原有的组。
 dry_run_supported: true
 risk_level: high
 timeout_ms: 30000
