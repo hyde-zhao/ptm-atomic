@@ -1,0 +1,54 @@
+schema_version: "1.1"
+op_id: fw_verify_l3ipmac_global
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_l3ipmac_global
+description: Query the cross-layer IP-MAC detection global switch and probe interval through /api/v1/l3ipmac/global.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be l3ipmac_global for this operation.
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: l3ipmac_global
+returns:
+  status: success
+  data:
+    observed_state_ref: "<l3ipmac-global-state-ref>"
+    global_config: "<l3ipmac-global-config>"
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: observation
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - The global enable flag and interval are returned under vals such as vals[0].enable and vals[0].interval.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - l3ipmac
+  - snmp
+  - verification
+aliases:
+  - cross-layer-ipmac-global
+  - cross-layer-detection
+  - l3ipmac-global
+  - l3-ipmac-global
+since_version: "1.23.0"

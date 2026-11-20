@@ -1,0 +1,70 @@
+schema_version: "1.1"
+op_id: fw_verify_l3ipmac_detect
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_l3ipmac_detect
+description: Query cross-layer IP-MAC detection results through /api/v1/l3ipmac/detectresult.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  query_domain:
+    type: string
+    required: true
+    description: Must be l3ipmac_detect for this operation.
+  page:
+    type: int
+    required: false
+    description: Page number for the detection result list; the captured sample used 1.
+  size:
+    type: int
+    required: false
+    description: Page size for the detection result list; the captured sample used 10.
+  ip:
+    type: string
+    required: false
+    description: Optional IP filter; the captured sample sent an empty value.
+inputs:
+  session_ref: "<session-ref>"
+  query_domain: l3ipmac_detect
+  page: 1
+  size: 10
+  ip: ""
+returns:
+  status: success
+  data:
+    observed_state_ref: "<l3ipmac-detect-state-ref>"
+    results: "<l3ipmac-detect-results>"
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: observation
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - The response carries count and vals entries with server name, IP address, MAC address and update time.
+  - Results stay empty until cross-layer detection is enabled and an upstream SNMP server answers.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - l3ipmac
+  - snmp
+  - verification
+aliases:
+  - cross-layer-ipmac-detect
+  - l3ipmac-detect
+  - detection-result
+  - cross-layer-probe-result
+since_version: "1.23.0"

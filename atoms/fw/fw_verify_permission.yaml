@@ -1,0 +1,48 @@
+schema_version: "1.1"
+op_id: fw_verify_permission
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_permission
+description: Query the management permission mode of the signed-in account through /api/v1/user/permmode.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+inputs:
+  session_ref: "<session-ref>"
+returns:
+  status: success
+  data:
+    observed_state_ref: "<permission-state-ref>"
+    permission_mode: "<permission-mode>"
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: observation
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+preconditions:
+  - External orchestration holds a valid session_ref for an authenticated account.
+postconditions:
+  - The response carries vals[0].mode, for example NORMAL for the captured administrator account.
+  - Per-menu permissions and the visible menu tree are served by /api/v1/user/webitem-perm and /api/v1/user/user_menu; those endpoints are not part of this observation contract.
+tags:
+  - firewall
+  - permission
+  - user
+  - verification
+aliases:
+  - permission-mode
+  - privilege-mode
+  - admin-mode
+  - three-power-mode
+since_version: "1.23.0"
