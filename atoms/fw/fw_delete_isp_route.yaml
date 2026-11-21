@@ -1,0 +1,113 @@
+schema_version: "1.1"
+op_id: fw_delete_isp_route
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_isp_route
+description: Delete an ISP route by numeric id through /api/v1/isproute.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_route for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      ISP route delete selector; id is the numeric route id and the runner sends it
+      as the id query value with no JSON body.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: isp_route
+  params:
+    id: 2
+  idempotency_key: "<idempotency-key>"
+side_effect: destructive
+returns:
+  status: success
+  data:
+    id: 2
+    pre_snapshot_ref: "<isp-route-pre-delete-snapshot-ref>"
+    config_result:
+      status: succeeded
+      config_domain: isp_route
+      applied_ref: "<isp-route-delete-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_required: true
+  required_inputs:
+    - id
+    - full_config
+  notes: Recreate the ISP route from the full pre-delete snapshot through fw_config_isp_route.
+pre_snapshot:
+  op_id: fw_verify_isp_route
+  capture_fields:
+    - route
+    - full_config
+rollback_apply:
+  op_id: fw_config_isp_route
+  input_from: pre_snapshot.full_config
+post_verify:
+  op_id: fw_verify_isp_route
+  expected_state: absent
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - RESOURCE_NOT_FOUND
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - capacity_domain
+gate:
+  required: true
+  reason: ISP route deletion removes forwarding for an ISP address pool and requires review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - Gate evidence exists before this high-risk deletion is used.
+  - DELETE must use the numeric id as a query value and must not send a JSON body.
+postconditions:
+  - Deletion result and diagnostic references are available to the caller.
+  - A repeat deletion is mapped to RESOURCE_NOT_FOUND (idempotent).
+tags:
+  - firewall
+  - capacity
+  - isp
+  - isp_route
+  - configuration
+aliases:
+  - isp-route
+  - isproute
+  - isp-routing
+since_version: "1.23.0"

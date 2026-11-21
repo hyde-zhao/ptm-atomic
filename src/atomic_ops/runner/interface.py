@@ -87,9 +87,30 @@ TUNNEL_TYPE_BY_CODE = {15: "4over6", 16: "6over4", 11: "gre"}
 TUNNEL_TYPE_CODES_SET = set(TUNNEL_TYPE_CODES.values())
 
 
+def infer_interface_kind(entry_id: str) -> str:
+    """按接口标识推断 interface_kind（update 未显式给出时兜底）。
+
+    设备实测（2026-11-10）：`fw_update_interface` 只要带了 interface_kind，
+    设备就按「修改接口类型」处理并返回 400「不允许修改接口类型」；因此 update
+    必须能不传 kind。kind 只影响 payload 形状，从 id 即可判定。
+    """
+    eid = str(entry_id or "").strip()
+    if BVI_ID_RE.match(eid):
+        return "bvi"
+    if SUB_ID_RE.match(eid):
+        return "sub"
+    if BOND_ID_RE.match(eid):
+        return "bond"
+    if TUNNEL_ID_RE.match(eid):
+        return "tunnel"
+    if eid.lower().startswith("pppoe"):
+        return "pppoe"
+    return "physical"
+
+
 def build_interface_payload(
     *,
-    interface_kind: str,
+    interface_kind: str = "",
     entry_id: str,
     mode: str = "Route",
     ip_addresses: list[str] | None = None,
@@ -113,8 +134,8 @@ def build_interface_payload(
     dst_addr: str | None = None,
     gre_tunnel_type: int = 1,
     gre_key: int | None = None,
-    gre_check_sum: bool = False,
-    gre_keepalive_enable: bool = False,
+    gre_check_sum: bool | None = None,
+    gre_keepalive_enable: bool | None = None,
     ip6_nd_prefixes: list[str] | None = None,
     ip6_racfg_suppress: int | None = None,
     ipv4_gateway: str | None = None,
@@ -126,6 +147,8 @@ def build_interface_payload(
     ipv6_install_default_route: bool | None = None,
     op_id: str | None = None,
 ) -> dict[str, Any]:
+    if not str(interface_kind or "").strip():
+        interface_kind = infer_interface_kind(entry_id)
     interface_kind = _validate_interface_kind(interface_kind)
     mode = _validate_mode(interface_kind, mode)
     _validate_non_empty("id", entry_id)
@@ -518,6 +541,64 @@ def validate_delete_payload(payload: dict[str, Any]) -> dict[str, str]:
     return {"id": entry_id}
 
 
+def _merge_update_with_current(
+    payload: dict[str, Any],
+    *,
+    base_url: str,
+    headers: dict[str, str],
+    timeout: float,
+    verify_tls: bool,
+    clear_ip: bool = False,
+) -> dict[str, Any]:
+    """把 update 的目标字段合并到设备上接口的**现有对象**上。
+
+    设备实测（2026-11-10 接口文档 + 真机）：`PUT /api/v1/intf` 的 val 必须是完整
+    接口对象，`type` / `vltype` / `mode` / `mtus` 等字段若与现状不符，设备直接回
+    400「不允许修改接口类型」。因此更新必须先 GET 现状再合并，只覆盖调用方显式
+    给出的字段，其余原样带回去。
+    """
+    entry_id = str((payload or {}).get("id") or "").strip()
+    desired = (payload or {}).get("val") or {}
+    if not entry_id or not isinstance(desired, dict) or not desired:
+        return payload
+
+    try:
+        status_code, data, _text = request_json(
+            "GET",
+            f"{base_url}/api/v1/intf?page=1&size=1000",
+            headers=headers,
+            json_payload=None,
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+    except Exception:  # noqa: BLE001 — 读不到现状就按原 payload 下发，保持旧行为
+        return payload
+    if status_code != 200 or not isinstance(data, dict):
+        return payload
+
+    current = None
+    for item in data.get("vals") or []:
+        if isinstance(item, dict) and str(item.get("name")) == entry_id:
+            current = item
+            break
+    if current is None:
+        return payload
+
+    merged = dict(current)
+    for _k, _v in desired.items():
+        # 2026-11-10：CLI 在没给 --ip-address 时会把 ip_addresses 置成 []，
+        # 直接 merged.update 会用空列表覆盖设备现值 -> 只改开关（如
+        # --no-ipv4-reverse-path / --disable）就把接口 IP 清空，业务链路直接断
+        # （真机实测 GE5_2 的 10.1.1.1/24 被抹掉，整批打流 100% 丢包）。
+        # 未显式指定地址时保留现值；确实要清地址用 --clear-ip（聚合成员口入 bond
+        # 前必须先清 IP，否则设备回 eIntfBondUnexpectedPort2）或 --payload-json。
+        if _k == "ip_addresses" and not _v and current.get(_k) and not clear_ip:
+            continue
+        merged[_k] = _v
+    merged["name"] = entry_id
+    return {"id": entry_id, "val": merged}
+
+
 def build_interface_dry_run(
     *,
     op_id: str,
@@ -529,6 +610,7 @@ def build_interface_dry_run(
     timeout: float,
     query: dict[str, Any] | None = None,
     keep_ip: bool = False,
+    clear_ip: bool = False,
 ) -> dict[str, Any]:
     method, _path = _method_path(op_id)
     result = {
@@ -555,6 +637,14 @@ def build_interface_dry_run(
             "On --execute the runner looks up the current device ip_addresses for "
             "this id and fills them into the PUT payload before sending, so that "
             "omitted --ip-address does not wipe existing IPs (full-replacement PUT)."
+        )
+    # 2026-11-11：--clear-ip 明确要求清空接口地址（聚合成员口入 bond 前必须清 IP）。
+    # 与 --keep-ip 互斥，同时给由 CLI 侧拒绝。
+    if clear_ip:
+        result["clear_ip"] = True
+        result["clear_ip_note"] = (
+            "On --execute the runner sends an empty ip_addresses for this id, "
+            "removing all IPv4/IPv6 addresses from the interface."
         )
     return result
 
@@ -612,6 +702,7 @@ def execute_interface(
     retries: int = 0,
     retry_backoff_seconds: float = 1.0,
     aggregate_page_size: int | None = None,
+    clear_ip: bool = False,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     password_encrypted = False
@@ -627,6 +718,15 @@ def execute_interface(
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
     headers = {"Content-Type": "application/json", auth_header: header_value}
+
+    # 2026-11-10：update 需要「读现状 → 合并 → 回写」，否则 type/vltype 与现状不一致
+    # 会被设备判成「修改接口类型」直接 400。
+    if op_id == "fw_update_interface" and isinstance(payload, dict):
+        payload = _merge_update_with_current(
+            payload, base_url=base_url, headers=headers,
+            timeout=timeout, verify_tls=verify_tls,
+            clear_ip=clear_ip,
+        )
 
     def _fetch_single(page_number: int | None, page_size: int | None) -> tuple[int, dict[str, Any], str]:
         # 聚合模式下按内部翻页参数拼 query；非聚合路径（page_number=None）保持既有
@@ -1114,8 +1214,8 @@ def _apply_tunnel(
     *,
     gre_tunnel_type: int,
     gre_key: int | None,
-    gre_check_sum: bool,
-    gre_keepalive_enable: bool,
+    gre_check_sum: bool | None,
+    gre_keepalive_enable: bool | None,
 ) -> None:
     # 透传：tunnel id 格式不做强校验（DUT 校验无效值），仅保留业务约束。
     if tunnel_type not in TUNNEL_TYPE_CODES:
@@ -1136,10 +1236,11 @@ def _apply_tunnel(
         }
         if gre_key is not None:
             gre_val["key"] = _validate_non_negative_int("gre_key", gre_key)
-        if gre_check_sum:
-            gre_val["check_sum"] = True
-        if gre_keepalive_enable:
-            gre_val["keepalive_enable"] = True
+        # 2026-11-13：显式 False 也要下发（False ≠ 未传；True/False 均来自用例意图）
+        if gre_check_sum is not None:
+            gre_val["check_sum"] = bool(gre_check_sum)
+        if gre_keepalive_enable is not None:
+            gre_val["keepalive_enable"] = bool(gre_keepalive_enable)
         val["gre"] = gre_val
     else:
         val["ipip"] = {"src_addr": src_addr, "dst_addr": dst_addr}

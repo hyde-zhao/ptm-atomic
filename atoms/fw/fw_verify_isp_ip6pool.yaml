@@ -1,0 +1,87 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_ip6pool
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_isp_ip6pool
+description: Query IPv6 ISP address pools through /api/v1/ip6pool?type=7 with pagination.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_ip6pool for this operation.
+  page:
+    type: int
+    required: false
+    description: Positive page number for the ISP address-pool query.
+  size:
+    type: int
+    required: false
+    description: Positive page size for the ISP address-pool query.
+  name:
+    type: string
+    required: false
+    description: Optional pool name (raw or IPV6_ISP-prefixed); the runner keeps only the matching entry.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the JSON-serialized filtered response.
+  params:
+    type: json
+    required: true
+    description: ISP address-pool query envelope; GET sends no JSON body and returns count and vals.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: isp_ip6pool
+  page: 1
+  size: 40
+  name: ""
+  expect_substring: ""
+  params: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<isp-ip6pool-state-ref>"
+    full_config_ref: "<isp-ip6pool-full-config-ref>"
+    vals_ref: "<isp-ip6pool-vals-ref>"
+    count: 0
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: isp_ip6pool_query_returns_user_isp_pools
+      input_ref: "<isp-ip6pool-query-result-ref>"
+      expected_result: the device returns count and vals with prefixed name, desc, type=7, ranges, networks and refcnt fields.
+  summary_ref: "<isp-ip6pool-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Query result and diagnostic references are available to the caller.
+  - Any failed check is reported for manual handling.
+tags:
+  - firewall
+  - capacity
+  - ip6pool
+  - isp
+  - verification
+aliases:
+  - isp-address-pool
+  - isp-ip6pool
+  - isp-pool
+since_version: "1.23.0"

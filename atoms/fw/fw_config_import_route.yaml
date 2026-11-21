@@ -1,0 +1,88 @@
+schema_version: "1.1"
+op_id: fw_config_import_route
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_import_route
+description: >-
+  Import route data (e.g. staticRouteV4) from an xlsx that already exists on the
+  device under /userdata/userfile/policyfile/<module_type>/, via
+  POST /api/v1/dataimport.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be route_data for this operation.
+  moduletype:
+    type: string
+    required: true
+    description: Route data module type, e.g. staticRouteV4 (/api/v1/dataimport module_type).
+  file_name:
+    type: string
+    required: true
+    description: >-
+      File on the device. Absolute path is used as-is; a plain filename is resolved to
+      /userdata/userfile/policyfile/<moduletype>/<filename>.
+  is_skip_dup:
+    type: bool
+    required: false
+    description: Skip duplicate entries on import. Defaults to true.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: route_data
+  moduletype: staticRouteV4
+  file_name: ip4route_20261111_160936.xlsx
+  is_skip_dup: true
+  idempotency_key: "<idempotency-key>"
+side_effect: configuration
+returns:
+  status: success
+  data:
+    moduletype: staticRouteV4
+    device_file: /userdata/userfile/policyfile/staticRouteV4/ip4route_20261111_160936.xlsx
+    is_skip_dup: true
+    response: "<device-import-ack>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: high
+timeout_ms: 120000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - RUNNER_CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - The xlsx exists on the device under /userdata/userfile/policyfile/<moduletype>/.
+  - The import result is asynchronous; verify the route table afterwards.
+postconditions:
+  - The device accepted the import task; route table state is confirmed by a verify step.
+tags:
+  - firewall
+  - route
+  - static_route
+  - import
+aliases:
+  - import-route-data
+  - dataimport-route
+  - route-xlsx-import
+since_version: "1.7.0"

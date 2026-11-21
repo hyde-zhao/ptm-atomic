@@ -1,0 +1,77 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_route_frr
+device_type: fw
+transport: ssh
+description: >-
+  Query the effective FRR forwarding table over SSH/Telnet with
+  /opt/dbappsecurity/bin/vtysh -c "show ip fib".
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vtysh requires root privileges.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    output_raw: "<isp-frr-fib-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: frr_fib_returned
+      input_ref: "<isp-frr-fib-raw-ref>"
+      expected_result: >-
+        The device returns the FRR forwarding table from show ip fib, including
+        the selected route markers and the prefixes currently installed.
+  summary_ref: "<isp-frr-fib-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via the runner credential env var.
+  - The vtysh binary is available at /opt/dbappsecurity/bin/vtysh.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo or device.
+tags:
+  - firewall
+  - isp
+  - isp_route
+  - frr
+  - verification
+  - cli
+aliases:
+  - isp-route-frr
+since_version: "1.24.0"

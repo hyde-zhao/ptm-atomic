@@ -223,3 +223,14 @@ operations:
   - fw_delete_l3ipmac_snmp
   - fw_delete_l3ipmac_detect
   - fw_clear_l3ipmac_detect
+  - fw_config_isp_ippool
+  - fw_update_isp_ippool
+  - fw_delete_isp_ippool
+  - fw_delete_batch_isp_ippool
+  - fw_config_isp_ip6pool
+  - fw_update_isp_ip6pool
+  - fw_delete_isp_ip6pool
+  - fw_delete_batch_isp_ip6pool
+  - fw_config_isp_route
+  - fw_delete_isp_route
+  - fw_delete_batch_isp_route

@@ -1,0 +1,73 @@
+schema_version: "1.1"
+op_id: fw_query_route_table
+device_type: fw
+transport: http
+description: >-
+  Query the static-route table with optional filters
+  (GET /api/v1/route?page=&size=&is_ip6=&destaddr=&nexthopaddr=&outgoinginterface=).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_query_route_table
+parameters:
+  page:
+    type: integer
+    required: false
+    description: Paginated query page. Defaults to 1.
+  size:
+    type: integer
+    required: false
+    description: Paginated query page size. Defaults to 40.
+  route_type:
+    type: string
+    required: false
+    description: Address family ipv4|ipv6 (mapped to is_ip6). Defaults to ipv4.
+  dest_addr:
+    type: string
+    required: false
+    description: Destination filter (destaddr), e.g. 80.1.1.0/24. CIDR slash is URL-encoded.
+  next_hop_addr:
+    type: string
+    required: false
+    description: Next-hop filter (nexthopaddr), e.g. 30.1.1.2.
+  outgoing_interface:
+    type: string
+    required: false
+    description: Egress interface filter (outgoinginterface), e.g. GE5_3.
+inputs:
+  page: 1
+  size: 40
+  route_type: ipv4
+  dest_addr: ""
+  next_hop_addr: ""
+  outgoing_interface: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    count: 0
+    routes: "<route-list-ref>"
+    request_ref: "<route-query-request-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - AUTH_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: route_query_returned
+      input_ref: "<route-list-ref>"
+      expected_result: The device returns a count plus a route list filtered by the supplied conditions.
+  summary_ref: "<route-query-summary-ref>"
+preconditions:
+  - Device REST API is reachable and authenticated.
+  - A valid web session is available via the runner session file.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the device.
+tags:
+  - firewall
+  - routing
+  - route-query

@@ -54,6 +54,23 @@ returns:
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
 idempotent: true
+rollback_strategy:
+  # 2026-11-20 补登记：本 atom 原先无 rollback 声明，op_mapper 只能登记 type=none，
+  # 用例中断（超时/前序失败/进程被杀）时创建的 IP-Link 不会被清理，留在设备上；
+  # 下次重跑同名 IP-Link 直接 eObjCreateExist。若该 IP-Link 还引用着子接口，
+  # 接口也会因 eIntfsRefed 删不掉，形成自锁（现场 PC-IPLINK-02-06 / sub6_17217）。
+  # name 即 DELETE /api/v1/iplink?id=<name> 的 id，故 id_source=args / id_field=name。
+  type: inverse_op
+  op_id: fw_delete_iplink
+  required_inputs:
+    - name
+  id_source: response
+  id_field: iplink_name
+  notes: >-
+    用例结束按 name 删除本次创建的 IP-Link。id 取自创建响应 data.iplink_name，
+    不用 args：创建失败（负例 / eObjCreateExist 对象本来就在）时响应无该字段，
+    resolve_id 返回 None，框架不构造定位键并判「无物可回收」跳过，不会误删
+    设备上原有的对象（run_cleanup 对 status=error 的步骤同样会回滚）。
 dry_run_supported: true
 risk_level: high
 timeout_ms: 30000

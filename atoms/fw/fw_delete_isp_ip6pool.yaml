@@ -1,0 +1,113 @@
+schema_version: "1.1"
+op_id: fw_delete_isp_ip6pool
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_isp_ip6pool
+description: Delete an IPv6 ISP address pool by prefixed name id through /api/v1/ip6pool.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_ip6pool for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      ISP address-pool delete selector; id is the prefixed IPV6_ISP<name> id (a
+      raw name is also accepted and normalized). No JSON body is sent.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: isp_ip6pool
+  params:
+    id: IPV6_ISPPOOL_A
+  idempotency_key: "<idempotency-key>"
+side_effect: destructive
+returns:
+  status: success
+  data:
+    name: ISP6_POOL_A
+    pre_snapshot_ref: "<isp-ip6pool-pre-delete-snapshot-ref>"
+    config_result:
+      status: succeeded
+      config_domain: isp_ip6pool
+      applied_ref: "<isp-ip6pool-delete-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_required: true
+  required_inputs:
+    - name
+    - full_config
+  notes: Recreate the IPv6 ISP address pool from the full pre-delete snapshot.
+pre_snapshot:
+  op_id: fw_verify_isp_ip6pool
+  capture_fields:
+    - name
+    - full_config
+rollback_apply:
+  op_id: fw_config_isp_ip6pool
+  input_from: pre_snapshot.full_config
+post_verify:
+  op_id: fw_verify_isp_ip6pool
+  expected_state: absent
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - RESOURCE_NOT_FOUND
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - capacity_domain
+gate:
+  required: true
+  reason: ISP address-pool deletion can break referencing ISP routes and requires review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - Gate evidence exists before this high-risk deletion is used.
+  - DELETE must use the prefixed id as a query value and must not send a JSON body.
+postconditions:
+  - Deletion result and diagnostic references are available to the caller.
+  - A repeat deletion is mapped to RESOURCE_NOT_FOUND (idempotent).
+tags:
+  - firewall
+  - capacity
+  - ip6pool
+  - isp
+  - configuration
+aliases:
+  - isp-address-pool
+  - isp-ip6pool
+  - isp-pool
+since_version: "1.23.0"

@@ -20,6 +20,15 @@ parameters:
     type: string
     required: false
     description: Optional name filter for fuzzy iplink search.
+  expect_status:
+    type: string
+    required: false
+    description: >-
+      Assert the matched entry's status field: "true" = reachable (up),
+      "false" = unreachable (down). Only applies to fw_verify_iplink.
+      A mismatch raises STATE_MISMATCH. Added 2026-11-20 as a replacement for
+      fw_verify_iplink_status_etcd on devices whose etcd does not carry the
+      status/iplink/<name>/<state> key (verified on 10.113.55.122).
 inputs:
   session_ref: "<session-ref>"
   config_domain: iplink
