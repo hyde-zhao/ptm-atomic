@@ -1,0 +1,90 @@
+schema_version: "1.1"
+op_id: fw_delete_l3ipmac_detect
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_l3ipmac_detect
+description: Delete one cross-layer IP-MAC detection result by server name and IP through /api/v1/l3ipmac/detectresult.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be l3ipmac_detect for this operation.
+  params:
+    type: json
+    required: true
+    description: Detection result identifier as query values name (server name) and ip (detected IP address).
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: l3ipmac_detect
+  params:
+    name: snmp-sw-1
+    ip: 192.0.2.50
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: l3ipmac_detect
+      applied_ref: "<l3ipmac-detect-delete-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: destructive
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - configuration
+    - network
+gate:
+  required: false
+  reason: Removing a probe result is reversible on the next detection cycle.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - The result identified by server name and IP exists; the list was read with fw_verify_l3ipmac_detect.
+postconditions:
+  - The single detection result is removed and the result reference is available to the caller.
+  - The exact query contract is derived from the frontend bundle and has not been replayed against a device with non-empty results.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - l3ipmac
+  - snmp
+  - configuration
+aliases:
+  - cross-layer-ipmac-detect
+  - l3ipmac-detect
+  - detection-result
+  - cross-layer-probe-result
+since_version: "1.23.0"

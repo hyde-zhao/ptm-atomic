@@ -1,0 +1,100 @@
+schema_version: "1.1"
+op_id: fw_config_l3ipmac_snmp
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_l3ipmac_snmp
+description: Add a cross-layer IP-MAC SNMP server through /api/v1/l3ipmac/snmpconf.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be l3ipmac_snmp for this operation.
+  params:
+    type: json
+    required: true
+    description: SNMP server envelope with id 0 and val carrying name, snmpversion (V2C or V3), server, macaddrs ({mac} list; the UI allows at most 4), autobindipmac, and v2conf (V2C community, 8-63 characters) or v3conf (username, authmethod, authpassword, encrymode, encrypassword).
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: l3ipmac_snmp
+  params:
+    id: 0
+    val:
+      name: snmp-sw-1
+      snmpversion: V2C
+      server: 192.0.2.10
+      macaddrs:
+        - mac: "02:00:00:00:00:aa"
+      autobindipmac: false
+      v2conf: "<v2-community>"
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: l3ipmac_snmp
+      applied_ref: "<l3ipmac-snmp-config-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: state_mutation
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - network
+gate:
+  required: true
+  reason: An SNMP server supplies the upstream address table that drives automatic cross-layer binding and carries community or user credentials.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - Gate evidence exists before this high-risk configuration contract is used.
+  - The SNMP server address is reachable from the firewall management plane.
+postconditions:
+  - The SNMP server is created and the result reference is available to the caller.
+  - The server is read back with fw_verify_l3ipmac_snmp; the name is the identifier used by update and delete.
+  - The V2C community must be 8-63 characters; the UI rejects shorter values.
+  - The list readback returns v2conf and the V3 auth/encry values as plaintext, so callers must avoid logging query output.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - l3ipmac
+  - snmp
+  - configuration
+aliases:
+  - cross-layer-ipmac-snmp
+  - l3ipmac-snmp
+  - snmp-server
+  - snmp-switch-config
+since_version: "1.23.0"
