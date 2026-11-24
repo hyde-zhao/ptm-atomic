@@ -123,6 +123,18 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--page", type=int, default=1, help="Paginated query page.")
     parser.add_argument("--size", type=int, default=40, help="Paginated query page size.")
     parser.add_argument("--key", default="", help="Optional name filter for fuzzy search.")
+    # 2026-11-20：按探测状态断言（仅 fw_verify_iplink 生效）。
+    # 背景：链路探测用例原先靠 fw_verify_iplink_status_etcd 查 etcd 的
+    # status/iplink/<name>/<state> key，但 10.113.55.122 实测该 key 不存在
+    # （etcd 只写 iplink 配置键，无 status 键），导致每步轮询 15 次 × 2s 空转。
+    # GET /api/v1/iplink 的 vals[].status（true=可达 / false=不可达）可直接断言。
+    parser.add_argument(
+        "--expect-status",
+        choices=("true", "false"),
+        default=None,
+        help="Assert the matched entry's status field (true=reachable, false=unreachable). "
+             "Only applies to fw_verify_iplink; mismatch raises STATE_MISMATCH.",
+    )
 
 
 def _add_refcount_args(parser: argparse.ArgumentParser) -> None:
@@ -325,6 +337,7 @@ def _run_iplink(args: argparse.Namespace, op_id: str) -> int:
                 auth_header=ctx.get("auth_header", "Authorization"), payload=payload,
                 page=page, size=size, key=key, verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_status=getattr(args, "expect_status", None),
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
@@ -430,6 +443,7 @@ def _run_linkgroup(args: argparse.Namespace, op_id: str) -> int:
                 auth_header=ctx.get("auth_header", "Authorization"), payload=payload,
                 page=page, size=size, key=key, verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_status=getattr(args, "expect_status", None),
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0

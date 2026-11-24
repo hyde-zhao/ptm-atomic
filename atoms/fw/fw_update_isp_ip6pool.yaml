@@ -1,0 +1,110 @@
+schema_version: "1.1"
+op_id: fw_update_isp_ip6pool
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_isp_ip6pool
+description: Update an IPv6 ISP address pool (type=7) through /api/v1/ip6pool.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_ip6pool for this operation.
+  params:
+    type: json
+    required: true
+    description: >-
+      ISP address-pool update with id (raw name), val.name, desc and the replacement
+      ranges/networks lists.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: isp_ip6pool
+  params:
+    id: ISP6_POOL_A
+    val:
+      name: ISP6_POOL_A
+      desc: IPv6 ISP address pool updated
+      type: 7
+      ranges:
+        - start: FEC0::1
+          end: FEC0::9
+      networks: []
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: isp_ip6pool
+      applied_ref: "<isp-ip6pool-update-result-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+side_effect: state_mutation
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_required: true
+  required_inputs:
+    - name
+    - full_config
+  notes: Restore the original pool definition from the pre-update snapshot.
+pre_snapshot:
+  op_id: fw_verify_isp_ip6pool
+  capture_fields:
+    - name
+    - full_config
+rollback_apply:
+  op_id: fw_update_isp_ip6pool
+  input_from: pre_snapshot.full_config
+post_verify:
+  op_id: fw_verify_isp_ip6pool
+  expected_state: present
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - capacity_domain
+gate:
+  required: true
+  reason: ISP address-pool updates can change the networks used by ISP routes and require review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The target ISP address-pool name exists on the device.
+postconditions:
+  - Update result and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - capacity
+  - ip6pool
+  - isp
+  - configuration
+aliases:
+  - isp-address-pool
+  - isp-ip6pool
+  - isp-pool
+since_version: "1.23.0"

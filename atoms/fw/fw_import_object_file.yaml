@@ -15,7 +15,7 @@ parameters:
   module:
     type: string
     required: true
-    description: Module type for the import; documented values are ippool, ip6pool, ip6group, macpool, domainpool, geoip, serpool, sergrouppool, appObject and urlObject.
+    description: Module type for the import; documented values are ippool, ip6pool, ip6group, macpool, domainpool, geoip, serpool, sergrouppool, appObject and urlObject; end-to-end verified on 10.113.55.102 (2026-11-13) also ispippool and ispip6pool (rows landed and persisted).
   input_path:
     type: string
     required: true

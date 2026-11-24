@@ -756,6 +756,444 @@ operations:
       notes:
         - GET uses type=NAT and config_source=0,18 with page/size and sends no JSON body.
         - Each val entry carries name, desc, type=5, ranges, blackHoleRouter and refcnt fields.
+  fw_config_isp_ippool:
+    atom_ref: atoms/fw/fw_config_isp_ippool.yaml
+    intent: Build an IPv4 ISP address-pool (type=7) create request.
+    request:
+      method: POST
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          type: 7
+          ranges: "{{ params.ranges }}"
+          networks: "{{ params.networks }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ippool-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - ISP address pools share /api/v1/ippool with NAT pools but carry type=7; type=5 is the NAT form.
+        - At least one ranges ({start,end}) or networks ({ipaddr,mask}) entry is required; an empty pool is rejected by the device with a request-parameter error.
+        - The device stores the id as IPV4_ISP<name>; POST itself takes the raw name.
+  fw_update_isp_ippool:
+    atom_ref: atoms/fw/fw_update_isp_ippool.yaml
+    intent: Build an IPv4 ISP address-pool update request by raw name.
+    request:
+      method: PUT
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ippool-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT carries top-level id (raw name, no IPV4_ISP prefix) and a val body with type=7 mirroring the POST shape.
+        - val.name is sent without the IPV4_ISP prefix; the runner strips the prefix when the caller passes the prefixed form.
+  fw_delete_isp_ippool:
+    atom_ref: atoms/fw/fw_delete_isp_ippool.yaml
+    intent: Build an IPv4 ISP address-pool delete request by prefixed name id.
+    request:
+      method: DELETE
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ippool-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses id as a query value and sends no JSON body.
+        - The device expects the prefixed id IPV4_ISP<name>; the runner adds the prefix when the caller passes the raw name.
+        - A repeat delete answers eObjGetNoExist, mapped to RESOURCE_NOT_FOUND for the idempotent delete contract.
+  fw_delete_batch_isp_ippool:
+    atom_ref: atoms/fw/fw_delete_batch_isp_ippool.yaml
+    intent: Build a batch IPv4 ISP address-pool delete request.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ippool-batch-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Batch body contains only DELETE /api/v1/ippool items; body.id holds the prefixed IPV4_ISP<name> ids.
+        - Measured 2026-11-12, one batch item with a multi-id list deletes every listed ISP pool; the runner emits a single item.
+  fw_verify_isp_ippool:
+    atom_ref: atoms/fw/fw_verify_isp_ippool.yaml
+    intent: Build an IPv4 ISP address-pool query request with pagination.
+    request:
+      method: GET
+      path: /api/v1/ippool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        type: "7"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ippool-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET uses type=7 with page/size and sends no JSON body; the runner filters vals by raw or prefixed name when name is supplied.
+        - Entries carry the prefixed name, desc, type=7, ranges, networks and refcnt fields.
+  fw_config_isp_ip6pool:
+    atom_ref: atoms/fw/fw_config_isp_ip6pool.yaml
+    intent: Build an IPv6 ISP address-pool (type=7) create request.
+    request:
+      method: POST
+      path: /api/v1/ip6pool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          desc: "{{ params.desc }}"
+          type: 7
+          ranges: "{{ params.ranges }}"
+          networks: "{{ params.networks }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ip6pool-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The IPv6 ISP pool lives on /api/v1/ip6pool with type=7; the IPv6 NAT object pool uses /api/v1/ip6poolobj.
+        - At least one IPv6 ranges or networks entry is required; an empty pool is rejected by the device.
+        - The device stores the id as IPV6_ISP<name>; POST itself takes the raw name.
+  fw_update_isp_ip6pool:
+    atom_ref: atoms/fw/fw_update_isp_ip6pool.yaml
+    intent: Build an IPv6 ISP address-pool update request by raw name.
+    request:
+      method: PUT
+      path: /api/v1/ip6pool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ip6pool-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT carries top-level id (raw name, no IPV6_ISP prefix) and a val body with type=7 mirroring the POST shape.
+        - val.name is sent without the IPV6_ISP prefix; the runner strips the prefix when the caller passes the prefixed form.
+  fw_delete_isp_ip6pool:
+    atom_ref: atoms/fw/fw_delete_isp_ip6pool.yaml
+    intent: Build an IPv6 ISP address-pool delete request by prefixed name id.
+    request:
+      method: DELETE
+      path: /api/v1/ip6pool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ip6pool-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses id as a query value and sends no JSON body.
+        - The device expects the prefixed id IPV6_ISP<name>; the runner adds the prefix when the caller passes the raw name.
+        - A pool referenced by an IPv6 ISP route answers eBeingReferenced; delete the routes first.
+  fw_delete_batch_isp_ip6pool:
+    atom_ref: atoms/fw/fw_delete_batch_isp_ip6pool.yaml
+    intent: Build a batch IPv6 ISP address-pool delete request.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-ip6pool-batch-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Batch body contains only DELETE /api/v1/ip6pool items; body.id holds the prefixed IPV6_ISP<name> ids.
+        - Measured 2026-11-12, one batch item with a multi-id list deletes every listed ISP pool; the runner emits a single item.
+  fw_verify_isp_ip6pool:
+    atom_ref: atoms/fw/fw_verify_isp_ip6pool.yaml
+    intent: Build an IPv6 ISP address-pool query request with pagination.
+    request:
+      method: GET
+      path: /api/v1/ip6pool
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        type: "7"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ip6pool-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET uses type=7 with page/size and sends no JSON body; the runner filters vals by raw or prefixed name when name is supplied.
+        - Entries carry the prefixed name, desc, type=7, IPv6 ranges, networks and refcnt fields.
+  fw_verify_isp_ippool_refcount:
+    atom_ref: atoms/fw/fw_verify_isp_ippool_refcount.yaml
+    intent: Build an IPv4 ISP address-pool reference-count query.
+    request:
+      method: GET
+      path: /api/v1/refcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        module: ippool
+        key: "{{ params.name }}"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ippool-refcount-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - module is case-sensitive; the key must be the prefixed IPV4_ISP<name> id (the runner normalizes it).
+        - The response wraps total/counts/vals under data; vals entries use the device spelling refence_module.
+        - An unreferenced or missing key still answers 200 with total=0 and null counts/vals.
+  fw_verify_isp_ip6pool_refcount:
+    atom_ref: atoms/fw/fw_verify_isp_ip6pool_refcount.yaml
+    intent: Build an IPv6 ISP address-pool reference-count query.
+    request:
+      method: GET
+      path: /api/v1/refcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        module: ip6pool
+        key: "{{ params.name }}"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-ip6pool-refcount-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - module is case-sensitive; the key must be the prefixed IPV6_ISP<name> id (the runner normalizes it).
+        - The response wraps total/counts/vals under data; vals entries use the device spelling refence_module.
+        - An unreferenced or missing key still answers 200 with total=0 and null counts/vals.
+  fw_config_isp_route:
+    atom_ref: atoms/fw/fw_config_isp_route.yaml
+    intent: Build an IPv4 or IPv6 ISP route create request.
+    request:
+      method: POST
+      path: /api/v1/isproute
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          name: "{{ params.name }}"
+          is_ip6: "{{ params.is_ip6 }}"
+          next_hop_addr: "{{ params.next_hop_addr }}"
+          outgoing_interface: "{{ params.outgoing_interface }}"
+          preference: "{{ params.preference }}"
+          health_check:
+            type: iplink
+            name: "{{ params.health_check_name }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-route-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - name must match an existing ISP address pool of the same family; a name without a matching pool answers 400 with an ispPool field.
+        - The runner emits exactly one of next_hop_addr or outgoing_interface and omits health_check when no health-check name is supplied.
+        - preference is 1..255 and defaults to 1; the device stores 0 as 1, so 0 is rejected locally. The device returns no id on create.
+        - PUT /api/v1/isproute answers 200 but does not change the route, so no update operation is exposed.
+  fw_delete_isp_route:
+    atom_ref: atoms/fw/fw_delete_isp_route.yaml
+    intent: Build an ISP route delete request by numeric id.
+    request:
+      method: DELETE
+      path: /api/v1/isproute
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-route-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses the numeric route id as a query value and sends no JSON body.
+        - A repeat delete answers 400 eRequestParamWithDetail "未找到ISP路由", mapped to RESOURCE_NOT_FOUND for the idempotent delete contract.
+  fw_delete_batch_isp_route:
+    atom_ref: atoms/fw/fw_delete_batch_isp_route.yaml
+    intent: Build a batch ISP route delete request.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch: "{{ params.batch }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <isp-route-batch-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Batch body contains only DELETE /api/v1/isproute items; body.id holds the numeric route ids.
+        - Measured 2026-11-12, one batch item with a multi-id list deletes every listed route; the runner emits a single item.
+  fw_verify_isp_route:
+    atom_ref: atoms/fw/fw_verify_isp_route.yaml
+    intent: Build an ISP route query request for one IP family.
+    request:
+      method: GET
+      path: /api/v1/isproute
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        is_ip6: "{{ params.is_ip6 }}"
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <isp-route-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET lists IPv4 routes by default; IPv6 routes appear only with the literal is_ip6=true (is_ip6=1 is treated as false).
+        - The runner filters vals by numeric id or by raw/prefixed pool name when those selectors are supplied, and returns count plus route_ids.
   fw_config_policy_route:
     atom_ref: atoms/fw/fw_config_policy_route.yaml
     intent: Build an IPv4 or IPv6 policy-route create request from a validated atom parameter set.
@@ -3049,7 +3487,8 @@ operations:
       runner_required: true
       notes:
         - The runner uploads the .xlsx to POST /api/v1/upload as multipart fields module + file, then POSTs /api/v1/dataimport with val.file_name, val.module_type and val.is_skip_dup.
-        - Documented module values are ippool, ip6pool, ip6group, macpool, domainpool, geoip, serpool, sergrouppool, appObject and urlObject; ip4group has no documented import flow.
+        - Documented module values are ippool, ip6pool, ip6group, macpool, domainpool, geoip, serpool, sergrouppool, appObject and urlObject; ip4group has no documented import flow; 10.113.55.102 (2026-11-13) accepted module_type ispippool and ispip6pool end-to-end; the xlsx rows became IPV4_ISP<name>/IPV6_ISP<name> pools with networks, ranges and desc, and survived a device restart.
+        - 2026-11-13 live run on 10.113.55.102; after each ISP import the management plane became unreachable about one minute later (502/no TCP for roughly 4-5 minutes, device restart suggested); rows had landed and persisted after recovery. Treat ISP imports as maintenance-window operations and verify device health plus landed rows afterwards.
         - The staged server path is parsed from the upload response; when the response carries no path the runner falls back to /userdata/userfile/policyfile/<module>/<filename>.
         - /api/v1/dataimport is asynchronous; {"data":"导入任务启动成功"} confirms the task was accepted, not that rows landed.
         - ptm-atomic run can execute this request only when --execute is explicit.
@@ -3078,7 +3517,7 @@ operations:
       stores_sensitive_data: false
       runner_required: true
       notes:
-        - Documented uploadType values are ippool, ip6pool and ip4group.
+        - Documented uploadType values are ippool, ip6pool and ip4group; 10.113.55.102 (2026-11-13) also accepted ispippool and ispip6pool, returning temp/ispippool_tmp.xlsx and temp/ispip6pool_tmp.xlsx (10,308 bytes each, sheets "IPv4地址"/"IPv6地址", columns 名称*/IP地址*/描述, data starts at row 5).
         - The trigger creates/refreshes the import template at temp/<module>_tmp.xlsx; the device response names it, e.g. {"filename":"temp/ippool_tmp.xlsx"} (55.63 probe 2026-09-03).
         - With --output-path the runner downloads the returned file id from GET /api/v1/downloadfile?id=<urlencoded id> and errors if the response does not name the file.
         - ptm-atomic run can execute this request only when --execute is explicit.
@@ -3106,7 +3545,8 @@ operations:
       stores_sensitive_data: false
       runner_required: true
       notes:
-        - The spec documents type=ip6pool; 55.63 probes (2026-09-03) also confirmed ippool, macpool and geoip answer with {"data":{"filename":"exportDir/<module>_<timestamp>.xlsx"}}.
+        - The spec documents type=ip6pool; 55.63 probes (2026-09-03) also confirmed ippool, macpool and geoip answer with {"data":{"filename":"exportDir/<module>_<timestamp>.xlsx"}}; 10.113.55.102 (2026-11-13) confirmed ispippool and ispip6pool, and the downloaded xlsx contained the pools as plain names (prefix stripped) with IP地址/描述 columns.
+        - The export file is generated asynchronously; an immediate GET /api/v1/downloadfile right after the trigger can return an empty body or a stale template. Repeat the trigger or re-download by the returned file id a few seconds later (observed on 10.113.55.102, 2026-11-13).
         - With --output-path the runner downloads the exportDir file returned in the response from GET /api/v1/downloadfile.
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_download_object_file:
@@ -10495,3 +10935,277 @@ operations:
         - Upload alone does not import; POST /api/v1/uploadfilehandle with moduletype blackRule/whiteRule and operationtype=import, then poll ?id=<uploadtaskid>.
         - batchResult row errors (eObjParse/eBlistConflict) mean the import did not apply those rows.
         - Default poll timeout 5s.
+  fw_config_l3ipmac_global:
+    atom_ref: atoms/fw/fw_config_l3ipmac_global.yaml
+    intent: Build a cross-layer IP-MAC detection global enable and interval configuration request.
+    request:
+      method: PUT
+      path: /api/v1/l3ipmac/global
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-global-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The captured request body was {"id":1,"val":{"enable":true,"interval":60}}.
+        - This endpoint has no separate create step; PUT is the only write verb.
+        - Read the applied values back with fw_verify_l3ipmac_global before relying on them.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_l3ipmac_global:
+    atom_ref: atoms/fw/fw_verify_l3ipmac_global.yaml
+    intent: Query the cross-layer IP-MAC detection global enable flag and probe interval.
+    request:
+      method: GET
+      path: /api/v1/l3ipmac/global
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <l3ipmac-global-state-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET /api/v1/l3ipmac/global takes no query parameters.
+        - The response returned {"vals":[{"enable":false,"interval":60}]} in the captured sample.
+        - Read-only observation; the request writes nothing to the device.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_l3ipmac_snmp:
+    atom_ref: atoms/fw/fw_config_l3ipmac_snmp.yaml
+    intent: Build a cross-layer IP-MAC SNMP server create request.
+    request:
+      method: POST
+      path: /api/v1/l3ipmac/snmpconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-snmp-config-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The captured body is an id plus val object with name, snmpversion, server, macaddrs, autobindipmac and the version-specific config object.
+        - snmpversion is V2C or V3; V2C carries a community string and V3 carries username, authmethod, auth value, encrymode and encry value.
+        - macaddrs is a list of mac objects and the UI allows at most 4 entries.
+        - The V2C community must be 8-63 characters; a shorter value is rejected by the device.
+        - The server name is the identifier used by update and delete.
+        - Read the record back with fw_verify_l3ipmac_snmp; the list response exposes the version-specific values in plaintext.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_update_l3ipmac_snmp:
+    atom_ref: atoms/fw/fw_update_l3ipmac_snmp.yaml
+    intent: Build a cross-layer IP-MAC SNMP server update request.
+    request:
+      method: PUT
+      path: /api/v1/l3ipmac/snmpconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "{{ params.id }}"
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-snmp-update-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The captured update sent id 0 and the name inside val selected the record.
+        - The payload shape matches create; replay the complete val object because omitted fields are not preserved.
+        - Read the record back with fw_verify_l3ipmac_snmp.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_l3ipmac_snmp:
+    atom_ref: atoms/fw/fw_delete_l3ipmac_snmp.yaml
+    intent: Build a cross-layer IP-MAC SNMP server delete request by name.
+    request:
+      method: DELETE
+      path: /api/v1/l3ipmac/snmpconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-snmp-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Delete uses ?id=<name> as the query value and sends no JSON body.
+        - Probe results already collected from the server are not removed by this request.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_l3ipmac_snmp:
+    atom_ref: atoms/fw/fw_verify_l3ipmac_snmp.yaml
+    intent: Build a paginated cross-layer IP-MAC SNMP server list query.
+    request:
+      method: GET
+      path: /api/v1/l3ipmac/snmpconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <l3ipmac-snmp-state-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The response carries count, page, size and vals entries with serverstatus, name, snmpversion, server, macaddrs and autobindipmac.
+        - serverstatus is bad when the upstream SNMP server has not answered.
+        - The list response returns the V2C community and the V3 auth and encry values in plaintext; do not store the raw response.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_l3ipmac_detect:
+    atom_ref: atoms/fw/fw_verify_l3ipmac_detect.yaml
+    intent: Build a paginated cross-layer IP-MAC detection result query.
+    request:
+      method: GET
+      path: /api/v1/l3ipmac/detectresult
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        page: "{{ params.page }}"
+        size: "{{ params.size }}"
+        ip: "{{ params.ip }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <l3ipmac-detect-state-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The response carries count and vals entries with server name, IP address, MAC address and update time.
+        - The captured device had no upstream SNMP server, so the list stayed empty.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_delete_l3ipmac_detect:
+    atom_ref: atoms/fw/fw_delete_l3ipmac_detect.yaml
+    intent: Build a single cross-layer IP-MAC detection result delete request.
+    request:
+      method: DELETE
+      path: /api/v1/l3ipmac/detectresult
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        name: "{{ params.name }}"
+        ip: "{{ params.ip }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-detect-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The contract is derived from the frontend bundle and was not replayed against a device with non-empty results.
+        - The query values are the server name and the detected IP address.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_clear_l3ipmac_detect:
+    atom_ref: atoms/fw/fw_clear_l3ipmac_detect.yaml
+    intent: Build a clear-all cross-layer IP-MAC detection result request.
+    request:
+      method: DELETE
+      path: /api/v1/l3ipmac/detectresult
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        name: all
+        ip: ""
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <l3ipmac-detect-clear-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The request uses the fixed query values name=all and an empty ip.
+        - The UI asks for confirmation before this clear action.
+        - An empty result list still answers success.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_permission:
+    atom_ref: atoms/fw/fw_verify_permission.yaml
+    intent: Query the management permission mode of the signed-in account.
+    request:
+      method: GET
+      path: /api/v1/user/permmode
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <permission-state-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The captured administrator answered {"vals":[{"mode":"NORMAL"}]}.
+        - An unauthenticated request is rejected with 401.
+        - Per-menu permissions and the visible menu tree are served by /api/v1/user/webitem-perm and /api/v1/user/user_menu.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+
