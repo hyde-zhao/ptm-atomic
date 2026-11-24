@@ -77,7 +77,9 @@ idempotent: true
 side_effect: observation
 preconditions:
   - SSH/Telnet 可达且具备 root 权限（vppctl 需要 root）。
-  - 目标计数器在设备上存在；IP-MAC 绑定由 ACL session 实现，被阻断流量计入 input ACL session deny drops。
+  - 目标计数器在设备上存在；IP-MAC 绑定由 ACL session 实现，被阻断流量计入
+    `ip4-input` 节点的 `input ACL session deny drops`（2026-11-24 在 10.113.55.53 实测：
+    6s 窗口增量 23499，行格式 `<count>  <node>  <reason>`）。
   - 阻断类用例必须先在同一用例内打流、再采样计数，避免把历史计数当成本次丢弃。
 postconditions:
   - output_raw 保留原始计数输出，matched 表示 expect_substring 是否命中。
