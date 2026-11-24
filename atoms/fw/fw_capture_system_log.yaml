@@ -25,8 +25,10 @@ parameters:
     type: string
     required: false
     description: >-
-      Optional log path under /var/log/ or /trace/log/. When omitted the runner
-      falls back to /var/log/messages, then /var/log/syslog, then journalctl.
+      Optional log path under /var/log/, /trace/log/ or /trace/memlog/. When
+      omitted the runner falls back to /var/log/messages, then /var/log/syslog,
+      then journalctl. /trace/memlog/vpp.log carries the VPP policy-load lines
+      (`Loading rules from .../allip4policy[_sip|_dip|_srv]` / `N rules loaded`).
   keywords:
     type: list
     required: false

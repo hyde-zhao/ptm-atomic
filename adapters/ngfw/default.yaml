@@ -629,6 +629,46 @@ operations:
         - Batch delete is independent from single-object DELETE /api/v1/ippool.
         - Each batch item must be DELETE /api/v1/ippool with body.id as a non-empty list.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_batch_address_objects:
+    atom_ref: atoms/fw/fw_config_batch_address_objects.yaml
+    intent: Batch-create distinct IPv4 address objects for DFX-scale group multiplication.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch:
+          - method: POST
+            resource: /api/v1/ippool
+            body:
+              val:
+                name: "{{ params.name_prefix }}000"
+                desc: "{{ params.object_desc }}"
+                blackHoleRouter: false
+                type: 4
+                ranges: []
+                networks:
+                  - ipaddr: "{{ params.ip_base }}"
+                    mask: "{{ params.mask }}"
+                exclranges: []
+                exclnetworks: []
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <object-batch-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Names are generated as <name_prefix><index:03d>; addresses increment from ip_base.
+        - Requests are chunked by --chunk-size (default 100) across multiple /api/v1/batch calls.
+        - Batch creation is not idempotent; cases remove the objects explicitly.
   fw_config_ippool:
     atom_ref: atoms/fw/fw_config_ippool.yaml
     intent: Build a NAT IPv4 address-pool (type=5) create request.

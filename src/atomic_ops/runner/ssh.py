@@ -5027,10 +5027,14 @@ def _capture_device_form(
 def _system_log_command(lines: int, log_path: str | None) -> str:
     lines = _validate_line_count(lines)
     if log_path:
-        if not (log_path.startswith("/var/log/") or log_path.startswith("/trace/log/")):
+        if not (
+            log_path.startswith("/var/log/")
+            or log_path.startswith("/trace/log/")
+            or log_path.startswith("/trace/memlog/")
+        ):
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "System log path must be under /var/log/ or /trace/log/.",
+                "System log path must be under /var/log/, /trace/log/ or /trace/memlog/.",
                 {"field": "log_path", "value": log_path},
             )
         quoted = shlex.quote(log_path)
