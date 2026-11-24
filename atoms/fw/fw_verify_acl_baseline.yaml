@@ -1,0 +1,57 @@
+schema_version: "1.1"
+op_id: fw_verify_acl_baseline
+device_type: fw
+description: Check that the IPv4 ACL baseline has no residue from a previous case (only test/default policy and system objects; AND match mode).
+parameters:
+  allow_policies:
+    type: string
+    required: false
+    description: Comma-separated policy names allowed in the baseline (default test,default).
+  allow_objects:
+    type: string
+    required: false
+    description: Comma-separated address-object names allowed (system objects by default).
+  allow_macs:
+    type: string
+    required: false
+    description: Comma-separated MAC-object names allowed (default any).
+  allow_zones:
+    type: string
+    required: false
+    description: Comma-separated security-zone names allowed (default any).
+  allow_domains:
+    type: string
+    required: false
+    description: Comma-separated domain-object names allowed (default any,TIBLIST).
+  skip_match_mode:
+    type: boolean
+    required: false
+    description: Skip the SSH policy-match-mode read-back.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable holding the SSH credential for match-mode read-back.
+inputs: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    clean: true
+    issues: []
+    counts: {}
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - ENV_BASELINE_DIRTY
+  - RUNNER_RESPONSE_INVALID
+tags:
+  - firewall
+  - acl_policy
+  - baseline
+  - verification
+since_version: "1.7.0"

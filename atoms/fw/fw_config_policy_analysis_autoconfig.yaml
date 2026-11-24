@@ -1,0 +1,79 @@
+schema_version: "1.1"
+op_id: fw_config_policy_analysis_autoconfig
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_policy_analysis_autoconfig
+description: Configure automatic policy analysis via PUT /api/v1/policy_analysis/autoconfig.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  val:
+    type: json
+    required: true
+    description: >-
+      Full autoconfig val object: {timeObj, enable, limited_cpu, limited_mem, module_list}.
+      The device performs a FULL REPLACE: fields omitted from val are removed (verified
+      2026-11-16 — omitting timeObj clears the analysis time and returns 200).
+  config_id:
+    type: string
+    required: false
+    description: Top-level request id; defaults to autoconfig.
+inputs:
+  session_ref: "<session-ref>"
+  val:
+    timeObj: EX-AN-T
+    enable: true
+    limited_cpu: 50
+    limited_mem: 50
+    module_list:
+      - module_name: ip4policy
+        enable: true
+  config_id: autoconfig
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    config_id: autoconfig
+    val:
+      timeObj: EX-AN-T
+      enable: true
+      limited_cpu: 50
+      limited_mem: 50
+      module_list:
+        - module_name: ip4policy
+          enable: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+verification:
+  kind: config_domain
+  rules:
+    - name: restful_round_trip
+      input_ref: "<policy-analysis-autoconfig-val-ref>"
+      expected_result: GET /api/v1/policy_analysis/autoconfig returns the same values.
+  summary_ref: "<policy-analysis-autoconfig-summary-ref>"
+preconditions:
+  - The DUT web-management session is valid.
+  - timeObj references an existing time object.
+postconditions:
+  - The autoconfig is updated; use GET to verify the round-trip.
+tags:
+  - firewall
+  - policy
+  - analysis
+  - configuration
+aliases:
+  - policy-analysis-config
+  - policy-analysis-autoconfig
+since_version: "1.22.0"

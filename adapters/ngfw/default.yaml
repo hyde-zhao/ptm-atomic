@@ -629,6 +629,46 @@ operations:
         - Batch delete is independent from single-object DELETE /api/v1/ippool.
         - Each batch item must be DELETE /api/v1/ippool with body.id as a non-empty list.
         - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_batch_address_objects:
+    atom_ref: atoms/fw/fw_config_batch_address_objects.yaml
+    intent: Batch-create distinct IPv4 address objects for DFX-scale group multiplication.
+    request:
+      method: POST
+      path: /api/v1/batch
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        batch:
+          - method: POST
+            resource: /api/v1/ippool
+            body:
+              val:
+                name: "{{ params.name_prefix }}000"
+                desc: "{{ params.object_desc }}"
+                blackHoleRouter: false
+                type: 4
+                ranges: []
+                networks:
+                  - ipaddr: "{{ params.ip_base }}"
+                    mask: "{{ params.mask }}"
+                exclranges: []
+                exclnetworks: []
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <object-batch-create-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Names are generated as <name_prefix><index:03d>; addresses increment from ip_base.
+        - Requests are chunked by --chunk-size (default 100) across multiple /api/v1/batch calls.
+        - Batch creation is not idempotent; cases remove the objects explicitly.
   fw_config_ippool:
     atom_ref: atoms/fw/fw_config_ippool.yaml
     intent: Build a NAT IPv4 address-pool (type=5) create request.
@@ -2996,6 +3036,224 @@ operations:
       notes:
         - Query values are name=<module> and repeated id=<group id>; no JSON body.
 
+  fw_config_policy_analysis_autoconfig:
+    atom_ref: atoms/fw/fw_config_policy_analysis_autoconfig.yaml
+    intent: Configure automatic policy analysis (switch, thresholds, period, module list).
+    request:
+      method: PUT
+      path: /api/v1/policy_analysis/autoconfig
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: autoconfig
+        val: "{{ params.val }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-autoconfig-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - PUT is a FULL REPLACE: omitted fields (e.g. timeObj) are cleared by the device.
+        - limited_cpu/limited_mem are integers in [50,99]; timeObj must be an existing time-object name.
+  fw_verify_policy_analysis_autoconfig:
+    atom_ref: atoms/fw/fw_verify_policy_analysis_autoconfig.yaml
+    intent: Read the automatic policy-analysis config.
+    request:
+      method: GET
+      path: /api/v1/policy_analysis/autoconfig
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <policy-analysis-autoconfig-query-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - No query values; the response exposes vals[0].
+
+  fw_capture_firewall_log:
+    atom_ref: atoms/fw/fw_capture_firewall_log.yaml
+    intent: Query ACL application-control logs through /api/v1/monitor/firewalllog.
+    request:
+      method: GET
+      path: /api/v1/monitor/firewalllog
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <firewall-log-response-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are page, size, timetype, starttime, endtime, policyid, action, sip, dip, sport, dport, proto, szone, dzone, application, keywords.
+        - timetype=custom uses starttime/endtime in "YYYY-MM-DD HH:mm:ss" form.
+        - GET requests send no JSON body.
+
+  fw_config_log_storage:
+    atom_ref: atoms/fw/fw_config_log_storage.yaml
+    intent: Set the database-storage flag for one log module (read-modify-write).
+    request:
+      method: PUT
+      path: /api/v1/logsetting/logger
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        id: "0"
+        val:
+          logger: "<GET /logsetting/logger logger list with the target storage flag modified>"
+    response:
+      success_status:
+        - 200
+      result_ref: <log-storage-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The runner reads the full logger list first and preserves all other fields.
+        - logger vpppolicypluginlog = 控制策略日志；localacllog = 本地控制策略日志。
+
+  fw_clear_firewall_log:
+    atom_ref: atoms/fw/fw_clear_firewall_log.yaml
+    intent: Clear the ACL application-control log store.
+    request:
+      method: DELETE
+      path: /api/v1/deletelog
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <firewall-log-clear-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query values are logtype=firewalllog and tbl_type=realtime; no JSON body.
+        - Destructive to stored logs; used only for deterministic log verification.
+
+  fw_update_acl_policy_priority:
+    atom_ref: atoms/fw/fw_update_acl_policy_priority.yaml
+    intent: Move an ACL control policy in the priority order.
+    request:
+      method: POST
+      path: /api/v1/idpriority/fwaclidpriorityconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          id: "{{ params.id }}"
+          moveid: "{{ params.id }}"
+          targetsite: "{{ params.targetsite }}"
+          targetid: "{{ params.targetid }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <acl-priority-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - targetsite first/last/before/after; targetid required for before/after.
+        - The default policy id=0 cannot be moved or targeted (ePolicyOperateForbidden / eObjGetNoExist).
+
+  fw_export_ip4policy:
+    atom_ref: atoms/fw/fw_export_ip4policy.yaml
+    intent: Export IPv4 control policies to an xlsx file.
+    request:
+      method: GET
+      path: /api/v1/dataexport
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <ip4policy-export-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Query value type=ip4policy; poll /dataexport/status until exported; download /downloadfile?id=<filename>.
+  fw_import_ip4policy:
+    atom_ref: atoms/fw/fw_import_ip4policy.yaml
+    intent: Import IPv4 control policies from an xlsx file.
+    request:
+      method: POST
+      path: /api/v1/dataimport
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template:
+        val:
+          file_name: "<upload /api/v1/upload msg>"
+          module_type: ip4policy
+          is_skip_dup: "{{ params.skip_dup }}"
+    response:
+      success_status:
+        - 200
+      result_ref: <ip4policy-import-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Upload is a separate multipart POST /api/v1/upload with module=ip4policy.
+        - Poll /api/v1/dataimport/status?type=ip4policy until completed/checkfailed/failed.
+        - Same-name behavior: is_skip_dup=true skips duplicates; false fails them.
+
+  fw_delete_acl_policy_by_name:
+    atom_ref: atoms/fw/fw_delete_acl_policy_by_name.yaml
+    intent: Delete ACL policies by exact name (import cleanup).
+    request:
+      method: DELETE
+      path: /api/v1/ip4policy/fwaclconf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <acl-delete-by-name-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - The runner queries ?policy_name=<name> first and deletes exact matches by id.
+
   fw_config_iptun:
     atom_ref: atoms/fw/fw_config_iptun.yaml
     intent: Build an IP tunnel create request from a validated atom parameter set.
@@ -4079,6 +4337,32 @@ operations:
           conveniences that build the same single-entry list. An update that
           must keep an existing IPS reference has to resend it explicitly.
         - The top-level id must be resolved by a fw_verify_acl_policy query before update; the device does not look up policies by name on PUT.
+        - Live endpoint, session material, and credentials must come from runner input.
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_reset_acl_policy_hitcount:
+    atom_ref: atoms/fw/fw_reset_acl_policy_hitcount.yaml
+    intent: Reset a control-policy hit count to zero by id.
+    request:
+      method: DELETE
+      path: /api/v1/ip4policy/fwaclpolicyhitcount
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <acl-policy-hitcount-reset-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DELETE uses id as a query value and sends no JSON body.
+        - "policy_type selects the request path: ipv4 uses /api/v1/ip4policy/fwaclpolicyhitcount and ipv6 uses /api/v1/ip6policy/fwaclpolicyhitcount."
         - Live endpoint, session material, and credentials must come from runner input.
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_delete_acl_policy:

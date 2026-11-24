@@ -564,6 +564,176 @@ def build_object_batch_delete_payload(
     return {"batch": batch}
 
 
+BATCH_ADDRESS_OBJECTS_OP = "fw_config_batch_address_objects"
+
+
+def build_batch_address_objects_payload(
+    *,
+    name_prefix: str,
+    count: int,
+    ip_base: str,
+    mask: str = "32",
+    object_desc: str | None = None,
+) -> dict[str, Any]:
+    """Build a batch-create envelope for ``count`` IPv4 address objects.
+
+    Names are ``<prefix><index:03d>`` (index starts at 0); addresses start at
+    ``ip_base`` and increment by one. The op exists for DFX-scale cases where
+    hundreds of distinct objects must exist before a group can multiply-expand
+    (single-object config would need one step per object).
+    """
+    _validate_non_empty("name_prefix", name_prefix)
+    try:
+        count_int = int(count)
+    except (TypeError, ValueError):
+        count_int = 0
+    if count_int < 1 or count_int > 2000:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Batch object count must be within 1..2000.",
+            {"field": "count", "value": count},
+        )
+    try:
+        base = ip_address(str(ip_base))
+    except ValueError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Batch object ip_base must be a valid IPv4 address.",
+            {"field": "ip_base", "value": ip_base},
+        ) from exc
+    if base.version != 4:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Batch object creation supports IPv4 only.",
+            {"field": "ip_base", "value": ip_base},
+        )
+    batch: list[dict[str, Any]] = []
+    for index in range(count_int):
+        name = f"{name_prefix}{index:03d}"
+        batch.append(
+            {
+                "method": "POST",
+                "resource": OBJECT_RESOURCE,
+                "body": build_address_object_payload(
+                    object_name=name,
+                    ipaddr=str(base + index),
+                    mask=str(mask),
+                    object_desc=object_desc,
+                ),
+            }
+        )
+    return {"batch": batch}
+
+
+def build_batch_address_objects_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    payload: dict[str, Any],
+    chunk_size: int,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    batch = payload.get("batch") or []
+    return {
+        "op_id": BATCH_ADDRESS_OBJECTS_OP,
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "POST",
+            "url": f"{normalize_base_url(base_url)}/api/v1/batch",
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "object_count": len(batch),
+            "chunk_size": chunk_size,
+            "chunks": (len(batch) + chunk_size - 1) // chunk_size if batch else 0,
+            "payload_preview": batch[:2],
+        },
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_batch_address_objects(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    payload: dict[str, Any],
+    chunk_size: int,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    batch = payload.get("batch") or []
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    session_value = str(session_payload["session_value"])
+    header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
+    headers = {"Content-Type": "application/json", auth_header: header_value}
+    applied = 0
+    failures: list[dict[str, Any]] = []
+    chunk_count = 0
+    for offset in range(0, len(batch), chunk_size):
+        chunk = batch[offset : offset + chunk_size]
+        status_code, response_payload, _text = request_json(
+            "POST",
+            f"{normalize_base_url(base_url)}/api/v1/batch",
+            headers=headers,
+            json_payload={"batch": chunk},
+            timeout=timeout,
+            verify_tls=verify_tls,
+        )
+        if status_code not in SUCCESS_STATUS:
+            raise_if_device_session_rejected(status_code, response_payload)
+            raise RunnerError(
+                "RUNNER_CONFIG_REJECTED",
+                "Batch address-object create did not return a success status.",
+                {
+                    "op_id": BATCH_ADDRESS_OBJECTS_OP,
+                    "status_code": status_code,
+                    "err_code": response_payload.get("errCode"),
+                    "err_msg": response_payload.get("errMsg") or response_payload.get("message"),
+                    "chunk_offset": offset,
+                },
+            )
+        chunk_count += 1
+        results = response_payload.get("BatchResult") or []
+        if not isinstance(results, list):
+            results = []
+        for index, item in enumerate(results):
+            msg = item.get("msg") if isinstance(item, dict) else None
+            if msg == "success":
+                applied += 1
+            else:
+                failures.append({"index": offset + index, "result": item})
+    if failures:
+        raise RunnerError(
+            "BATCH_PARTIAL_FAILED",
+            "Batch address-object create partially failed.",
+            {
+                "op_id": BATCH_ADDRESS_OBJECTS_OP,
+                "object_count": len(batch),
+                "applied_count": applied,
+                "failed_count": len(failures),
+                "failures": failures[:10],
+            },
+        )
+    return {
+        "op_id": BATCH_ADDRESS_OBJECTS_OP,
+        "status": "success",
+        "object_count": len(batch),
+        "applied_count": applied,
+        "chunks": chunk_count,
+        "request": {
+            "method": "POST",
+            "url": f"{normalize_base_url(base_url)}/api/v1/batch",
+            "chunk_size": chunk_size,
+        },
+        "response": {"status_code": 200, "applied_count": applied},
+    }
+
+
 def validate_object_payload(payload: dict[str, Any], *, op_id: str) -> dict[str, Any]:
     if op_id in BATCH_OPS:
         resource = IP6POOL_OBJECT_RESOURCE if "ip6pool" in op_id else OBJECT_RESOURCE

@@ -1,0 +1,52 @@
+schema_version: "1.1"
+op_id: fw_verify_import_status
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_import_status
+description: Read the current IPv4 policy import status once (caller polls with retry).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module:
+    type: string
+    required: false
+    description: Import module; defaults to ip4policy.
+inputs:
+  session_ref: "<session-ref>"
+  module: ip4policy
+side_effect: observation
+returns:
+  status: success
+  data:
+    import_status: completed
+    total_count: 100
+    success_count: 100
+    failed_count: 0
+    duplicate_count: 0
+    checked_count: 100
+    imported_count: 100
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+postconditions:
+  - The current import status and counters are returned; no wait/poll inside the op.
+tags:
+  - firewall
+  - acl
+  - policy
+  - import
+  - status
+aliases:
+  - ip4policy-import-status
+since_version: "1.25.0"

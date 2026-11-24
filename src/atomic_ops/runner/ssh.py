@@ -353,7 +353,10 @@ NAT_IPPOOL_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show ippool name {na
 IPMAC_ETCD_DEFAULT_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmacbilist"
 IPMAC_ETCD_PREFIX_PATH = "/vnf-agent/vpp1/config/vpp/v1/ipmac"
 IPMAC_VPP_COMMAND_TEMPLATE = NAT_VPP_COMMAND_PREFIX + "show acl-plugin macip acl"
-# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
+# 策略分析自动分析配置（2026-11-16 实测）：/api/v1/policy_analysis/autoconfig 落 etcd 单节点，
+# value 为完整 JSON（timeObj/enable/limited_cpu/limited_mem/module_list）。
+POLICY_ANALYSIS_ETCD_PATH = "/vnf-agent/vpp1/config/policyanalysis/v1/autopolicyanalysis"
+POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + POLICY_ANALYSIS_ETCD_PATH# 整表查询：**无绑定时 etcd key 不存在 / VPP 无 macip acl 条目，输出即为空**——
 # 空输出是合法结果（DUT3 实测：无绑定时两命令均 RC=0 且 stdout 为空），
 # 故 success_pattern 不能用 `\S+`（会把空表误判 STATE_MISMATCH），改匹配任意输出，
 # 由 exit_code 与可选 expect_substring 判成败。
@@ -3524,6 +3527,86 @@ def execute_verify_ippool_etcd(**kwargs: Any) -> dict[str, Any]:
     return _execute_nat_ippool_etcd(op_id="fw_verify_ippool_etcd", **kwargs)
 
 
+# ── 策略分析 autoconfig etcd 校验（2026-11-16） ─────────────
+def _parse_policy_analysis_config(raw: str) -> dict[str, Any] | None:
+    import json
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def build_verify_policy_analysis_etcd_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    return {
+        "op_id": "fw_verify_policy_analysis_etcd",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "expect_substring": expect_substring or None,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_policy_analysis_etcd(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    result = _execute_shell_op(
+        op_id="fw_verify_policy_analysis_etcd",
+        transport=transport,
+        command=POLICY_ANALYSIS_ETCD_COMMAND_TEMPLATE,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<policy-analysis-etcd-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    parsed = _parse_policy_analysis_config(str(result.get("config_raw") or ""))
+    if parsed is not None:
+        result["config"] = parsed
+    return _apply_expect_substring(
+        result,
+        result_key="config_raw",
+        op_id="fw_verify_policy_analysis_etcd",
+        expect_substring=expect_substring,
+    )
+
+
 def build_verify_ippool_vpp_dry_run(
     *,
     base_url: str,
@@ -4944,10 +5027,14 @@ def _capture_device_form(
 def _system_log_command(lines: int, log_path: str | None) -> str:
     lines = _validate_line_count(lines)
     if log_path:
-        if not (log_path.startswith("/var/log/") or log_path.startswith("/trace/log/")):
+        if not (
+            log_path.startswith("/var/log/")
+            or log_path.startswith("/trace/log/")
+            or log_path.startswith("/trace/memlog/")
+        ):
             raise RunnerError(
                 "RUNNER_VALIDATION_FAILED",
-                "System log path must be under /var/log/ or /trace/log/.",
+                "System log path must be under /var/log/, /trace/log/ or /trace/memlog/.",
                 {"field": "log_path", "value": log_path},
             )
         quoted = shlex.quote(log_path)
@@ -5038,6 +5125,7 @@ def execute_capture_system_log(
     source, raw_log = _split_system_log(raw_output)
     expected = list(keywords) if keywords else list(SYSTEM_LOG_KEYWORDS)
     matched = [keyword for keyword in expected if keyword in raw_log]
+    last_event = _parse_last_policy_load_event(raw_log)
     result.update(
         {
             "log_source": source,
@@ -5045,11 +5133,57 @@ def execute_capture_system_log(
             "raw_log": raw_log,
             "expected_keywords": expected,
             "matched_keywords": matched,
+            "matched_keyword_count": len(matched),
+            # VPP 策略加载取证（/trace/memlog/vpp.log）：单树一行 allip4policy；
+            # >=131072 规则切三树后为 allip4policy_sip/_dip/_srv 三行。
+            "single_policy_file_loaded": 1 if re.search(r"allip4policy(?!_sip|_dip|_srv)", raw_log) else 0,
+            "three_tree_file_count": sum(
+                1
+                for name in ("allip4policy_sip", "allip4policy_dip", "allip4policy_srv")
+                if name in raw_log
+            ),
+            # 最后一次加载事件（避免 tail 窗口混入上一次事件）：单文件 vs 三树文件数。
+            "last_event_single_file": last_event["single"],
+            "last_event_tree_files": last_event["tree"],
             "ipv4_policy_loaded": IPV4_POLICY_KEYWORD in raw_log,
             "ipv6_policy_loaded": IPV6_POLICY_KEYWORD in raw_log,
         }
     )
     return result
+
+
+def _parse_last_policy_load_event(raw_log: str) -> dict[str, int]:
+    """Parse the *last* VPP policy-load event from a log tail.
+
+    The load block is ``Loading rules from .../allip4policy[_sip|_dip|_srv]``
+    followed by ``N rules loaded`` lines. Scan backwards from the last
+    ``Loading rules from`` line over a small window; a single-tree event has
+    only the plain ``allip4policy`` file, a three-tree event has all three
+    ``_sip/_dip/_srv`` files. The window (7 lines) cannot span two events when
+    config changes are >1s apart (each block adds >=2 lines, plus log noise).
+    """
+    lines = raw_log.splitlines()
+    indexes = [i for i, line in enumerate(lines) if "Loading rules from" in line]
+    if not indexes:
+        return {"single": 0, "tree": 0}
+    window: list[str] = []
+    for index in range(indexes[-1], max(-1, indexes[-1] - 13), -1):
+        line = lines[index]
+        if "后台加载" in line:  # 上一事件的成功行即边界
+            break
+        window.append(line)
+    names: set[str] = set()
+    for line in window:
+        if "allip4policy_sip" in line:
+            names.add("sip")
+        elif "allip4policy_dip" in line:
+            names.add("dip")
+        elif "allip4policy_srv" in line:
+            names.add("srv")
+        elif "allip4policy" in line:
+            names.add("plain")
+    tree = 3 if {"sip", "dip", "srv"} <= names else len(names - {"plain"})
+    return {"single": 1 if "plain" in names else 0, "tree": tree}
 
 
 def _split_system_log(raw_output: str) -> tuple[str | None, str]:
@@ -6029,4 +6163,354 @@ def execute_verify_interface_statistics(
         },
         "response": {"exit_code": result.exit_code},
         "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+# ===== 2026-11-18 策略匹配模式（AND/OR）与 clear policy-any =====
+POLICY_MATCH_MODE_SET_TEMPLATE = (
+    "/opt/dbappsecurity/bin/bash-cli/app/set/policy-match-mode {{mode}}"
+)
+POLICY_MATCH_MODE_GET_COMMAND = (
+    '/opt/dbappsecurity/bin/etcdctl --user="root:$(cat /appdata/etc/etcdpwd)" '
+    "get --print-value-only /vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf"
+)
+CLEAR_POLICY_ANY_TEMPLATE = (
+    "echo y | /opt/dbappsecurity/bin/bash-cli/app/clear/policy-any ip4 {{scope}}"
+)
+_POLICY_MATCH_MODE_RE = re.compile(r'"match_mode"\s*:\s*([01])')
+_POLICY_MATCH_MODE_ALREADY = {
+    "and": "当前已经处于AND模式",
+    "or": "当前已经处于OR模式",
+}
+
+
+def parse_policy_match_mode(text: str) -> int | None:
+    """Extract match_mode (0=AND, 1=OR) from etcd policy-global-conf JSON text."""
+    match = _POLICY_MATCH_MODE_RE.search(text or "")
+    return int(match.group(1)) if match else None
+
+
+def _policy_match_mode_name(value: int) -> str:
+    return "and" if value == 0 else "or"
+
+
+def build_config_policy_match_mode_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    mode: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if mode not in ("and", "or"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "policy match mode must be 'and' or 'or'.",
+            {"field": "mode", "actual": mode},
+        )
+    set_command = render_command(POLICY_MATCH_MODE_SET_TEMPLATE, {"mode": mode})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_config_policy_match_mode",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "mode": mode,
+        "request": {
+            "command": set_command,
+            "verify_command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+            "success_pattern": "stdout contains 配置成功 or 当前已经处于<MODE>模式",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_config_policy_match_mode(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    mode: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if mode not in ("and", "or"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "policy match mode must be 'and' or 'or'.",
+            {"field": "mode", "actual": mode},
+        )
+    expected = 0 if mode == "and" else 1
+    set_command = render_command(POLICY_MATCH_MODE_SET_TEMPLATE, {"mode": mode})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+
+    set_result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=set_command,
+        timeout=timeout,
+    )
+    combined = "\n".join(
+        part for part in (set_result.stdout or "", set_result.stderr or "") if part
+    )
+    already = _POLICY_MATCH_MODE_ALREADY[mode] in combined
+    if not already and "配置成功" not in combined:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "set policy-match-mode did not report success.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "exit_code": set_result.exit_code,
+                "stdout_preview": (set_result.stdout or "")[:2000],
+                "stderr_preview": (set_result.stderr or "")[:2000],
+            },
+        )
+
+    get_result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=POLICY_MATCH_MODE_GET_COMMAND,
+        timeout=timeout,
+    )
+    actual = parse_policy_match_mode(get_result.stdout or "")
+    if actual is None:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "policy match mode read-back returned no match_mode.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "get_exit_code": get_result.exit_code,
+                "stdout_preview": (get_result.stdout or "")[:2000],
+                "stderr_preview": (get_result.stderr or "")[:2000],
+            },
+        )
+    if actual != expected:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "policy match mode read-back mismatch.",
+            {
+                "op_id": "fw_config_policy_match_mode",
+                "mode": mode,
+                "match_mode": actual,
+                "expected": expected,
+            },
+        )
+    return {
+        "op_id": "fw_config_policy_match_mode",
+        "status": "success",
+        "transport": transport,
+        "mode": mode,
+        "match_mode": actual,
+        "already_in_mode": already,
+        "request": {
+            "command": set_command,
+            "verify_command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"set_exit_code": set_result.exit_code, "get_exit_code": get_result.exit_code},
+    }
+
+
+def build_verify_policy_match_mode_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    timeout: float,
+) -> dict[str, Any]:
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_verify_policy_match_mode",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_policy_match_mode(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    timeout: float,
+) -> dict[str, Any]:
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=POLICY_MATCH_MODE_GET_COMMAND,
+        timeout=timeout,
+    )
+    if result.exit_code not in (0, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            "policy match mode read-back exited non-zero.",
+            {
+                "op_id": "fw_verify_policy_match_mode",
+                "exit_code": result.exit_code,
+                "stdout_preview": (result.stdout or "")[:2000],
+                "stderr_preview": (result.stderr or "")[:2000],
+            },
+        )
+    actual = parse_policy_match_mode(result.stdout or "")
+    defaulted = actual is None
+    if actual is None:
+        # 设备缺省（etcd 无该键）等价于 AND（脚本按 {} 处理 match_mode != 1）。
+        actual = 0
+    return {
+        "op_id": "fw_verify_policy_match_mode",
+        "status": "success",
+        "transport": transport,
+        "match_mode": actual,
+        "mode": _policy_match_mode_name(actual),
+        "defaulted": defaulted,
+        "request": {
+            "command": POLICY_MATCH_MODE_GET_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"exit_code": result.exit_code, "raw_preview": (result.stdout or "")[:2000]},
+    }
+
+
+def build_clear_policy_any_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    scope: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if scope not in ("all", "id"):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "clear policy-any scope must be 'all' or an existing policy id.",
+            {"field": "scope", "actual": scope},
+        )
+    command = render_command(CLEAR_POLICY_ANY_TEMPLATE, {"scope": scope})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_clear_policy_any",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "scope": scope,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": username or "root",
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_clear_policy_any(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str,
+    credential_env: str,
+    scope: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if not scope or (scope not in ("all",) and not str(scope).isdigit()):
+        raise RunnerError(
+            "VALIDATION_FAILED",
+            "clear policy-any scope must be 'all' or a numeric policy id.",
+            {"field": "scope", "actual": scope},
+        )
+    command = render_command(CLEAR_POLICY_ANY_TEMPLATE, {"scope": scope})
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    result = _run_shell_command(
+        transport=transport,
+        host=target_host,
+        port=target_port,
+        username=effective_username,
+        credential=credential,
+        command=command,
+        timeout=timeout,
+    )
+    output = "\n".join(
+        part.strip() for part in (result.stdout or "", result.stderr or "") if part.strip()
+    )
+    return {
+        "op_id": "fw_clear_policy_any",
+        "status": "success",
+        "transport": transport,
+        "scope": scope,
+        "command_ok": result.exit_code == 0,
+        "exit_code": result.exit_code,
+        "output": output,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {"exit_code": result.exit_code, "output_preview": output[:4000]},
     }

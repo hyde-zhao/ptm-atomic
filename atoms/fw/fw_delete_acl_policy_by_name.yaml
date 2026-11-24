@@ -1,0 +1,37 @@
+schema_version: "1.1"
+op_id: fw_delete_acl_policy_by_name
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_delete_acl_policy_by_name
+description: Delete ACL control policies by exact name (query then delete ids).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference.
+  policy_type:
+    type: string
+    required: false
+    description: ipv4 (default) or ipv6.
+  name:
+    type: string
+    required: true
+    description: Exact policy name to delete.
+inputs:
+  policy_type: ipv4
+  name: IMP-EXP-P1
+side_effect: destructive
+returns:
+  status: success
+  data:
+    name: IMP-EXP-P1
+    deleted_ids: [5]
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 60000
+error_types: [NONE, VALIDATION_FAILED, CONFIG_REJECTED, DEVICE_UNREACHABLE]
+tags: [firewall, acl, policy, delete]
+aliases: [acl-policy-delete-by-name]
+since_version: "1.24.0"
