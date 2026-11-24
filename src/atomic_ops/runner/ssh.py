@@ -5132,6 +5132,15 @@ def execute_capture_system_log(
             "raw_log": raw_log,
             "expected_keywords": expected,
             "matched_keywords": matched,
+            "matched_keyword_count": len(matched),
+            # VPP 策略加载取证（/trace/memlog/vpp.log）：单树一行 allip4policy；
+            # >=131072 规则切三树后为 allip4policy_sip/_dip/_srv 三行。
+            "single_policy_file_loaded": 1 if re.search(r"allip4policy(?!_sip|_dip|_srv)", raw_log) else 0,
+            "three_tree_file_count": sum(
+                1
+                for name in ("allip4policy_sip", "allip4policy_dip", "allip4policy_srv")
+                if name in raw_log
+            ),
             "ipv4_policy_loaded": IPV4_POLICY_KEYWORD in raw_log,
             "ipv6_policy_loaded": IPV6_POLICY_KEYWORD in raw_log,
         }

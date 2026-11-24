@@ -52,6 +52,9 @@ returns:
     raw_log: "<system-log-raw-ref>"
     expected_keywords: "<expected-keyword-list>"
     matched_keywords: "<matched-keyword-list>"
+    matched_keyword_count: 0
+    single_policy_file_loaded: 0
+    three_tree_file_count: 0
     ipv4_policy_loaded: false
     ipv6_policy_loaded: false
   error_type: NONE
