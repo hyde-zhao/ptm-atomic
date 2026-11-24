@@ -5293,6 +5293,10 @@ def parse_frr_route(raw: str, prefix: str) -> dict[str, Any]:
     }
 
 
+# 只读查询类 dry-run 的成功判据：命令有非空输出即视为通道可用
+_ROUTE_QUERY_SUCCESS_PATTERN = r"\S"
+
+
 def _build_route_query_dry_run(
     *,
     op_id: str,
