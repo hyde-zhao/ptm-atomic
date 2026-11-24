@@ -55,6 +55,8 @@ returns:
     matched_keyword_count: 0
     single_policy_file_loaded: 0
     three_tree_file_count: 0
+    last_event_single_file: 0
+    last_event_tree_files: 0
     ipv4_policy_loaded: false
     ipv6_policy_loaded: false
   error_type: NONE

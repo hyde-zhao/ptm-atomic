@@ -5125,6 +5125,7 @@ def execute_capture_system_log(
     source, raw_log = _split_system_log(raw_output)
     expected = list(keywords) if keywords else list(SYSTEM_LOG_KEYWORDS)
     matched = [keyword for keyword in expected if keyword in raw_log]
+    last_event = _parse_last_policy_load_event(raw_log)
     result.update(
         {
             "log_source": source,
@@ -5141,11 +5142,48 @@ def execute_capture_system_log(
                 for name in ("allip4policy_sip", "allip4policy_dip", "allip4policy_srv")
                 if name in raw_log
             ),
+            # 最后一次加载事件（避免 tail 窗口混入上一次事件）：单文件 vs 三树文件数。
+            "last_event_single_file": last_event["single"],
+            "last_event_tree_files": last_event["tree"],
             "ipv4_policy_loaded": IPV4_POLICY_KEYWORD in raw_log,
             "ipv6_policy_loaded": IPV6_POLICY_KEYWORD in raw_log,
         }
     )
     return result
+
+
+def _parse_last_policy_load_event(raw_log: str) -> dict[str, int]:
+    """Parse the *last* VPP policy-load event from a log tail.
+
+    The load block is ``Loading rules from .../allip4policy[_sip|_dip|_srv]``
+    followed by ``N rules loaded`` lines. Scan backwards from the last
+    ``Loading rules from`` line over a small window; a single-tree event has
+    only the plain ``allip4policy`` file, a three-tree event has all three
+    ``_sip/_dip/_srv`` files. The window (7 lines) cannot span two events when
+    config changes are >1s apart (each block adds >=2 lines, plus log noise).
+    """
+    lines = raw_log.splitlines()
+    indexes = [i for i, line in enumerate(lines) if "Loading rules from" in line]
+    if not indexes:
+        return {"single": 0, "tree": 0}
+    window: list[str] = []
+    for index in range(indexes[-1], max(-1, indexes[-1] - 13), -1):
+        line = lines[index]
+        if "后台加载" in line:  # 上一事件的成功行即边界
+            break
+        window.append(line)
+    names: set[str] = set()
+    for line in window:
+        if "allip4policy_sip" in line:
+            names.add("sip")
+        elif "allip4policy_dip" in line:
+            names.add("dip")
+        elif "allip4policy_srv" in line:
+            names.add("srv")
+        elif "allip4policy" in line:
+            names.add("plain")
+    tree = 3 if {"sip", "dip", "srv"} <= names else len(names - {"plain"})
+    return {"single": 1 if "plain" in names else 0, "tree": tree}
 
 
 def _split_system_log(raw_output: str) -> tuple[str | None, str]:
