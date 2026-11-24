@@ -59,6 +59,43 @@ def _add_result_args(parser: argparse.ArgumentParser) -> None:
     for field in ("redundancy", "hide", "merge", "expiration", "ignore", "disable", "missed", "conflict"):
         parser.add_argument(f"--expect-{field}-count", type=int, default=None,
                             help=f"Fail with STATE_MISMATCH unless {field}_count equals this value.")
+    parser.add_argument("--expect-sip-fitness", default=None,
+                        help="Fail unless sip_fitness equals this comma-separated 4-int list "
+                             "(准确,正常,较宽松,极宽松).")
+    parser.add_argument("--expect-dip-fitness", default=None,
+                        help="Fail unless dip_fitness equals this comma-separated 4-int list "
+                             "(准确,正常,较宽松,极宽松).")
+    parser.add_argument("--expect-manual-finish-within-seconds", type=int, default=None,
+                        help="Fail unless the last manual-analysis finish_time is within this many "
+                             "seconds of the device clock.")
+    parser.add_argument("--expect-manual-finish-between", default=None,
+                        help="Fail unless the manual-analysis finish time-of-day is inside "
+                             "HH:MM:SS,HH:MM:SS on the device clock.")
+    parser.add_argument("--expect-manual-finish-today", action="store_true",
+                        help="Fail unless the manual-analysis finish date equals the device date.")
+
+
+def _parse_fitness(raw: str, field: str) -> list[int]:
+    try:
+        values = [int(x.strip()) for x in str(raw).split(",") if x.strip()]
+    except ValueError as exc:
+        raise RunnerError("RUNNER_VALIDATION_FAILED",
+                          f"{field} must be four comma-separated integers.",
+                          {"field": field, "value": raw}) from exc
+    if len(values) != 4:
+        raise RunnerError("RUNNER_VALIDATION_FAILED",
+                          f"{field} must contain exactly four buckets.",
+                          {"field": field, "value": raw, "parsed": values})
+    return values
+
+
+def _parse_between(raw: str) -> tuple[str, str]:
+    parts = [x.strip() for x in str(raw).split(",") if x.strip()]
+    if len(parts) != 2:
+        raise RunnerError("RUNNER_VALIDATION_FAILED",
+                          "expect_manual_finish_between must be HH:MM:SS,HH:MM:SS.",
+                          {"value": raw})
+    return parts[0], parts[1]
 
 
 def _add_list_args(parser: argparse.ArgumentParser) -> None:
@@ -165,7 +202,17 @@ def _run_result(args: argparse.Namespace) -> int:
     }
     return _handle(ctx, sf, ah, vt, to, op_id="fw_verify_policy_analysis_result", method="GET",
                    path="/api/v1/policy_analysis/result", params={"module_name": args.module_name},
-                   fn=execute_result, module_name=args.module_name, expected=expected)
+                   fn=execute_result, module_name=args.module_name, expected=expected,
+                   expected_fitness={
+                       "sip_fitness": (_parse_fitness(args.expect_sip_fitness, "sip_fitness")
+                                       if args.expect_sip_fitness else None),
+                       "dip_fitness": (_parse_fitness(args.expect_dip_fitness, "dip_fitness")
+                                       if args.expect_dip_fitness else None),
+                   },
+                   manual_finish_within_seconds=args.expect_manual_finish_within_seconds,
+                   manual_finish_between=(_parse_between(args.expect_manual_finish_between)
+                                          if args.expect_manual_finish_between else None),
+                   manual_finish_today=args.expect_manual_finish_today)
 
 
 def _run_list(args: argparse.Namespace) -> int:

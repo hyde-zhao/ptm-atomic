@@ -38,6 +38,9 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         CommandSpec(name="move", help="Move a control policy in the priority order.",
                     description="Move an ACL policy with POST /api/v1/idpriority/fwaclidpriorityconf.",
                     handler=_run_move, add_args=_add_move_args),
+        CommandSpec(name="baseline", help="Check IPv4 ACL baseline residue.",
+                    description="Read-only check: only test/default policy and system objects are allowed.",
+                    handler=_run_baseline, add_args=_add_baseline_args),
     )
 
 
@@ -381,3 +384,65 @@ def _load_sec_obj_data(args: argparse.Namespace) -> list[dict[str, Any]] | None:
             {"type": type(value).__name__},
         )
     return value
+
+
+def _add_baseline_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--allow-policies", default="test,default",
+                        help="Comma-separated policy names allowed in the baseline.")
+    parser.add_argument("--allow-objects",
+                        default="any,ChinaMobile,ChinaTelecom,ChinaUnicom,Education,private,内网IPv4地址",
+                        help="Comma-separated address-object names allowed in the baseline.")
+    parser.add_argument("--allow-macs", default="any",
+                        help="Comma-separated MAC-object names allowed in the baseline.")
+    parser.add_argument("--allow-zones", default="any",
+                        help="Comma-separated security-zone names allowed in the baseline.")
+    parser.add_argument("--allow-domains", default="any,TIBLIST",
+                        help="Comma-separated domain-object names allowed in the baseline.")
+    parser.add_argument("--skip-match-mode", action="store_true",
+                        help="Do not read/check policy-match-mode.")
+    parser.add_argument("--credential-env", default="FW_SSH_PASSWORD",
+                        help="SSH credential env for policy-match-mode read-back.")
+
+
+def _split_csv(raw: str) -> set[str]:
+    return {x.strip() for x in str(raw).split(",") if x.strip()}
+
+
+def _run_baseline(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.acl_baseline import execute_baseline
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("execute"):
+            result = {
+                "op_id": "fw_verify_acl_baseline",
+                "status": "dry_run",
+                "execute_required": True,
+                "allow_policies": sorted(_split_csv(args.allow_policies)),
+                "allow_objects": sorted(_split_csv(args.allow_objects)),
+                "allow_macs": sorted(_split_csv(args.allow_macs)),
+                "allow_zones": sorted(_split_csv(args.allow_zones)),
+                "allow_domains": sorted(_split_csv(args.allow_domains)),
+                "check_match_mode": not args.skip_match_mode,
+            }
+        else:
+            result = execute_baseline(
+                base_url=ctx["base_url"],
+                session_file=resolve_session_file(ctx.get("session_file")),
+                auth_header=ctx.get("auth_header", "Authorization"),
+                allow_policies=_split_csv(args.allow_policies),
+                allow_objects=_split_csv(args.allow_objects),
+                allow_macs=_split_csv(args.allow_macs),
+                allow_zones=_split_csv(args.allow_zones),
+                allow_domains=_split_csv(args.allow_domains),
+                check_match_mode=not args.skip_match_mode,
+                credential_env=args.credential_env,
+                timeout=float(ctx.get("timeout", 10.0)),
+                verify_tls=bool(ctx.get("verify_tls")),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(CliError(exc.error_code, exc.message, exc.details,
+                                    retryable=exc.retryable, suggestion=exc.suggestion),
+                           output_format)
