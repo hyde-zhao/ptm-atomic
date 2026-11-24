@@ -3969,6 +3969,40 @@ operations:
         - Uses the root SSH credential (FW_SSH_PASSWORD).
         - The reported rate is a real-time smoothed value; it drops to 0 after the traffic stream stops, so it must be sampled while traffic is running.
 
+  fw_verify_bond_member:
+    atom_ref: atoms/fw/fw_verify_bond_member.yaml
+    intent: Query the VPP bond member list and each member's LACP state over SSH.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show bond; echo '===LACP==='; /opt/dbappsecurity/bin/vppctl show lacp; echo '===INTF==='; /opt/dbappsecurity/bin/vppctl show interface"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - Member names come from the bond section; link state from the interface section.
+
+  fw_verify_bond_distribution:
+    atom_ref: atoms/fw/fw_verify_bond_distribution.yaml
+    intent: Query per-member bond rx/tx counters over SSH and compute each member's traffic share.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show bond; echo '===LACP==='; /opt/dbappsecurity/bin/vppctl show lacp; echo '===INTF==='; /opt/dbappsecurity/bin/vppctl show interface"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - Counters must be sampled while the traffic stream runs; a member stuck at 0 tx packets while peers carry traffic means no distribution.
+
   fw_config_customappobj:
     atom_ref: atoms/fw/fw_config_customappobj.yaml
     intent: Build a custom application-object create request.

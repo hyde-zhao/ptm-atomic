@@ -1,0 +1,80 @@
+schema_version: "1.1"
+op_id: fw_verify_bond_member
+device_type: fw
+transport: ssh
+description: >-
+  Query the VPP bond member list and each member's LACP negotiation state over SSH
+  (vppctl show bond / show lacp / show interface) and report per-member link state.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_bond_member
+parameters:
+  bond_name:
+    type: string
+    required: true
+    description: Bond to inspect, e.g. bond1 (device id) or BondEthernet0 (VPP interface name).
+  transport:
+    type: string
+    required: false
+    description: ssh uses paramiko; defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22.
+inputs:
+  bond_name: bond1
+  transport: ssh
+  host: ""
+  port: 22
+side_effect: observation
+returns:
+  status: success
+  data:
+    bond_name: "<bond-name>"
+    matched: true
+    member_count: 0
+    members:
+      - name: "<member-interface>"
+        sw_if_index: 0
+        link_state: "<up|down|disabled|unknown>"
+        lacp_state: "<bundle|no-bundle|unknown>"
+    sections:
+      bond: true
+      lacp: true
+      interface: true
+    raw: "<raw-output-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: bond_members_listed
+      input_ref: "<raw-output-ref>"
+      expected_result: The bond section lists at least one slave interface when the bond exists.
+    - name: member_link_state_readable
+      input_ref: "<raw-output-ref>"
+      expected_result: Each member's link state comes from the interface section (up/down), not from the bond section.
+  summary_ref: "<bond-member-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The bond exists on the device.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo.
+tags:
+  - firewall
+  - interface
+  - bond
+  - lacp
+  - observation
