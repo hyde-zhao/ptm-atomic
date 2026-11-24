@@ -4247,6 +4247,169 @@ def execute_verify_ipmac_vpp(
 
 # ── VPP trace 取证（2026-11-10 用户口径，DUT3 实测）──────────────────────────
 
+# VPP drop-counter evidence (2026-11-24): IP-MAC strict binding deny criterion.
+
+VPP_DROP_COMMAND_DEFAULT = "show node counters"
+VPP_DROP_SUCCESS_PATTERN = r"(?s).*"
+# vppctl show node counters 行格式：`<count>  <node>  <reason>`；兼容 `<name>  <count>`。
+VPP_COUNTER_LINE_COUNT_FIRST_RE = re.compile(r"^\s*(?P<count>\d+)\s+(?P<name>.+?)\s*$")
+VPP_COUNTER_LINE_COUNT_LAST_RE = re.compile(r"^(?P<name>.+?)\s+(?P<count>\d+)\s*$")
+
+
+def _render_vpp_drop_command(command: str | None) -> str:
+    return NAT_VPP_COMMAND_PREFIX + (command or VPP_DROP_COMMAND_DEFAULT)
+
+
+def _parse_counter_value(stdout: str, expect_substring: str) -> tuple[int, str]:
+    """Locate the counter line containing expect_substring and return (value, line)."""
+    needle = (expect_substring or "").lower()
+    for raw in (stdout or "").splitlines():
+        line = raw.strip()
+        match = (VPP_COUNTER_LINE_COUNT_FIRST_RE.match(line)
+                 or VPP_COUNTER_LINE_COUNT_LAST_RE.match(line))
+        if match and needle and needle in match.group("name").lower():
+            return int(match.group("count")), line
+    raise RunnerError(
+        "STATE_MISMATCH",
+        f"Counter line containing {expect_substring!r} was not found in VPP output.",
+        {"expect_substring": expect_substring, "stdout_preview": (stdout or "")[:300]},
+    )
+
+
+def _sample_vpp_counter(
+    *,
+    op_id: str,
+    command: str,
+    expect_substring: str,
+    transport: str,
+    base_url: str,
+    session_file: Path,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    timeout: float,
+) -> tuple[int, str]:
+    result = _execute_shell_op(
+        op_id=op_id,
+        transport=transport,
+        command=command,
+        success_pattern=VPP_DROP_SUCCESS_PATTERN,
+        result_key="output_raw",
+        stdout_ref_label="<vpp-counter-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    raw = str(result.get("output_raw") or "")
+    return _parse_counter_value(raw, expect_substring)
+
+
+def build_capture_vpp_drop_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    command: str | None,
+    expect_substring: str,
+    delta_gt: int,
+    delta_window_ms: int,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    return {
+        "op_id": "fw_capture_vpp_drop",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _render_vpp_drop_command(command),
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": VPP_DROP_SUCCESS_PATTERN,
+        },
+        "samples": 2,
+        "delta_window_ms": delta_window_ms,
+        "delta_gt": delta_gt,
+        "expect_substring": expect_substring,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_capture_vpp_drop(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    command: str | None,
+    expect_substring: str,
+    delta_gt: int,
+    delta_window_ms: int,
+    timeout: float,
+) -> dict[str, Any]:
+    common = dict(
+        op_id="fw_capture_vpp_drop",
+        command=_render_vpp_drop_command(command),
+        expect_substring=expect_substring,
+        transport=transport,
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+    before, counter_line = _sample_vpp_counter(**common)
+    time.sleep(max(int(delta_window_ms), 0) / 1000.0)
+    after, _ = _sample_vpp_counter(**common)
+    delta = after - before
+    if delta <= delta_gt:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"VPP counter {expect_substring!r} did not increase beyond {delta_gt} "
+            f"(before={before}, after={after}, delta={delta}).",
+            {
+                "op_id": "fw_capture_vpp_drop",
+                "expect_substring": expect_substring,
+                "sample_before": before,
+                "sample_after": after,
+                "delta": delta,
+                "delta_gt": delta_gt,
+                "counter_line": counter_line,
+            },
+        )
+    return {
+        "op_id": "fw_capture_vpp_drop",
+        "status": "success",
+        "data": {
+            "output_raw": "<vpp-counter-raw-ref>",
+            "matched": True,
+            "counter_line": counter_line,
+            "sample_before": before,
+            "sample_after": after,
+            "delta": delta,
+            "delta_window_ms": delta_window_ms,
+            "delta_gt": delta_gt,
+        },
+    }
+
+
 TRACE_COMMAND_PREFIX = NAT_VPP_COMMAND_PREFIX
 TRACE_SUCCESS_PATTERN = r"(?s).*"  # add/clear 无输出、show 输出文本；成败看 exit_code
 

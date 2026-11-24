@@ -300,6 +300,7 @@ SUPPORTED_OPS = (
     "fw_verify_system_version",
     "fw_verify_ipmac_etcd",
     "fw_verify_ipmac_vpp",
+    "fw_capture_vpp_drop",
     "fw_cli_trace_clear",
     "fw_cli_trace_add",
     "fw_cli_trace_show",
