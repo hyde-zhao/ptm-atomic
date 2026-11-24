@@ -1,0 +1,53 @@
+schema_version: "1.1"
+op_id: fw_clear_firewall_log
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_clear_firewall_log
+description: Clear ACL application-control logs via DELETE /api/v1/deletelog (logtype=firewalllog, tbl_type=realtime).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  logtype:
+    type: string
+    required: false
+    description: Log type to clear; defaults to firewalllog.
+  tbl_type:
+    type: string
+    required: false
+    description: Table type; firewalllog only supports realtime.
+inputs:
+  session_ref: "<session-ref>"
+  logtype: firewalllog
+  tbl_type: realtime
+side_effect: destructive
+returns:
+  status: success
+  data:
+    logtype: firewalllog
+    tbl_type: realtime
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 60000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+postconditions:
+  - The ACL application-control log store is empty.
+tags:
+  - firewall
+  - acl
+  - log
+  - delete
+aliases:
+  - firewall-log-clear
+  - acl-log-clear
+since_version: "1.23.0"

@@ -1,0 +1,96 @@
+schema_version: "1.1"
+op_id: fw_reset_acl_policy_hitcount
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_reset_acl_policy_hitcount
+description: Reset an NGFW control-policy hit count to zero by id and address family.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be acl_policy for this operation.
+  params:
+    type: json
+    required: true
+    description: Control-policy hit-count reset selector with id and policy_type; DELETE sends no JSON body.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: acl_policy
+  params:
+    id: 4
+    policy_type: ipv4
+  idempotency_key: "<idempotency-key>"
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    acl_policy_id: 4
+    hitcount: 0
+    config_result:
+      status: succeeded
+      config_domain: acl_policy
+      applied_ref: "<acl-policy-hitcount-reset-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: irreversible
+  snapshot_required: false
+  required_inputs: []
+  notes: Hit-count values cannot be restored after reset; the counter re-accumulates from zero.
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: low
+  categories:
+    - capacity_domain
+    - statistics
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - DELETE must use id as a query value and must not send a JSON body.
+  - policy_type selects the request path: ipv4 uses /api/v1/ip4policy/fwaclpolicyhitcount and ipv6 uses /api/v1/ip6policy/fwaclpolicyhitcount.
+postconditions:
+  - The selected control-policy hit count is zero and re-accumulates from zero.
+tags:
+  - firewall
+  - capacity
+  - acl_policy
+  - statistics
+aliases:
+  - access-list
+  - access-control-list
+  - firewall-policy
+  - security-policy
+  - ipv4-policy
+  - ipv4-security-policy
+  - ipv6-policy
+  - ipv6-security-policy
+  - control-policy
+  - hitcount
+  - hit-count
+since_version: "1.21.0"
