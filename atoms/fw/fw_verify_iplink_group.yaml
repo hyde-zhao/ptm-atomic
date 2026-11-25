@@ -20,6 +20,14 @@ parameters:
     type: string
     required: false
     description: Optional name filter for fuzzy linkgroup search.
+  expect_status:
+    type: string
+    required: false
+    description: >-
+      Assert the matched group's status field: "true" = reachable, "false" =
+      unreachable. A mismatch raises STATE_MISMATCH. Added 2026-11-20 alongside
+      fw_verify_iplink, replacing fw_verify_iplink_group_status_etcd on devices
+      whose etcd does not carry the status key (verified on 10.113.55.122).
 inputs:
   session_ref: "<session-ref>"
   config_domain: linkgroup

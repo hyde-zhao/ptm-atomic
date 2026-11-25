@@ -25,8 +25,10 @@ parameters:
     type: string
     required: false
     description: >-
-      Optional log path under /var/log/ or /trace/log/. When omitted the runner
-      falls back to /var/log/messages, then /var/log/syslog, then journalctl.
+      Optional log path under /var/log/, /trace/log/ or /trace/memlog/. When
+      omitted the runner falls back to /var/log/messages, then /var/log/syslog,
+      then journalctl. /trace/memlog/vpp.log carries the VPP policy-load lines
+      (`Loading rules from .../allip4policy[_sip|_dip|_srv]` / `N rules loaded`).
   keywords:
     type: list
     required: false
@@ -50,6 +52,11 @@ returns:
     raw_log: "<system-log-raw-ref>"
     expected_keywords: "<expected-keyword-list>"
     matched_keywords: "<matched-keyword-list>"
+    matched_keyword_count: 0
+    single_policy_file_loaded: 0
+    three_tree_file_count: 0
+    last_event_single_file: 0
+    last_event_tree_files: 0
     ipv4_policy_loaded: false
     ipv6_policy_loaded: false
   error_type: NONE

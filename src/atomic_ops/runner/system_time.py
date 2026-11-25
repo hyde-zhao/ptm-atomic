@@ -36,6 +36,17 @@ SUCCESS_STATUS = {200}
 SYSTEM_TIME_FIELDS = ("name", "enable", "date", "time", "ntp")
 
 
+def _weekday_fields(date_value: Any) -> tuple[int | None, int | None]:
+    """Return (ISO weekday 1-7, next ISO weekday) for a YYYY-MM-DD date string."""
+    try:
+        parsed = datetime.strptime(str(date_value), "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return None, None
+    weekday = parsed.isoweekday()
+    return weekday, (weekday % 7) + 1
+
+
+
 def build_system_time_dry_run(
     *,
     base_url: str,
@@ -47,6 +58,7 @@ def build_system_time_dry_run(
     expected_time: str | None = None,
 ) -> dict[str, Any]:
     date_expectation, time_expectation = _validate_expectations(expected_date, expected_time)
+    host_weekday, host_next_weekday = _weekday_fields(datetime.now(BEIJING_TZ).strftime("%Y-%m-%d"))
     return {
         "op_id": "fw_verify_system_time",
         "status": "dry_run",
@@ -60,6 +72,8 @@ def build_system_time_dry_run(
         },
         "expected_date": date_expectation,
         "expected_time": time_expectation,
+        "weekday": host_weekday,
+        "next_weekday": host_next_weekday,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -124,6 +138,7 @@ def execute_system_time(
         )
 
     observed = {field: entry.get(field) for field in SYSTEM_TIME_FIELDS}
+    weekday, next_weekday = _weekday_fields(observed.get("date"))
     matches_date = date_expectation is None or str(observed["date"]) == date_expectation
     matches_time = time_expectation is None or str(observed["time"]) == time_expectation
     return {
@@ -137,6 +152,8 @@ def execute_system_time(
             "query": {"id": SYSTEM_TIME_ID},
         },
         **observed,
+        "weekday": weekday,
+        "next_weekday": next_weekday,
         "expected_date": date_expectation,
         "expected_time": time_expectation,
         "matches_expected_date": matches_date,

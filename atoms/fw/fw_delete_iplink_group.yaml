@@ -47,7 +47,7 @@ returns:
     manual_handling_ref: "<manual-handling-ref>"
   error_type: NONE
   diag_snapshot_ref: "<diag-snapshot-ref>"
-idempotent: false
+idempotent: true
 rollback_strategy:
   type: restore_snapshot
   snapshot_required: true

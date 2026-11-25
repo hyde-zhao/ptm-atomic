@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from atomic_ops.runner.errors import RunnerError, raise_if_device_session_rejected
+from atomic_ops.runner.errors import (
+    RunnerError,
+    raise_if_device_session_rejected,
+    raise_if_resource_not_found,
+)
 from atomic_ops.runner.http import request_json
 from atomic_ops.runner.interface import load_json_payload
 from atomic_ops.runner.ngfw_login import normalize_base_url
@@ -258,6 +262,7 @@ def execute_iplink(
     key: str,
     verify_tls: bool,
     timeout: float,
+    expect_status: str | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     session_payload = read_session_file(session_file, expect_base_url=base_url)
@@ -275,6 +280,16 @@ def execute_iplink(
     success_status = GET_SUCCESS_STATUS if method == "GET" else SUCCESS_STATUS
     if status_code not in success_status:
         raise_if_device_session_rejected(status_code, response_payload)
+        # 2026-11-20：删除族接入「目标状态已达成」归一。用例清理步删掉 IP-Link 后，
+        # 创建步的回滚（inverse_op -> fw_delete_iplink）会再删一次，设备答
+        # 400 eRequestParam「Couldn't found sub6_17217 from DB」——与 NAT 删除族同码同文案。
+        # 未登记在 IDEMPOTENT_ERROR_TYPES 的 op（创建/查询）不受影响，负例仍判真失败。
+        raise_if_resource_not_found(
+            status_code,
+            response_payload,
+            op_id=op_id,
+            extra_details={"response_keys": sorted(response_payload.keys())},
+        )
         raise RunnerError(
             "RUNNER_RESPONSE_INVALID" if method == "GET" else "RUNNER_CONFIG_REJECTED",
             "Iplink device request did not return a success status.",
@@ -286,7 +301,7 @@ def execute_iplink(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
-    return {
+    result: dict[str, Any] = {
         "op_id": op_id,
         "status": "success",
         "status_code": status_code,
@@ -297,6 +312,55 @@ def execute_iplink(
         },
         "response": response_payload,
     }
+    # 2026-11-20：config 类补返回创建对象名，供 op_mapper 的回滚取用
+    # （atoms/fw/fw_config_iplink*.yaml 的 rollback_strategy.id_source=response /
+    #  id_field=iplink_name|linkgroup_name）。仅成功响应才有此字段——创建失败时
+    #  走上面的 raise 分支，框架侧 resolve_id 取不到值即判「无物可回收」跳过，
+    #  不会误删设备上原有的同名对象。
+    if payload:
+        created_name = ((payload.get("val") or {}) or {}).get("name")
+        if created_name:
+            if op_id == "fw_config_iplink":
+                result["iplink_name"] = str(created_name)
+            elif op_id == "fw_config_iplink_group":
+                result["linkgroup_name"] = str(created_name)
+    # 2026-11-20：按探测状态断言（只对 fw_verify_iplink 生效）。
+    # 链路探测用例原先靠 fw_verify_iplink_status_etcd 查 etcd 的
+    # status/iplink/<name>/<state> key，但设备实测不写该 key（只有配置键），
+    # 导致每步轮询 15 次 × 2s 空转到超时。GET /api/v1/iplink 的 vals[].status
+    # 直接给出可达性（true=可达 / false=不可达），在本地一次断言即可。
+    if expect_status is not None and op_id in ("fw_verify_iplink", "fw_verify_iplink_group"):
+        want = expect_status.strip().lower() == "true"
+        vals = response_payload.get("vals") or []
+        if not isinstance(vals, list):
+            vals = []
+        matched = [
+            v for v in vals
+            if isinstance(v, dict) and (not key or str(key).lower() in str(v.get("name") or "").lower())
+        ]
+        if not matched:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"No iplink entry matched key={key!r}; cannot assert status.",
+                {"op_id": op_id, "key": key, "expect_status": expect_status,
+                 "candidate_names": [v.get("name") for v in vals if isinstance(v, dict)]},
+            )
+        actual = [(str(v.get("name")), bool(v.get("status"))) for v in matched]
+        mismatched = [name for name, st in actual if st != want]
+        if mismatched:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                f"iplink status mismatch: expected {want}, actual {dict(actual)}.",
+                {"op_id": op_id, "key": key, "expect_status": expect_status,
+                 "actual": dict(actual), "mismatched": mismatched},
+            )
+        result["expect_status"] = want
+        result["matched_entries"] = dict(actual)
+        # 供 case_runner 的 retry.success_condition 判定（如 "status_ok == 1"）。
+        # 只在断言通过时出现；不匹配走上面的 raise，envelope 里没有该字段，
+        # 条件自然为 False，重试继续。
+        result["status_ok"] = 1
+    return result
 
 
 def _request_url(

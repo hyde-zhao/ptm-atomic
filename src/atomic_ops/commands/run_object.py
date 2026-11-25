@@ -56,6 +56,16 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             handler=_run_object_verify,
             add_args=_add_verify_args,
         ),
+        CommandSpec(
+            name="batch-config",
+            help="Batch-create address objects via /api/v1/batch.",
+            description=(
+                "Create N distinct IPv4 address objects in chunked /api/v1/batch requests "
+                "(names <prefix><index:03d>, addresses incrementing from --ip-base)."
+            ),
+            handler=_run_object_batch_config,
+            add_args=_add_batch_config_args,
+        ),
     )
 
 
@@ -93,6 +103,15 @@ def _add_delete_batch_args(parser: argparse.ArgumentParser) -> None:
         required=True,
         help="Address-object name to delete. May be repeated for batch operations.",
     )
+
+
+def _add_batch_config_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--name-prefix", required=True, help="Object name prefix; names become <prefix><index:03d> (index starts at 0).")
+    parser.add_argument("--count", type=int, required=True, help="Number of objects to create (1..2000).")
+    parser.add_argument("--ip-base", required=True, help="Starting IPv4 address; each object increments by one.")
+    parser.add_argument("--mask", default="32", help="IPv4 mask length for every object. Default 32.")
+    parser.add_argument("--object-desc", help="Optional description applied to every object.")
+    parser.add_argument("--chunk-size", type=int, default=100, help="Objects per /api/v1/batch request (1..500). Default 100.")
 
 
 def _add_verify_args(parser: argparse.ArgumentParser) -> None:
@@ -141,6 +160,65 @@ def _run_object_delete_batch(args: argparse.Namespace) -> int:
 
 def _run_object_verify(args: argparse.Namespace) -> int:
     return _run_object(args, "fw_verify_object")
+
+
+def _run_object_batch_config(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.object import (
+        build_batch_address_objects_dry_run,
+        build_batch_address_objects_payload,
+        execute_batch_address_objects,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("verify_tls"):
+            write_warning(
+                {"warning_code": "TLS_VERIFY_DISABLED", "message": "Device TLS verification is disabled."},
+                output_format,
+            )
+        session_file = resolve_session_file(ctx.get("session_file"))
+        payload = build_batch_address_objects_payload(
+            name_prefix=str(getattr(args, "name_prefix", "") or ""),
+            count=int(getattr(args, "count", 0) or 0),
+            ip_base=str(getattr(args, "ip_base", "") or ""),
+            mask=str(getattr(args, "mask", "32") or "32"),
+            object_desc=getattr(args, "object_desc", None),
+        )
+        chunk_size = int(getattr(args, "chunk_size", 100) or 100)
+        if chunk_size < 1 or chunk_size > 500:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "Batch chunk size must be within 1..500.",
+                {"field": "chunk_size", "value": chunk_size},
+            )
+        if not ctx.get("execute"):
+            result = build_batch_address_objects_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                auth_header=ctx.get("auth_header", "Authorization"),
+                payload=payload,
+                chunk_size=chunk_size,
+                verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_batch_address_objects(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                auth_header=ctx.get("auth_header", "Authorization"),
+                payload=payload,
+                chunk_size=chunk_size,
+                verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _run_object(args: argparse.Namespace, op_id: str) -> int:

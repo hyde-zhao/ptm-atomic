@@ -3,7 +3,7 @@
 package_id: ngfw_capacity_config
 display_name: NGFW Capacity Configuration
 description: Capacity configuration contract operations for NGFW domains.
-version: "1.13.0"
+version: "1.14.0"
 operations:
   - fw_config_interface
   - fw_update_interface
@@ -217,3 +217,20 @@ operations:
   - fw_config_log_time_set
   - fw_clear_ips_log
   - fw_config_system_time
+  - fw_config_l3ipmac_global
+  - fw_config_l3ipmac_snmp
+  - fw_update_l3ipmac_snmp
+  - fw_delete_l3ipmac_snmp
+  - fw_delete_l3ipmac_detect
+  - fw_clear_l3ipmac_detect
+  - fw_config_isp_ippool
+  - fw_update_isp_ippool
+  - fw_delete_isp_ippool
+  - fw_delete_batch_isp_ippool
+  - fw_config_isp_ip6pool
+  - fw_update_isp_ip6pool
+  - fw_delete_isp_ip6pool
+  - fw_delete_batch_isp_ip6pool
+  - fw_config_isp_route
+  - fw_delete_isp_route
+  - fw_delete_batch_isp_route

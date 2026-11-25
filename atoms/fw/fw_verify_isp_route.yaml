@@ -1,0 +1,100 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_route
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_isp_route
+description: Query ISP routes through /api/v1/isproute; IPv6 needs the literal is_ip6=true.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be isp_route for this operation.
+  page:
+    type: int
+    required: false
+    description: Positive page number for the ISP route query.
+  size:
+    type: int
+    required: false
+    description: Positive page size for the ISP route query.
+  is_ip6:
+    type: bool
+    required: false
+    description: >-
+      Route family selector; the runner sends the literal is_ip6=true or
+      is_ip6=false query value (is_ip6=1 is treated as false by the device).
+  id:
+    type: string
+    required: false
+    description: Optional numeric route id; the runner keeps only the matching entry.
+  name:
+    type: string
+    required: false
+    description: Optional pool name (raw or IPV4_ISP/IPV6_ISP-prefixed); the runner keeps only matching entries.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the JSON-serialized filtered response.
+  params:
+    type: json
+    required: true
+    description: ISP route query envelope; GET sends no JSON body and returns count and vals.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: isp_route
+  page: 1
+  size: 40
+  is_ip6: false
+  id: ""
+  name: ""
+  expect_substring: ""
+  params: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<isp-route-state-ref>"
+    full_config_ref: "<isp-route-full-config-ref>"
+    route_ids_ref: "<isp-route-ids-ref>"
+    count: 0
+    route_ids: []
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+  - MANUAL_HANDLING_REQUIRED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: isp_route_query_returns_routes_of_the_selected_family
+      input_ref: "<isp-route-query-result-ref>"
+      expected_result: the device returns count and vals with id, name, is_ip6, next_hop_addr or outgoing_interface, preference and health_check fields.
+  summary_ref: "<isp-route-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Query result and diagnostic references are available to the caller.
+  - Any failed check is reported for manual handling.
+tags:
+  - firewall
+  - capacity
+  - isp
+  - isp_route
+  - verification
+aliases:
+  - isp-route
+  - isproute
+  - isp-routing
+since_version: "1.23.0"

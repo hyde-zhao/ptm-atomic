@@ -1,0 +1,75 @@
+schema_version: "1.1"
+op_id: fw_config_batch_address_objects
+device_type: fw
+transport: http
+description: >-
+  Batch-create IPv4 address objects through /api/v1/batch (chunked POST /api/v1/ippool
+  items). Names are <name_prefix><index:03d> from 0; addresses increment from ip_base.
+  Used by DFX-scale cases that need hundreds of distinct objects for group multiplication.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_batch_address_objects
+parameters:
+  name_prefix:
+    type: string
+    required: true
+    description: Object name prefix; each object is named <prefix><index:03d> (index starts at 0).
+  count:
+    type: int
+    required: true
+    description: Number of objects to create (1..2000).
+  ip_base:
+    type: string
+    required: true
+    description: Starting IPv4 address; each subsequent object increments the address by one.
+  mask:
+    type: string
+    required: false
+    description: IPv4 mask length applied to every object (default 32).
+  object_desc:
+    type: string
+    required: false
+    description: Optional description applied to every object; defaults to the object name.
+  chunk_size:
+    type: int
+    required: false
+    description: Objects per /api/v1/batch request (1..500; default 100).
+inputs:
+  name_prefix: HS-S
+  count: 256
+  ip_base: 10.95.1.0
+  mask: "32"
+  object_desc: HS DFX
+  chunk_size: 100
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    object_count: 0
+    applied_count: 0
+    chunks: 0
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+rollback_strategy:
+  type: none
+  notes: >-
+    Creation is not idempotent; cases clean up with fw_delete_batch_object (or the
+    matching object delete) explicitly. Auto-rollback is disabled because the created
+    name set is generated from --name-prefix/--count rather than returned per object.
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 120000
+error_types:
+  - NONE
+  - RUNNER_VALIDATION_FAILED
+  - RUNNER_CONFIG_REJECTED
+  - BATCH_PARTIAL_FAILED
+  - RUNNER_DEVICE_UNREACHABLE
+tags:
+  - firewall
+  - capacity
+  - object
+  - batch_configuration
+  - dfx
+aliases:
+  - batch-address-objects
+  - object-batch-config

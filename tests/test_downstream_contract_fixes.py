@@ -140,8 +140,13 @@ class InterfaceKeepIpTests(unittest.TestCase):
         """P2-42 核心场景：只改 enabled 不传 IP 时，--keep-ip 回填现值，IP 不丢。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             session_file = _make_session(temp_dir)
+            # 2026-11-17：mock 的 GET 条目补 name 字段。设备 /api/v1/intf 实际回显
+            # 条目同时带 id/name（见 runner/interface.py 读现状时按 name 匹配）；
+            # 只给 id 时 toggle 路径认不出目标条目，会退回「读现状再合并」分支，
+            # 多打一次 GET -> 下面的 call_count 断言随之失效。
             responses = [
-                (200, {"vals": [{"id": "GE0_3", "val": {"ip_addresses": ["50.0.0.1/24"]}}]}, "{}"),
+                (200, {"vals": [{"id": "GE0_3", "name": "GE0_3",
+                                 "val": {"ip_addresses": ["50.0.0.1/24"]}}]}, "{}"),
                 (200, {}, "{}"),
             ]
             with patch("atomic_ops.runner.interface.request_json", side_effect=responses) as request:
@@ -160,11 +165,18 @@ class InterfaceKeepIpTests(unittest.TestCase):
         """CLI 端到端：interface update --keep-ip --execute 先 GET 回填再 PUT。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             session_file = _make_session(temp_dir)
-            responses = [
-                (200, {"vals": [{"id": "GE0_3", "val": {"ip_addresses": ["50.0.0.1/24"]}}]}, "{}"),
-                (200, {}, "{}"),
-            ]
-            with patch("atomic_ops.runner.interface.request_json", side_effect=responses) as request:
+            # 2026-11-17：改为按 HTTP 方法分发的 side_effect。
+            # update 在 execute 模式下可能有 1~2 次 GET（--keep-ip 回填 / 读现状合并，
+            # 取决于接口形态走 toggle 还是 merge 分支），用固定响应列表会因 GET 次数
+            # 变化而 StopIteration。断言只关心「PUT 时 IP 已被回填、enabled 为 False」，
+            # 不该绑定内部 GET 次数。
+            def _respond(method, url, **kwargs):
+                if method == "GET":
+                    return (200, {"vals": [{"id": "GE0_3", "name": "GE0_3",
+                                            "val": {"ip_addresses": ["50.0.0.1/24"]}}]}, "{}")
+                return (200, {}, "{}")
+
+            with patch("atomic_ops.runner.interface.request_json", side_effect=_respond) as request:
                 stdout = io.StringIO()
                 with contextlib.redirect_stdout(stdout):
                     exit_code = cli_main(
@@ -174,8 +186,9 @@ class InterfaceKeepIpTests(unittest.TestCase):
                          "--interface-disabled", "--keep-ip"]
                     )
             self.assertEqual(exit_code, 0, stdout.getvalue())
-            self.assertEqual(request.call_count, 2)
-            put_payload = request.call_args_list[1].kwargs["json_payload"]
+            puts = [c for c in request.call_args_list if c.args and c.args[0] == "PUT"]
+            self.assertEqual(len(puts), 1, "应当只下发一次 PUT")
+            put_payload = puts[0].kwargs["json_payload"]
             self.assertEqual(put_payload["val"]["ip_addresses"], ["50.0.0.1/24"])
             self.assertEqual(put_payload["val"]["enabled"], False)
             envelope = json.loads(stdout.getvalue())

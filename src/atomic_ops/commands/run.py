@@ -505,6 +505,8 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ippool_group as run_ippool_group
     from atomic_ops.commands import run_ippool as run_ippool
     from atomic_ops.commands import run_ip6pool_group as run_ip6pool_group
+    from atomic_ops.commands import run_isp_pool as run_isp_pool
+    from atomic_ops.commands import run_isp_route as run_isp_route
     from atomic_ops.commands import run_timeobject as run_timeobject
     from atomic_ops.commands import run_policy_route as run_policy_route
     from atomic_ops.commands import run_session as run_session
@@ -518,6 +520,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ospf as run_ospf
     from atomic_ops.commands import run_ospfv3 as run_ospfv3
     from atomic_ops.commands import run_iplink as run_iplink
+    from atomic_ops.commands import run_loadbalancepolicy as run_loadbalancepolicy
     from atomic_ops.commands import run_collab_group as run_collab_group
     from atomic_ops.commands import run_iptun as run_iptun
     from atomic_ops.commands import run_loadbalance as run_loadbalance
@@ -525,6 +528,9 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
     from atomic_ops.commands import run_ipsec as run_ipsec
     from atomic_ops.commands import run_operation_log as run_operation_log
     from atomic_ops.commands import run_system_log as run_system_log
+    from atomic_ops.commands import run_firewall_log as run_firewall_log
+    from atomic_ops.commands import run_log_setting as run_log_setting
+    from atomic_ops.commands import run_policy_transfer as run_policy_transfer
     from atomic_ops.commands import run_config_transfer as run_config_transfer
     from atomic_ops.commands import run_object_transfer as run_object_transfer
     from atomic_ops.commands import run_reboot as run_reboot
@@ -609,6 +615,24 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_ip6pool_group.build_subtree(),
         ),
         CommandGroup(
+            name="isp-ippool",
+            help="IPv4 ISP address-pool operations.",
+            description="IPv4 ISP address-pool (type=7) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_isp_pool.build_subtree("ipv4"),
+        ),
+        CommandGroup(
+            name="isp-ip6pool",
+            help="IPv6 ISP address-pool operations.",
+            description="IPv6 ISP address-pool (type=7) configuration, update, delete, batch-delete, and verify operations.",
+            children=run_isp_pool.build_subtree("ipv6"),
+        ),
+        CommandGroup(
+            name="isproute",
+            help="ISP route operations.",
+            description="ISP route configuration, delete, batch-delete, and verify operations.",
+            children=run_isp_route.build_subtree(),
+        ),
+        CommandGroup(
             name="time-object",
             help="Time object operations.",
             description="Time object configuration, update, delete, batch-delete, and verify operations.",
@@ -676,6 +700,7 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
             children=run_ospfv3.build_subtree(),
         ),
         *run_iplink.build_subtree(),
+        *run_loadbalancepolicy.build_subtree(),
         *run_collab_group.build_subtree(),
         *run_iptun.build_subtree(),
         *run_loadbalance.build_subtree(),
@@ -684,6 +709,9 @@ def build_run_subtree() -> tuple[CommandGroup | CommandSpec, ...]:
         *run_ipsec.build_subtree(),
         *run_operation_log.build_subtree(),
         *run_system_log.build_subtree(),
+        *run_firewall_log.build_subtree(),
+        *run_log_setting.build_subtree(),
+        *run_policy_transfer.build_subtree(),
         *run_monitor.build_subtree(),
         *run_statistics.build_subtree(),
         *run_config_transfer.build_subtree(),

@@ -27,6 +27,11 @@ ACL_POLICY_BASE_PATHS = {
     "ipv6": "/api/v1/ip6policy/fwaclconf",
 }
 ACL_POLICY_BATCH_PATH = "/api/v1/batch"
+# 2026-11-13：命中计数清零路径（policy_type 选择地址族）
+ACL_POLICY_HITCOUNT_PATHS = {
+    "ipv4": "/api/v1/ip4policy/fwaclpolicyhitcount",
+    "ipv6": "/api/v1/ip6policy/fwaclpolicyhitcount",
+}
 # 默认 policy_group 过滤值（中文"全部"），由 urlencode 自动转义
 DEFAULT_POLICY_GROUP = "全部"
 
@@ -34,10 +39,11 @@ ACL_POLICY_METHODS = {
     "fw_config_acl_policy": "POST",
     "fw_update_acl_policy": "PUT",
     "fw_delete_acl_policy": "DELETE",
+    "fw_reset_acl_policy_hitcount": "DELETE",
     "fw_verify_acl_policy": "GET",
 }
 GET_OPS = {"fw_verify_acl_policy"}
-DELETE_OPS = {"fw_delete_acl_policy"}
+DELETE_OPS = {"fw_delete_acl_policy", "fw_reset_acl_policy_hitcount"}
 BATCH_OPS = {"fw_delete_batch_acl_policy"}
 NO_BODY_OPS = GET_OPS | DELETE_OPS
 POLICY_TYPES = {"ipv4", "ipv6"}
@@ -262,6 +268,11 @@ def _validate_ips_profile_id(value: Any) -> int:
 
 def build_acl_policy_delete_payload(*, entry_id: int | str) -> dict[str, int]:
     return {"id": _validate_positive_int("id", entry_id)}
+
+
+def build_acl_policy_hitcount_reset_payload(*, entry_id: int | str) -> dict[str, int]:
+    # 默认策略 id=0 也允许清零；故用非负校验，与 delete 的正数校验区分。
+    return {"id": _validate_non_negative_int("id", entry_id)}
 
 
 def build_acl_policy_batch_delete_payload(
@@ -589,7 +600,8 @@ def _request_url(
             }
             url = f"{url}?{urlencode(query)}"
     elif op_id in DELETE_OPS:
-        entry_id = str((payload or {}).get("id") or "")
+        entry = (payload or {}).get("id")
+        entry_id = "" if entry is None else str(entry)
         _validate_non_empty("id", entry_id)
         url = f"{url}?{urlencode({'id': entry_id})}"
     return url
@@ -611,6 +623,9 @@ def _method(op_id: str) -> str:
 def _path(op_id: str, policy_type: str) -> str:
     if op_id == "fw_delete_batch_acl_policy":
         return ACL_POLICY_BATCH_PATH
+    if op_id == "fw_reset_acl_policy_hitcount":
+        policy_type = _validate_policy_type(policy_type)
+        return ACL_POLICY_HITCOUNT_PATHS[policy_type]
     return _policy_resource(policy_type)
 
 
@@ -673,3 +688,121 @@ def _validate_non_empty(field: str, value: str) -> None:
             "Required control-policy field is empty.",
             {"field": field},
         )
+
+
+# ── ACL 策略优先级移动（2026-11-16 实测） ─────────────────────
+ACL_PRIORITY_IPV4 = "/api/v1/idpriority/fwaclidpriorityconf"
+ACL_PRIORITY_IPV6 = "/api/v1/id6priority/fwaclidpriorityconf"
+PRIORITY_TARGETS = ("first", "last", "before", "after")
+
+
+def _priority_path(policy_type: str) -> str:
+    return ACL_PRIORITY_IPV6 if policy_type == "ipv6" else ACL_PRIORITY_IPV4
+
+
+def build_acl_policy_move_payload(*, entry_id: int | str, targetsite: str,
+                                  targetid: int | str | None = None) -> dict[str, Any]:
+    moved = _validate_non_negative_int("id", entry_id)
+    site = str(targetsite or "").strip()
+    if site not in PRIORITY_TARGETS:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "targetsite must be first/last/before/after.",
+                          {"targetsite": targetsite, "allowed": list(PRIORITY_TARGETS)})
+    tgt: int | None = None
+    if site in ("before", "after"):
+        if targetid is None or str(targetid).strip() == "":
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "targetid is required for before/after.",
+                              {"targetsite": site})
+        tgt = _validate_non_negative_int("targetid", targetid)
+    elif targetid is not None and str(targetid).strip() != "":
+        tgt = _validate_non_negative_int("targetid", targetid)
+    val: dict[str, Any] = {"id": moved, "moveid": moved, "targetsite": site}
+    if tgt is not None:
+        val["targetid"] = tgt
+    return {"val": val}
+
+
+def build_acl_policy_move_dry_run(*, base_url: str, session_file: Path, auth_header: str,
+                                  policy_type: str, payload: dict[str, Any],
+                                  verify_tls: bool, timeout: float) -> dict[str, Any]:
+    path = _priority_path(policy_type)
+    return {
+        "op_id": "fw_update_acl_policy_priority",
+        "status": "dry_run",
+        "execute_required": True,
+        "request": {
+            "method": "POST",
+            "url": normalize_base_url(base_url).rstrip("/") + path,
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+            "content_type": "application/json",
+            "payload": payload,
+        },
+        "session_file": str(session_file),
+        "verify_tls": verify_tls,
+        "timeout": timeout,
+    }
+
+
+def execute_acl_policy_move(*, base_url: str, session_file: Path, auth_header: str,
+                            policy_type: str, payload: dict[str, Any],
+                            verify_tls: bool, timeout: float) -> dict[str, Any]:
+    op_id = "fw_update_acl_policy_priority"
+    path = _priority_path(policy_type)
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    value = str(session_payload["session_value"])
+    headers = {"Content-Type": "application/json",
+               auth_header: f"Bearer {value}" if auth_header == "Authorization" else value}
+    status_code, response_payload, _text = request_json(
+        "POST", normalize_base_url(base_url).rstrip("/") + path,
+        headers=headers, json_payload=payload, timeout=timeout, verify_tls=verify_tls,
+    )
+    if status_code not in SUCCESS_STATUS:
+        raise_if_device_session_rejected(status_code, response_payload)
+        raise RunnerError(
+            "RUNNER_CONFIG_REJECTED",
+            "Control-policy priority move did not return a success status.",
+            {"op_id": op_id, "status_code": status_code,
+             "err_code": response_payload.get("errCode") if isinstance(response_payload, dict) else None,
+             "err_msg": (response_payload.get("errMsg") or response_payload.get("message")) if isinstance(response_payload, dict) else None},
+        )
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "policy_type": policy_type,
+        "request": {"method": "POST", "path": path},
+        "response": response_payload if isinstance(response_payload, dict) else {},
+        "status_code": status_code,
+    }
+
+
+# ── 按名称删除 ACL 策略（导入用例清理，2026-11-16） ─────────
+def execute_delete_acl_policy_by_name(*, base_url: str, session_file: Path, auth_header: str,
+                                      policy_type: str, name: str,
+                                      verify_tls: bool, timeout: float) -> dict[str, Any]:
+    op_id = "fw_delete_acl_policy_by_name"
+    path = _policy_resource(policy_type)
+    session_payload = read_session_file(session_file, expect_base_url=base_url)
+    value = str(session_payload["session_value"])
+    headers = {"Content-Type": "application/json",
+               auth_header: f"Bearer {value}" if auth_header == "Authorization" else value}
+    url = normalize_base_url(base_url).rstrip("/") + path + "?page=1&size=200&policy_name=" + str(name)
+    status, payload, _t = request_json("GET", url, headers=headers, json_payload=None,
+                                       timeout=timeout, verify_tls=verify_tls)
+    if status not in GET_SUCCESS_STATUS:
+        raise_if_device_session_rejected(status, payload)
+        raise RunnerError("RUNNER_RESPONSE_INVALID", "ACL policy query by name failed.",
+                          {"op_id": op_id, "status_code": status})
+    vals = payload.get("vals") if isinstance(payload, dict) else []
+    targets = [p for p in (vals or []) if isinstance(p, dict) and p.get("name") == name]
+    if not targets:
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "ACL policy name not found.",
+                          {"op_id": op_id, "name": name})
+    deleted = []
+    for entry in targets:
+        pid = entry.get("id")
+        s2, r2, _t = request_json("DELETE", normalize_base_url(base_url).rstrip("/") + path + "?id=" + str(pid),
+                                  headers=headers, json_payload=None, timeout=timeout, verify_tls=verify_tls)
+        if s2 not in SUCCESS_STATUS:
+            raise RunnerError("RUNNER_CONFIG_REJECTED", "ACL policy delete by name failed.",
+                              {"op_id": op_id, "name": name, "id": pid, "status_code": s2})
+        deleted.append(pid)
+    return {"op_id": op_id, "status": "success", "name": name, "deleted_ids": deleted}

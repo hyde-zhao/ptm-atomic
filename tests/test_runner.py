@@ -239,6 +239,22 @@ from atomic_ops.runner.dhcp_lease import (
     build_delete_lease_payload,
     execute_delete_dhcp_lease,
 )
+from atomic_ops.runner.isp_pool import (
+    build_isp_pool_batch_delete_payload,
+    build_isp_pool_dry_run,
+    build_isp_pool_payload,
+    build_isp_pool_refcount_dry_run,
+    build_isp_pool_refcount_url,
+    build_isp_pool_update_payload,
+    execute_isp_pool_refcount,
+    validate_isp_pool_payload,
+)
+from atomic_ops.runner.isp_route import (
+    build_isp_route_batch_delete_payload,
+    build_isp_route_dry_run,
+    build_isp_route_payload,
+    validate_isp_route_payload,
+)
 from atomic_ops.runner.trex import (
     IDEMPOTENT_ERROR_TYPES,
     execute_trex,
@@ -3791,9 +3807,18 @@ class InterfaceUpdateReplayCliTests(unittest.TestCase):
         error = self._dry_run_error(["update", "--interface-kind", "physical"])
         self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
 
-    def test_structured_update_still_requires_interface_kind(self) -> None:
-        error = self._dry_run_error(["update", "--id", "GE0_3"])
-        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+    def test_structured_update_allows_omitting_interface_kind(self) -> None:
+        """契约变更（2026-11-10）：update 不再强制 --interface-kind。
+
+        设备把「带 kind 的更新」当作修改接口类型并 400 拒绝，故 kind 改由
+        build_interface_payload 按 id 推断、val 与设备现状合并后再 PUT。dry-run
+        不查设备，只产出骨架 payload 并标 execute_required，真正的合并发生在
+        execute 期。原用例断言「缺 kind 必须 49」随之失效。
+        """
+        payload = self._dry_run(["update", "--id", "GE0_3"])
+        self.assertEqual(payload["op_id"], "fw_update_interface")
+        self.assertEqual(payload["data"]["request"]["method"], "PUT")
+        self.assertTrue(payload["data"].get("execute_required"))
 
     def test_structured_update_unchanged(self) -> None:
         """结构化路径回归：改动不得影响既有 flag 组装。"""
@@ -8697,10 +8722,23 @@ class OpScopedNotFoundMarkerTests(unittest.TestCase):
                 "fw_delete_dhcpv6_server",
                 "fw_delete_ips_rule",
                 "fw_delete_ips_profile",
+                "fw_delete_isp_route",
             },
         )
         for op_id in RESOURCE_NOT_FOUND_OP_CODE_MARKERS:
             self.assertIn(op_id, IDEMPOTENT_ERROR_TYPES)
+
+    def test_isp_route_marker_normalizes_on_code_plus_message_only(self) -> None:
+        payload = {"errCode": "eRequestParamWithDetail", "errMsg": "ISP路由未找到ISP路由"}
+        self.assertTrue(self._raises_for("fw_delete_isp_route", payload))
+        # 同码异文案（真·畸形请求）不得归一；同文案换 op 也不得泄漏。
+        self.assertFalse(
+            self._raises_for(
+                "fw_delete_isp_route",
+                {"errCode": "eRequestParamWithDetail", "errMsg": "参数校验失败"},
+            )
+        )
+        self.assertFalse(self._raises_for("fw_delete_isp_ippool", payload))
 
 
 class Dhcpv6PayloadTests(unittest.TestCase):
@@ -10639,6 +10677,833 @@ class SystemLogCliDryRunTests(unittest.TestCase):
     def test_query_custom_requires_timestamps(self) -> None:
         payload = self._dry_run_error(["--timetype", "custom", "--starttime", "1794000000"])
         self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+
+class IspPoolPayloadTests(unittest.TestCase):
+    """ISP address-pool payload: type=7 shape, prefix normalization and batch carrier."""
+
+    def test_config_payload_matches_type7_shape(self) -> None:
+        payload = build_isp_pool_payload(
+            family="ipv4",
+            name="POOL_A",
+            desc="d1",
+            ranges=["10.0.0.1~10.0.0.9"],
+        )
+        self.assertEqual(
+            payload,
+            {
+                "val": {
+                    "name": "POOL_A",
+                    "desc": "d1",
+                    "type": 7,
+                    "ranges": [{"start": "10.0.0.1", "end": "10.0.0.9"}],
+                    "networks": [],
+                }
+            },
+        )
+
+    def test_networks_only_pool_is_accepted(self) -> None:
+        payload = build_isp_pool_payload(
+            family="ipv4", name="POOL_A", networks=["192.168.1.0/24"]
+        )
+        self.assertEqual(payload["val"]["ranges"], [])
+        self.assertEqual(payload["val"]["networks"], [{"ipaddr": "192.168.1.0", "mask": "24"}])
+
+    def test_v6_payload_accepts_ipv6_ranges(self) -> None:
+        payload = build_isp_pool_payload(
+            family="ipv6",
+            name="POOL6",
+            ranges=[{"start": "FEC0::1", "end": "FEC0::9"}],
+        )
+        self.assertEqual(payload["val"]["ranges"], [{"start": "FEC0::1", "end": "FEC0::9"}])
+        self.assertEqual(payload["val"]["type"], 7)
+
+    def test_empty_pool_rejected(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_pool_payload(family="ipv4", name="POOL_A")
+
+    def test_address_family_mismatch_rejected(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_pool_payload(family="ipv4", name="POOL_A", ranges=["FEC0::1~FEC0::9"])
+        with self.assertRaises(RunnerError):
+            build_isp_pool_payload(family="ipv6", name="POOL6", networks=["192.168.1.0/24"])
+
+    def test_range_start_after_end_rejected(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_pool_payload(family="ipv4", name="POOL_A", ranges=["10.0.0.9~10.0.0.1"])
+
+    def test_update_strips_prefixed_id_and_name(self) -> None:
+        payload = build_isp_pool_update_payload(
+            family="ipv4",
+            entry_id="IPV4_ISPPOOL_A",
+            name="IPV4_ISPPOOL_A",
+            ranges=["10.0.0.1~10.0.0.9"],
+        )
+        self.assertEqual(payload["id"], "POOL_A")
+        self.assertEqual(payload["val"]["name"], "POOL_A")
+        self.assertEqual(payload["val"]["type"], 7)
+
+    def test_batch_delete_uses_single_item_with_prefixed_ids(self) -> None:
+        payload = build_isp_pool_batch_delete_payload(
+            family="ipv4", entry_ids=["P1", "IPV4_ISPP2"]
+        )
+        self.assertEqual(
+            payload,
+            {
+                "batch": [
+                    {
+                        "method": "DELETE",
+                        "resource": "/api/v1/ippool",
+                        "body": {"id": ["IPV4_ISPP1", "IPV4_ISPP2"]},
+                    }
+                ]
+            },
+        )
+
+    def test_v6_batch_delete_uses_ip6pool_resource_and_prefix(self) -> None:
+        payload = build_isp_pool_batch_delete_payload(family="ipv6", entry_ids=["P6"])
+        self.assertEqual(payload["batch"][0]["resource"], "/api/v1/ip6pool")
+        self.assertEqual(payload["batch"][0]["body"]["id"], ["IPV6_ISPP6"])
+
+    def test_validate_batch_rejects_foreign_resource(self) -> None:
+        payload = {
+            "batch": [
+                {"method": "DELETE", "resource": "/api/v1/ip6pool", "body": {"id": ["IPV4_ISPP1"]}}
+            ]
+        }
+        with self.assertRaises(RunnerError):
+            validate_isp_pool_payload(
+                payload, op_id="fw_delete_batch_isp_ippool", family="ipv4"
+            )
+
+    def test_verify_dry_run_queries_type7(self) -> None:
+        dry = build_isp_pool_dry_run(
+            op_id="fw_verify_isp_ippool",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload=None,
+            page=2,
+            size=10,
+            verify_tls=False,
+            timeout=10.0,
+            name="POOL_A",
+            expect_substring=None,
+        )
+        self.assertEqual(dry["request"]["method"], "GET")
+        self.assertEqual(
+            dry["request"]["url"], "https://fw.test/api/v1/ippool?page=2&size=10&type=7"
+        )
+        self.assertIsNone(dry["request"]["payload"])
+
+    def test_delete_dry_run_prefixes_query_id_without_body(self) -> None:
+        dry = build_isp_pool_dry_run(
+            op_id="fw_delete_isp_ip6pool",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload={"id": "POOL6"},
+            page=1,
+            size=40,
+            verify_tls=False,
+            timeout=10.0,
+        )
+        self.assertEqual(dry["request"]["method"], "DELETE")
+        self.assertEqual(
+            dry["request"]["url"], "https://fw.test/api/v1/ip6pool?id=IPV6_ISPPOOL6"
+        )
+        self.assertIsNone(dry["request"]["payload"])
+
+
+class IspRefcountTests(unittest.TestCase):
+    """ISP pool reference count / referrer detail query (/api/v1/refcount)."""
+
+    BASE = "https://192.0.2.1"
+
+    def _session_file(self, tmp: str) -> Path:
+        path = Path(tmp) / "session.json"
+        write_session_file(
+            path,
+            base_url=self.BASE,
+            username="admin",
+            session_value="abc123",
+            source_op_id="fw_login_web_management",
+        )
+        return path
+
+    def test_dry_run_builds_prefixed_key_url(self) -> None:
+        dry = build_isp_pool_refcount_dry_run(
+            op_id="fw_verify_isp_ippool_refcount",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            key="gouhonglin",
+            page=1,
+            size=10,
+        )
+        self.assertEqual(dry["request"]["method"], "GET")
+        self.assertEqual(
+            dry["request"]["url"],
+            "https://fw.test/api/v1/refcount?module=ippool&key=IPV4_ISPgouhonglin&page=1&size=10",
+        )
+        self.assertEqual(dry["module"], "ippool")
+        self.assertEqual(dry["key"], "IPV4_ISPgouhonglin")
+        self.assertIsNone(dry["request"]["payload"])
+
+    def test_ip6_url_uses_ip6pool_module_and_prefix(self) -> None:
+        url = build_isp_pool_refcount_url(
+            "https://fw.test", family="ipv6", key="IPV6_ISPPOOL6", page=2, size=5
+        )
+        self.assertEqual(
+            url,
+            "https://fw.test/api/v1/refcount?module=ip6pool&key=IPV6_ISPPOOL6&page=2&size=5",
+        )
+        raw = build_isp_pool_refcount_url(
+            "https://fw.test", family="ipv6", key="POOL6"
+        )
+        self.assertIn("key=IPV6_ISPPOOL6", raw)
+        self.assertIn("module=ip6pool", raw)
+
+    def test_invalid_key_or_paging_rejected(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_url("https://fw.test", family="ipv4", key="bad/name")
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_url(
+                "https://fw.test", family="ipv4", key="POOL_A", page=0
+            )
+        with self.assertRaises(RunnerError):
+            build_isp_pool_refcount_dry_run(
+                op_id="fw_verify_isp_ippool_refcount",
+                base_url="https://fw.test",
+                session_file=Path("/tmp/s.json"),
+                auth_header="Authorization",
+                key="POOL_A",
+                expect_total="many",
+            )
+
+    def test_execute_exposes_total_counts_and_referers(self) -> None:
+        response = {
+            "data": {
+                "current_module": "",
+                "total": 1,
+                "counts": [{"module": "ip4isproute", "count": 1}],
+                "vals": [
+                    {
+                        "id": "2",
+                        "refence_module": "ip4isproute",
+                        "aliases": "",
+                        "count": 1,
+                    }
+                ],
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ) as mocked:
+                result = execute_isp_pool_refcount(
+                    op_id="fw_verify_isp_ippool_refcount",
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    key="gouhonglin",
+                    expect_total=1,
+                )
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["module"], "ippool")
+        self.assertEqual(result["key"], "IPV4_ISPgouhonglin")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["counts"], [{"module": "ip4isproute", "count": 1}])
+        self.assertEqual(result["referers"][0]["refence_module"], "ip4isproute")
+        self.assertEqual(result["response"], response)
+        url = mocked.call_args.args[1]
+        self.assertIn("module=ippool", url)
+        self.assertIn("key=IPV4_ISPgouhonglin", url)
+
+    def test_execute_normalizes_null_counts_and_vals(self) -> None:
+        response = {
+            "data": {"current_module": "", "total": 0, "counts": None, "vals": None}
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ):
+                result = execute_isp_pool_refcount(
+                    op_id="fw_verify_isp_ip6pool_refcount",
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    auth_header="Authorization",
+                    key="POOL6",
+                )
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["counts"], [])
+        self.assertEqual(result["referers"], [])
+        self.assertEqual(result["module"], "ip6pool")
+        self.assertEqual(result["key"], "IPV6_ISPPOOL6")
+
+    def test_execute_expect_total_mismatch_raises(self) -> None:
+        response = {"data": {"total": 1, "counts": [], "vals": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._session_file(tmp)
+            with patch(
+                "atomic_ops.runner.isp_pool.request_json",
+                return_value=(200, response, ""),
+            ):
+                with self.assertRaises(RunnerError) as context:
+                    execute_isp_pool_refcount(
+                        op_id="fw_verify_isp_ippool_refcount",
+                        base_url=self.BASE,
+                        session_file=session_file,
+                        auth_header="Authorization",
+                        key="POOL_A",
+                        expect_total=2,
+                    )
+        self.assertEqual(context.exception.error_code, "RUNNER_STATE_MISMATCH")
+
+    def test_cli_refcount_dry_run(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "isp-ippool",
+                    "refcount",
+                    "--name",
+                    "gouhonglin",
+                    "--expect-total",
+                    "1",
+                ]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["op_id"], "fw_verify_isp_ippool_refcount")
+        self.assertEqual(payload["data"]["module"], "ippool")
+        self.assertEqual(payload["data"]["key"], "IPV4_ISPgouhonglin")
+        self.assertIn("module=ippool", payload["data"]["request"]["url"])
+
+
+class IspRoutePayloadTests(unittest.TestCase):
+    """ISP route payload: pool-name selector, forwarding-path exclusivity and id rules."""
+
+    def test_config_payload_carries_health_check(self) -> None:
+        payload = build_isp_route_payload(
+            name="POOL_A", next_hop_addr="6.6.6.1", preference=1, health_check_name="1"
+        )
+        self.assertEqual(
+            payload,
+            {
+                "val": {
+                    "name": "POOL_A",
+                    "is_ip6": False,
+                    "preference": 1,
+                    "next_hop_addr": "6.6.6.1",
+                    "health_check": {"type": "iplink", "name": "1"},
+                }
+            },
+        )
+
+    def test_outgoing_interface_variant_omits_health_check(self) -> None:
+        payload = build_isp_route_payload(name="POOL_A", outgoing_interface="Null0")
+        self.assertEqual(
+            payload["val"],
+            {
+                "name": "POOL_A",
+                "is_ip6": False,
+                "preference": 1,
+                "outgoing_interface": "Null0",
+            },
+        )
+
+    def test_exactly_one_forwarding_path(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_route_payload(name="POOL_A")
+        with self.assertRaises(RunnerError):
+            build_isp_route_payload(
+                name="POOL_A", next_hop_addr="6.6.6.1", outgoing_interface="Null0"
+            )
+
+    def test_next_hop_family_must_match_is_ip6(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_route_payload(name="POOL_A", next_hop_addr="FEC0::1")
+        with self.assertRaises(RunnerError):
+            build_isp_route_payload(name="POOL6", next_hop_addr="6.6.6.1", is_ip6=True)
+
+    def test_preference_bounds(self) -> None:
+        payload = build_isp_route_payload(
+            name="POOL_A", outgoing_interface="Null0", preference=255
+        )
+        self.assertEqual(payload["val"]["preference"], 255)
+        for value in (0, 256):
+            with self.assertRaises(RunnerError):
+                build_isp_route_payload(
+                    name="POOL_A", outgoing_interface="Null0", preference=value
+                )
+
+    def test_batch_delete_uses_single_item_numeric_ids(self) -> None:
+        payload = build_isp_route_batch_delete_payload(entry_ids=["2", "3"])
+        self.assertEqual(
+            payload,
+            {
+                "batch": [
+                    {
+                        "method": "DELETE",
+                        "resource": "/api/v1/isproute",
+                        "body": {"id": ["2", "3"]},
+                    }
+                ]
+            },
+        )
+
+    def test_batch_delete_rejects_non_numeric_id(self) -> None:
+        with self.assertRaises(RunnerError):
+            build_isp_route_batch_delete_payload(entry_ids=["POOL_A"])
+
+    def test_validate_batch_rejects_foreign_resource(self) -> None:
+        payload = {
+            "batch": [{"method": "DELETE", "resource": "/api/v1/ippool", "body": {"id": ["2"]}}]
+        }
+        with self.assertRaises(RunnerError):
+            validate_isp_route_payload(payload, op_id="fw_delete_batch_isp_route")
+
+    def test_verify_dry_run_uses_literal_is_ip6_true(self) -> None:
+        dry = build_isp_route_dry_run(
+            op_id="fw_verify_isp_route",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload=None,
+            is_ip6=True,
+            verify_tls=False,
+            timeout=10.0,
+        )
+        self.assertEqual(
+            dry["request"]["url"], "https://fw.test/api/v1/isproute?is_ip6=true"
+        )
+        self.assertIsNone(dry["request"]["payload"])
+
+    def test_delete_dry_run_uses_numeric_id_query(self) -> None:
+        dry = build_isp_route_dry_run(
+            op_id="fw_delete_isp_route",
+            base_url="https://fw.test",
+            session_file=Path("/tmp/s.json"),
+            auth_header="Authorization",
+            payload={"id": "2"},
+            is_ip6=False,
+            verify_tls=False,
+            timeout=10.0,
+        )
+        self.assertEqual(dry["request"]["method"], "DELETE")
+        self.assertEqual(dry["request"]["url"], "https://fw.test/api/v1/isproute?id=2")
+        self.assertIsNone(dry["request"]["payload"])
+
+
+class IspCliDryRunTests(unittest.TestCase):
+    """ISP CLI dry-run: group wiring, endpoints and prefix handling."""
+
+    BASE = "https://192.0.2.1"
+
+    def _dry_run(self, group: str, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, group, *argv]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _dry_run_error(self, group: str, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, group, *argv]
+            )
+        self.assertEqual(exit_code, 49, stderr.getvalue())
+        text = stdout.getvalue() if stdout.getvalue().strip() else stderr.getvalue()
+        return json.loads(text)
+
+    def test_isp_ippool_config_dry_run(self) -> None:
+        payload = self._dry_run(
+            "isp-ippool", ["config", "--name", "POOL_A", "--range", "10.0.0.1~10.0.0.9"]
+        )
+        self.assertEqual(payload["op_id"], "fw_config_isp_ippool")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/ippool")
+        self.assertEqual(request["payload"]["val"]["type"], 7)
+
+    def test_isp_ippool_update_strips_prefix(self) -> None:
+        payload = self._dry_run(
+            "isp-ippool",
+            [
+                "update",
+                "--id",
+                "IPV4_ISPPOOL_A",
+                "--name",
+                "IPV4_ISPPOOL_A",
+                "--range",
+                "10.0.0.1~10.0.0.9",
+            ],
+        )
+        self.assertEqual(payload["op_id"], "fw_update_isp_ippool")
+        request_payload = payload["data"]["request"]["payload"]
+        self.assertEqual(request_payload["id"], "POOL_A")
+        self.assertEqual(request_payload["val"]["name"], "POOL_A")
+
+    def test_isp_ip6pool_delete_batch_dry_run(self) -> None:
+        payload = self._dry_run(
+            "isp-ip6pool", ["delete-batch", "--id", "P6A", "--id", "P6B"]
+        )
+        self.assertEqual(payload["op_id"], "fw_delete_batch_isp_ip6pool")
+        request = payload["data"]["request"]
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/batch")
+        self.assertEqual(request["payload"]["batch"][0]["resource"], "/api/v1/ip6pool")
+        self.assertEqual(
+            request["payload"]["batch"][0]["body"]["id"],
+            ["IPV6_ISPP6A", "IPV6_ISPP6B"],
+        )
+
+    def test_isp_ippool_verify_dry_run(self) -> None:
+        payload = self._dry_run(
+            "isp-ippool", ["verify", "--page", "1", "--size", "5", "--name", "POOL_A"]
+        )
+        self.assertEqual(payload["op_id"], "fw_verify_isp_ippool")
+        self.assertEqual(
+            payload["data"]["request"]["url"],
+            f"{self.BASE}/api/v1/ippool?page=1&size=5&type=7",
+        )
+
+    def test_isp_ippool_config_requires_name(self) -> None:
+        error = self._dry_run_error(
+            "isp-ippool", ["config", "--range", "10.0.0.1~10.0.0.9"]
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_isproute_config_dry_run(self) -> None:
+        payload = self._dry_run(
+            "isproute",
+            ["config", "--name", "POOL_A", "--next-hop", "6.6.6.1", "--health-check-name", "1"],
+        )
+        self.assertEqual(payload["op_id"], "fw_config_isp_route")
+        request = payload["data"]["request"]
+        self.assertEqual(request["method"], "POST")
+        self.assertEqual(request["url"], f"{self.BASE}/api/v1/isproute")
+        self.assertEqual(
+            request["payload"]["val"]["health_check"], {"type": "iplink", "name": "1"}
+        )
+
+    def test_isproute_config_rejects_both_paths(self) -> None:
+        error = self._dry_run_error(
+            "isproute",
+            [
+                "config",
+                "--name",
+                "POOL_A",
+                "--next-hop",
+                "6.6.6.1",
+                "--outgoing-interface",
+                "Null0",
+            ],
+        )
+        self.assertEqual(error["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_isproute_verify_ipv6_dry_run(self) -> None:
+        payload = self._dry_run("isproute", ["verify", "--ipv6"])
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route")
+        self.assertEqual(
+            payload["data"]["request"]["url"], f"{self.BASE}/api/v1/isproute?is_ip6=true"
+        )
+
+    def test_isproute_delete_dry_run(self) -> None:
+        payload = self._dry_run("isproute", ["delete", "--id", "2"])
+        self.assertEqual(payload["op_id"], "fw_delete_isp_route")
+        self.assertEqual(
+            payload["data"]["request"]["url"], f"{self.BASE}/api/v1/isproute?id=2"
+        )
+
+
+class IspBackendVerifyTests(unittest.TestCase):
+    """ISP backend read-only ops: etcd keys/values, FRR FIB and kernel routes."""
+
+    BASE = "https://192.0.2.1"
+
+    def _write_session(self, tmp: str) -> Path:
+        session_file = Path(tmp) / "session.json"
+        write_session_file(
+            session_file,
+            base_url=self.BASE,
+            username="admin",
+            session_value="abc123",
+            source_op_id="fw_login_web_management",
+        )
+        return session_file
+
+    def _dry_run(self, argv: list[str]) -> dict:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            exit_code = cli_main(
+                ["run", "--format", "json", "--base-url", self.BASE, "cli", *argv]
+            )
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        return json.loads(stdout.getvalue())
+
+    def _execute(self, func_name: str, stdout: str, **extra: object) -> dict:
+        from atomic_ops.runner import ssh
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = self._write_session(tmp)
+            with patch.object(
+                ssh,
+                "_run_shell_command",
+                return_value=SimpleNamespace(stdout=stdout, stderr="", exit_code=0),
+            ), patch.dict(os.environ, {"PTM_TEST_ISP_CRED": "dummy"}):
+                return getattr(ssh, func_name)(
+                    base_url=self.BASE,
+                    session_file=session_file,
+                    transport="ssh",
+                    host=None,
+                    port=None,
+                    username="root",
+                    credential_env="PTM_TEST_ISP_CRED",
+                    timeout=10.0,
+                    **extra,
+                )
+
+    def test_fib_dry_run_lists_etcd_keys_by_default(self) -> None:
+        payload = self._dry_run(["verify-isp-route-fib"])
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_fib")
+        data = payload["data"]
+        self.assertEqual(data["request"]["username"], "root")
+        command = data["request"]["command"]
+        self.assertIn("--keys-only --prefix / | grep ippool", command)
+        self.assertNotIn("--print-value-only", command)
+        self.assertNotIn("name", data)
+
+    def test_fib_dry_run_with_name_appends_value_query(self) -> None:
+        payload = self._dry_run(["verify-isp-route-fib", "--name", "ChinaMobile"])
+        command = payload["data"]["request"]["command"]
+        self.assertIn("===ISP_POOL_VALUE===", command)
+        self.assertIn(
+            "--print-value-only /vnf-agent/vpp1/config/vpp/v1/ippool/ChinaMobile", command
+        )
+        self.assertEqual(payload["data"]["name"], "ChinaMobile")
+
+    def test_fib_dry_run_rejects_unsafe_name(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "cli",
+                    "verify-isp-route-fib",
+                    "--name",
+                    "bad/name",
+                ]
+            )
+        self.assertEqual(exit_code, 49)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_frr_and_stats_dry_run_commands(self) -> None:
+        frr = self._dry_run(["verify-isp-route-frr"])
+        self.assertEqual(frr["op_id"], "fw_verify_isp_route_frr")
+        self.assertEqual(
+            frr["data"]["request"]["command"],
+            '/opt/dbappsecurity/bin/vtysh -c "show ip fib"',
+        )
+        stats = self._dry_run(["verify-isp-route-stats"])
+        self.assertEqual(stats["op_id"], "fw_verify_isp_route_stats")
+        self.assertEqual(stats["data"]["request"]["command"], "ip r")
+        self.assertEqual(stats["data"]["request"]["username"], "root")
+
+    def test_fib_execute_reads_keys_and_value(self) -> None:
+        stdout = "\n".join(
+            [
+                "/vnf-agent/vpp1/config/vpp/v1/ippool/ChinaMobile",
+                "/vnf-agent/vpp1/config/vpp/v1/refcnt/ippool/ChinaMobile",
+                "===ISP_POOL_VALUE===",
+                '{ "name": "ChinaMobile","type": "ISP","config_source": 18}',
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_fib",
+            stdout,
+            name="ChinaMobile",
+            expect_substring='"config_source": 18',
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["name"], "ChinaMobile")
+        self.assertIn("--keys-only --prefix / | grep ippool", result["request"]["command"])
+        self.assertIn("===ISP_POOL_VALUE===", result["output_raw"])
+
+    def test_fib_execute_fails_when_no_ippool_key_is_returned(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute("execute_verify_isp_route_fib", "no such key")
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_frr_execute_returns_fib_output(self) -> None:
+        result = self._execute(
+            "execute_verify_isp_route_frr",
+            "Codes: K - kernel route\nS>* 192.168.201.0/24 [1/0] via 10.1.1.2",
+            expect_substring="192.168.201.0/24",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertIn("192.168.201.0/24", result["output_raw"])
+
+    def test_stats_execute_returns_kernel_routes(self) -> None:
+        result = self._execute(
+            "execute_verify_isp_route_stats",
+            "192.168.201.0/24 via 10.1.1.2 dev GE0_2 proto 196 metric 20",
+            expect_substring="dev GE0_2",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertIn("dev GE0_2", result["output_raw"])
+
+    def test_stats_execute_mismatch_raises_state_mismatch(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute(
+                "execute_verify_isp_route_stats",
+                "1.1.1.0/24 dev HA proto kernel scope link",
+                expect_substring="203.0.113.0/24",
+            )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_route_etcd_dry_run_lists_v2_isproute_keys(self) -> None:
+        payload = self._dry_run(["verify-isp-route-etcd"])
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_etcd")
+        data = payload["data"]
+        self.assertEqual(data["request"]["username"], "root")
+        command = data["request"]["command"]
+        self.assertIn(
+            "--keys-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/", command
+        )
+        self.assertNotIn("--print-value-only", command)
+        self.assertNotIn("name", data)
+
+    def test_route_etcd_dry_run_with_prefixed_name_queries_all_key_forms(self) -> None:
+        payload = self._dry_run(
+            ["verify-isp-route-etcd", "--name", "IPV4_ISPgouhonglin"]
+        )
+        command = payload["data"]["request"]["command"]
+        for key_name in ("IPV4_ISPgouhonglin", "IPV6_ISPgouhonglin", "gouhonglin"):
+            self.assertIn(f"===ISP_ROUTE_VALUE:{key_name}===", command)
+            self.assertIn(
+                f"--print-value-only --prefix /vnf-agent/vpp1/config/vpp/v2/isproute/name/{key_name}/",
+                command,
+            )
+        self.assertEqual(payload["data"]["name"], "IPV4_ISPgouhonglin")
+
+    def test_route_etcd_execute_reads_route_values(self) -> None:
+        stdout = "\n".join(
+            [
+                "===ISP_ROUTE_KEYS===",
+                "/vnf-agent/vpp1/config/vpp/v2/isproute/name/ChinaMobile/gw/1.1.1.5Preference/1",
+                "===ISP_ROUTE_VALUE:ChinaMobile===",
+                '{ "rtype": 1, "is_ip6": false, "name": "ChinaMobile", "next_hop_addr": "1.1.1.5", "preference": 1, "id": 1 }',
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_etcd",
+            stdout,
+            name="ChinaMobile",
+            expect_substring='"next_hop_addr": "1.1.1.5"',
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["name"], "ChinaMobile")
+        self.assertIn("===ISP_ROUTE_KEYS===", result["output_raw"])
+        self.assertIn("gw/1.1.1.5Preference/1", result["output_raw"])
+
+    def test_route_etcd_execute_mismatch_raises_state_mismatch(self) -> None:
+        from atomic_ops.runner.errors import RunnerError
+
+        with self.assertRaises(RunnerError) as context:
+            self._execute(
+                "execute_verify_isp_route_etcd",
+                "===ISP_ROUTE_KEYS===",
+                name="ChinaMobile",
+                expect_substring="next_hop_addr",
+            )
+        self.assertEqual(context.exception.error_code, "STATE_MISMATCH")
+
+    def test_route_vpp_dry_run_normalizes_bare_prefix(self) -> None:
+        payload = self._dry_run(
+            ["verify-isp-route-vpp", "--prefix", "13.1.1.16"]
+        )
+        self.assertEqual(payload["op_id"], "fw_verify_isp_route_vpp")
+        self.assertEqual(payload["data"]["prefix"], "13.1.1.16/32")
+        self.assertEqual(
+            payload["data"]["request"]["command"],
+            "/opt/dbappsecurity/bin/vppctl show ip fib 13.1.1.16/32",
+        )
+        v6 = self._dry_run(["verify-isp-route-vpp", "--prefix", "2001:db8::5"])
+        self.assertEqual(v6["data"]["prefix"], "2001:db8::5/128")
+        self.assertEqual(
+            v6["data"]["request"]["command"],
+            "/opt/dbappsecurity/bin/vppctl show ip6 fib 2001:db8::5/128",
+        )
+
+    def test_route_vpp_dry_run_rejects_invalid_prefix(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            exit_code = cli_main(
+                [
+                    "run",
+                    "--format",
+                    "json",
+                    "--base-url",
+                    self.BASE,
+                    "cli",
+                    "verify-isp-route-vpp",
+                    "--prefix",
+                    "13.1.1.16.161/32",
+                ]
+            )
+        self.assertEqual(exit_code, 49)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error_code"], "RUNNER_VALIDATION_FAILED")
+
+    def test_route_vpp_execute_returns_fib_output(self) -> None:
+        stdout = "\n".join(
+            [
+                "ipv4-VRF:0, fib_index:0",
+                "13.1.0.0/18 fib:0 index:7950 locks:2",
+                "  interface refs:1 entry-flags:connected,attached",
+                "         TE0_39",
+            ]
+        )
+        result = self._execute(
+            "execute_verify_isp_route_vpp",
+            stdout,
+            prefix="13.1.0.0/18",
+            expect_substring="13.1.0.0/18 fib:0",
+        )
+        self.assertEqual(result["status"], "success")
+        self.assertTrue(result["matched"])
+        self.assertEqual(result["prefix"], "13.1.0.0/18")
+        self.assertIn("TE0_39", result["output_raw"])
 
 
 if __name__ == "__main__":

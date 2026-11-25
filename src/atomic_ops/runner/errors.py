@@ -183,6 +183,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # NAT 地址池（2026-10-22 探针，见 api-contract-ippool.md）：删除不存在 id 与
     # 删除空 id 均答 400 eObjGetNoExist，属明确集合（非通用参数码），无需文案佐证。
     "fw_delete_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
+    # ISP 地址库（2026-11-12 探针，10.113.55.102）：重复删除按缓存名前缀 id
+    # （IPV4_ISP<name>/IPV6_ISP<name>）答 400 eObjGetNoExist，与 NAT 池同码。
+    "fw_delete_isp_ippool": frozenset({"RESOURCE_NOT_FOUND"}),
+    "fw_delete_isp_ip6pool": frozenset({"RESOURCE_NOT_FOUND"}),
+    # ISP 路由（2026-11-12 探针）：重复删除答 400 eRequestParamWithDetail
+    # 「ISP路由未找到ISP路由」；通用写入码只能靠文案收敛，故用 op 专属组合表。
+    "fw_delete_isp_route": frozenset({"RESOURCE_NOT_FOUND"}),
     # 修改类（2026-09-21 实测）：回滚 restore_snapshot 恢复配置时对象已不存在
     # （400 ePolicyRouteIdNotExist「修改ipv4策略路由N失败，策略路由不存在」）——
     # 对象既已不在，无物可恢复即无需恢复，不构成残留。执行期负例不受影响：
@@ -195,6 +202,13 @@ IDEMPOTENT_ERROR_TYPES: dict[str, frozenset[str]] = {
     # run-20260921-190022 实测 3 条：028/029/030）。反例 eIntfisRefed（被引用）
     # 是**另一个 errCode**，不在 RESOURCE_NOT_FOUND_ERR_CODES 内，仍判真失败。
     "fw_delete_interface": frozenset({"RESOURCE_NOT_FOUND"}),
+    # IP-Link 族删除（2026-11-20 实测补）：用例清理步删掉 IP-Link 后，创建步的
+    # 回滚（fw_config_iplink -> inverse_op fw_delete_iplink）再删一次，设备答
+    # 400 eRequestParam「Couldn't found sub6_17217 from DB」——与 NAT 删除族同码同文案。
+    # 此前 iplink.py 未接入归一，致回滚恒报 CLEANUP_FAILED 假阳性
+    # （链路探测 run-20261120-105423 实测：PC-IPLINK-02-06）。
+    "fw_delete_iplink": frozenset({"RESOURCE_NOT_FOUND"}),
+    "fw_delete_iplink_group": frozenset({"RESOURCE_NOT_FOUND"}),
     # 400 eRequestParam「Couldn't found obj-dom-边界-030 from DB」（r3 探针实测）；『不存在』回显 9 条
     "fw_delete_domainpool": frozenset({"RESOURCE_NOT_FOUND"}),
     # 对象族删除同构（本域『不存在』回显 0 条；首轮计入的 25 条属 D1「type 注入阻塞」）
@@ -432,6 +446,9 @@ RESOURCE_NOT_FOUND_OP_CODE_MARKERS: dict[str, tuple[str, tuple[str, ...]]] = {
     # eConfigWrite，只能靠文案区分；两条文案互不重叠，作用域限定到各自 op。
     "fw_delete_ips_rule": ("eConfigWrite", ("删除规则失败(C)",)),
     "fw_delete_ips_profile": ("eConfigWrite", ("读取profile错误",)),
+    # ISP 路由删除（2026-11-12 探针）：重复删除 400 eRequestParamWithDetail，
+    # errMsg「ISP路由未找到ISP路由」；"未找到" 不在全局 marker 内，作用域限定本 op。
+    "fw_delete_isp_route": ("eRequestParamWithDetail", ("未找到ISP路由",)),
 }
 
 

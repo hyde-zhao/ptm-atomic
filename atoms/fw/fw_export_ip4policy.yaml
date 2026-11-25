@@ -1,0 +1,53 @@
+schema_version: "1.1"
+op_id: fw_export_ip4policy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_export_ip4policy
+description: Export IPv4 control policies to an xlsx file via /api/v1/dataexport.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module:
+    type: string
+    required: false
+    description: Export module; defaults to ip4policy.
+  output:
+    type: string
+    required: true
+    description: Local path where the exported xlsx is written.
+inputs:
+  session_ref: "<session-ref>"
+  module: ip4policy
+  output: "D:/tmp/ip4policy_export.xlsx"
+side_effect: observation
+returns:
+  status: success
+  data:
+    filename: exportDir/ip4policy_20261116_171025.xlsx
+    path: "D:/tmp/ip4policy_export.xlsx"
+    size: 12202
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 120000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+postconditions:
+  - The exported file is written to the output path; the device is unchanged.
+tags:
+  - firewall
+  - acl
+  - policy
+  - export
+aliases:
+  - ip4policy-export
+since_version: "1.24.0"

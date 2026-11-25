@@ -1,0 +1,64 @@
+schema_version: "1.1"
+op_id: fw_verify_policy_match_mode
+device_type: fw
+transport: ssh
+description: Read the IPv4 policy match mode from etcd (/vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf) over SSH; match_mode 0=AND, 1=OR.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password; defaults to FW_SSH_PASSWORD for root operations.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+side_effect: observation
+returns:
+  status: success
+  data:
+    match_mode: "<match-mode>"
+    mode: "<mode>"
+    defaulted: "<defaulted>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+risk:
+  level: low
+  categories:
+    - observation
+gate:
+  required: false
+tags:
+  - firewall
+  - policy
+  - match-mode
+  - observation
+  - cli
+aliases:
+  - verify-policy-match-mode
+  - policy-match-mode
+since_version: "1.21.0"

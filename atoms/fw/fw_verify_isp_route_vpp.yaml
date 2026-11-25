@@ -1,0 +1,88 @@
+schema_version: "1.1"
+op_id: fw_verify_isp_route_vpp
+device_type: fw
+transport: ssh
+description: >-
+  Show the VPP FIB entry for an IP or CIDR prefix over SSH/Telnet with
+  vppctl show ip fib (show ip6 fib for IPv6).
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vppctl requires root privileges.
+  prefix:
+    type: string
+    required: true
+    description: >-
+      IPv4 or IPv6 address or CIDR prefix to look up in the VPP FIB, for
+      example 13.1.0.0/18. A bare address is normalized to /32 or /128.
+      IPv6 prefixes are queried with vppctl show ip6 fib because show ip fib
+      silently dumps the whole IPv4 table for IPv6 input.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: ""
+  prefix: 13.1.0.0/18
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    output_raw: "<isp-route-vpp-fib-raw-ref>"
+    matched: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: vpp_fib_entry_returned
+      input_ref: "<isp-route-vpp-fib-raw-ref>"
+      expected_result: >-
+        The device returns the VPP FIB lookup for the requested prefix,
+        including the ipv4-VRF:0 entry and any matching vsys-fib-table entry
+        with forwarding and adjacency details.
+  summary_ref: "<isp-route-vpp-fib-summary-ref>"
+preconditions:
+  - Device management SSH or Telnet service is reachable.
+  - A valid root credential is available via the runner credential env var.
+  - The vppctl binary is available at /opt/dbappsecurity/bin/vppctl.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo or device.
+tags:
+  - firewall
+  - isp
+  - isp_route
+  - vpp
+  - fib
+  - verification
+  - cli
+aliases:
+  - isp-route-vpp
+since_version: "1.24.0"

@@ -1,0 +1,65 @@
+schema_version: "1.1"
+op_id: fw_update_acl_policy_priority
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_acl_policy_priority
+description: Move an ACL control policy in the priority order via POST /api/v1/idpriority/fwaclidpriorityconf.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  policy_type:
+    type: string
+    required: false
+    description: ipv4 (default) or ipv6; ipv6 uses /api/v1/id6priority/fwaclidpriorityconf.
+  id:
+    type: int
+    required: true
+    description: Control-policy id to move (default policy id=0 cannot be moved).
+  targetsite:
+    type: string
+    required: true
+    description: first / last / before / after.
+  targetid:
+    type: int
+    required: false
+    description: Target policy id for before/after; id=0 (default policy) is rejected by the device.
+inputs:
+  session_ref: "<session-ref>"
+  policy_type: ipv4
+  id: 3
+  targetsite: before
+  targetid: 2
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    policy_type: ipv4
+    response:
+      msg: success
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+  - The moved policy exists and is not the default policy (id=0).
+postconditions:
+  - The policy order is changed; existing policies are not modified.
+tags:
+  - firewall
+  - acl
+  - policy
+  - priority
+aliases:
+  - acl-policy-priority
+  - acl-policy-move
+since_version: "1.23.0"

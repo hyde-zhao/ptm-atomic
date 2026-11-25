@@ -32,6 +32,10 @@ parameters:
     type: json
     required: false
     description: Policy IDs that must appear in the returned filter_list.
+  expect_excluded_policy_ids:
+    type: json
+    required: false
+    description: Policy IDs that must NOT appear in any group id or filter_list (2026-11-16).
 inputs:
   session_ref: "<session-ref>"
   module_name: ip4snat
