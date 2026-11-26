@@ -1,0 +1,63 @@
+schema_version: "1.1"
+op_id: fw_verify_policy_analysis_autoconfig
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_policy_analysis_autoconfig
+description: Query automatic policy analysis config via GET /api/v1/policy_analysis/autoconfig.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+inputs:
+  session_ref: "<session-ref>"
+side_effect: observation
+returns:
+  status: success
+  data:
+    vals:
+      - timeObj: EX-AN-T
+        enable: false
+        limited_cpu: 50
+        limited_mem: 50
+        module_list:
+          - module_name: ip4policy
+            enable: false
+    config:
+      timeObj: EX-AN-T
+      enable: false
+      limited_cpu: 50
+      limited_mem: 50
+      module_list:
+        - module_name: ip4policy
+          enable: false
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+verification:
+  kind: config_domain
+  rules:
+    - name: config_returned
+      input_ref: "<policy-analysis-autoconfig-query-ref>"
+      expected_result: The device returns vals[0] with timeObj/enable/limited_cpu/limited_mem/module_list.
+  summary_ref: "<policy-analysis-autoconfig-query-summary-ref>"
+preconditions:
+  - The DUT web-management session is valid.
+postconditions:
+  - Query output is captured; nothing is written.
+tags:
+  - firewall
+  - policy
+  - analysis
+  - verification
+aliases:
+  - policy-analysis-config-get
+  - policy-analysis-autoconfig-get
+since_version: "1.22.0"

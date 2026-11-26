@@ -86,7 +86,7 @@ idempotent: true
 side_effect: observation
 dry_run_supported: true
 risk_level: low
-timeout_ms: 30000
+timeout_ms: 60000
 error_types:
   - INVALID_PARAM
   - RESOURCE_NOT_FOUND

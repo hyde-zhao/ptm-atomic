@@ -1,0 +1,62 @@
+schema_version: "1.1"
+op_id: fw_download_import_error_file
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_download_import_error_file
+description: Download the last failed IPv4 policy import error file and parse its error rows.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module:
+    type: string
+    required: false
+    description: Import module; defaults to ip4policy.
+  output_path:
+    type: string
+    required: true
+    description: Local path where the downloaded error xlsx is written.
+inputs:
+  session_ref: "<session-ref>"
+  module: ip4policy
+  output_path: "D:/tmp/ip4policy_error.xlsx"
+side_effect: observation
+returns:
+  status: success
+  data:
+    filename: importErrorDir/ip4policyerrtmp.xlsx
+    path: "D:/tmp/ip4policy_error.xlsx"
+    size: 13703
+    error_rows:
+      - row: 7
+        name: IMP-IE023-B
+        reason: "源地址: 对象 [IP6-IE023] 不存在"
+        highlighted: true
+    error_row_count: 1
+    highlighted_row_count: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 120000
+error_types:
+  - NONE
+  - RUNNER_RESPONSE_INVALID
+  - RUNNER_CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+  - A failed IPv4 policy import exists; the device exposes importErrorDir/ip4policyerrtmp.xlsx.
+postconditions:
+  - The error xlsx is written locally and error rows (column AM reason + FFFDECEC fill) are parsed.
+tags:
+  - firewall
+  - acl
+  - policy
+  - import
+  - error-file
+aliases:
+  - ip4policy-error-file
+since_version: "1.25.0"

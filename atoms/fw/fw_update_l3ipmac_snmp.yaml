@@ -1,0 +1,103 @@
+schema_version: "1.1"
+op_id: fw_update_l3ipmac_snmp
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_update_l3ipmac_snmp
+description: Update a cross-layer IP-MAC SNMP server through /api/v1/l3ipmac/snmpconf.
+parameters:
+  state_ref:
+    type: string
+    required: false
+    description: Non-sensitive state reference from an external orchestrator.
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be l3ipmac_snmp for this operation.
+  params:
+    type: json
+    required: true
+    description: Complete SNMP server envelope with id (the captured update sent 0 and the name inside val selected the record) and the same val shape used by fw_config_l3ipmac_snmp.
+  idempotency_key:
+    type: string
+    required: true
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  state_ref: "<state-ref>"
+  session_ref: "<session-ref>"
+  config_domain: l3ipmac_snmp
+  params:
+    id: 0
+    val:
+      name: snmp-sw-1
+      snmpversion: V3
+      server: 192.0.2.10
+      macaddrs:
+        - mac: "02:00:00:00:00:aa"
+      autobindipmac: true
+      v3conf:
+        username: snmpuser
+        authmethod: MD5
+        authpassword: "<v3-auth-value>"
+        encrymode: AES
+        encrypassword: "<v3-encry-value>"
+  idempotency_key: "<idempotency-key>"
+returns:
+  status: success
+  data:
+    config_result:
+      status: succeeded
+      config_domain: l3ipmac_snmp
+      applied_ref: "<l3ipmac-snmp-update-result-ref>"
+    state_ref: "<state-ref>"
+    state_status: valid
+    expires_at: null
+    manual_handling_ref: "<manual-handling-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+side_effect: state_mutation
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: medium
+  categories:
+    - configuration
+    - network
+gate:
+  required: false
+  reason: Editing an existing SNMP server is reversible and does not itself enable cross-layer detection.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid state_ref or session_ref.
+  - A server with the same name already exists and was read with fw_verify_l3ipmac_snmp.
+postconditions:
+  - The server record is updated and the result reference is available to the caller.
+  - The update body replays the whole val object; fields omitted from val are not preserved.
+  - The applied record is confirmed with fw_verify_l3ipmac_snmp.
+tags:
+  - firewall
+  - network
+  - ipmac
+  - l3ipmac
+  - snmp
+  - configuration
+aliases:
+  - cross-layer-ipmac-snmp
+  - l3ipmac-snmp
+  - snmp-server
+  - snmp-switch-config
+since_version: "1.23.0"

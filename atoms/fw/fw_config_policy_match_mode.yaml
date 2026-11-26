@@ -1,0 +1,81 @@
+schema_version: "1.1"
+op_id: fw_config_policy_match_mode
+device_type: fw
+transport: ssh
+description: Set the IPv4 policy match mode (AND/OR) over SSH via the device bash-cli command 'set policy-match-mode <mode>', then read back match_mode from etcd.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because the bash-cli command requires root privileges.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password; defaults to FW_SSH_PASSWORD for root operations.
+  mode:
+    type: string
+    required: true
+    description: Target match mode, 'and' or 'or'.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+  mode: or
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    mode: "<mode>"
+    match_mode: "<match-mode>"
+    already_in_mode: "<already-in-mode>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+risk:
+  level: medium
+  categories:
+    - configuration
+gate:
+  required: false
+verification:
+  kind: state_readback
+  rules:
+    - name: match_mode_readback
+      input_ref: "<match-mode>"
+      expected_result: The etcd policy-global-conf match_mode equals 0 for 'and' and 1 for 'or'.
+preconditions:
+  - Device management SSH/Telnet is reachable and root credentials are available.
+  - The device bash-cli script /opt/dbappsecurity/bin/bash-cli/app/set/policy-match-mode exists.
+postconditions:
+  - policy-global-conf match_mode is switched and confirmed by an etcd read-back.
+tags:
+  - firewall
+  - policy
+  - match-mode
+  - cli
+aliases:
+  - set-policy-match-mode
+  - policy-match-mode
+since_version: "1.21.0"

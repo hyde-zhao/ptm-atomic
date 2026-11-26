@@ -3,10 +3,13 @@
 package_id: ngfw_verification
 display_name: NGFW Capacity Verification
 description: Capacity verification contract operations for NGFW domains.
-version: "1.17.0"
+version: "1.19.0"
 operations:
   - fw_verify_interface
   - fw_verify_interface_status
+  - fw_verify_bond_member
+  - fw_verify_bond_traffic_split
+  - fw_verify_bond_distribution
   - fw_verify_interface_pair
   - fw_verify_system_time
   - fw_verify_object
@@ -99,6 +102,10 @@ operations:
   - fw_verify_capture_storage
   - fw_capture_system_log
   - fw_query_system_log
+  - fw_verify_l3ipmac_global
+  - fw_verify_l3ipmac_snmp
+  - fw_verify_l3ipmac_detect
+  - fw_verify_permission
   - fw_verify_isp_ippool
   - fw_verify_isp_ippool_refcount
   - fw_verify_isp_ip6pool

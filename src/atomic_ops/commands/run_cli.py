@@ -186,6 +186,27 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_interface_statistics_args,
         ),
         CommandSpec(
+            name="verify-bond-member",
+            help="Query bond members and their LACP state over SSH (vppctl show bond / show lacp).",
+            description=(
+                "Read the bond member list with each member's link state and LACP negotiation "
+                "state, so member presence and bundle state can be asserted directly."
+            ),
+            handler=_run_verify_bond_member,
+            add_args=_add_bond_args,
+        ),
+        CommandSpec(
+            name="verify-bond-distribution",
+            help="Query per-member bond counters over SSH (vppctl show interface) and compute each member's share.",
+            description=(
+                "Read every bond member's rx/tx packet and byte counters and report its share of "
+                "the bond traffic, so load-balance distribution can be judged instead of relying "
+                "on total packet loss alone."
+            ),
+            handler=_run_verify_bond_distribution,
+            add_args=_add_bond_args,
+        ),
+        CommandSpec(
             name="set-mac-age",
             help="Set VPP bridge-domain MAC ageing time over SSH/Telnet (vppctl set bridge-domain mac-age).",
             description="Run 'vppctl set bridge-domain mac-age <id> <mins>' as root and re-read the domain to confirm the Age(min) took effect.",
@@ -198,6 +219,36 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             description="Run 'vppctl show bridge-domain <id>' as root and parse the Age(min) column.",
             handler=_run_verify_mac_age,
             add_args=_add_verify_mac_age_args,
+        ),
+        CommandSpec(
+            name="set-policy-match-mode",
+            help="Set IPv4 policy match mode (AND/OR) over SSH (bash-cli set policy-match-mode).",
+            description=(
+                "Run the device bash-cli command 'set policy-match-mode <and|or>' as root, "
+                "then read back match_mode from etcd to confirm the switch."
+            ),
+            handler=_run_set_policy_match_mode,
+            add_args=_add_set_policy_match_mode_args,
+        ),
+        CommandSpec(
+            name="verify-policy-match-mode",
+            help="Query IPv4 policy match mode from etcd over SSH.",
+            description=(
+                "Read /vnf-agent/vpp1/config/ip46policy/v1/policy-global-conf and report "
+                "match_mode (0=AND, 1=OR)."
+            ),
+            handler=_run_verify_policy_match_mode,
+            add_args=_add_verify_policy_match_mode_args,
+        ),
+        CommandSpec(
+            name="clear-policy-any",
+            help="Clear redundant any fields from IPv4 policies over SSH (clear policy-any ip4 <all|id>).",
+            description=(
+                "Run the device bash-cli command 'clear policy-any ip4 <all|id>' as root; "
+                "return exit code and output (failure paths are part of the behavior under test)."
+            ),
+            handler=_run_clear_policy_any,
+            add_args=_add_clear_policy_any_args,
         ),
         CommandSpec(
             name="verify-neighbor-probe",
@@ -357,6 +408,13 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_ippool_args,
         ),
         CommandSpec(
+            name="verify-policy-analysis-etcd",
+            help="Query the automatic policy-analysis config over SSH/Telnet (etcdctl get .../policyanalysis/v1/autopolicyanalysis).",
+            description="Read the policy-analysis autoconfig etcd value and optionally assert a substring.",
+            handler=_run_verify_policy_analysis_etcd,
+            add_args=_add_verify_policy_analysis_args,
+        ),
+        CommandSpec(
             name="verify-isp-route-fib",
             help="Query the ISP address-library backend etcd keys and value over SSH (etcdctl get .../v1/ippool/...).",
             description=(
@@ -403,6 +461,16 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             description="Read the IP-MAC binding backend etcd table and optionally assert a substring.",
             handler=_run_verify_ipmac_etcd,
             add_args=_add_verify_ipmac_args,
+        ),
+        CommandSpec(
+            name="capture-vpp-drop",
+            help="Capture VPP drop counters over SSH/Telnet and assert the delta (vppctl show node counters).",
+            description=(
+                "Sample a VPP counter twice, match the reason substring, assert the increase. "
+                "IP-MAC strict binding denies surface as 'input ACL session deny drops'."
+            ),
+            handler=_run_capture_vpp_drop,
+            add_args=_add_capture_vpp_drop_args,
         ),
         CommandSpec(
             name="verify-ipmac-vpp",
@@ -1325,6 +1393,185 @@ def _run_mac_age(args: argparse.Namespace, op_id: str) -> int:
                     bridge_domain_id=bridge_domain_id,
                     timeout=float(ctx.get("timeout", 10.0)),
                 )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_policy_match_mode_ssh_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (bash-cli requires root).",
+    )
+
+
+def _add_set_policy_match_mode_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+    parser.add_argument(
+        "--mode",
+        required=True,
+        choices=("and", "or"),
+        help="Target IPv4 policy match mode.",
+    )
+
+
+def _add_verify_policy_match_mode_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+
+
+def _add_clear_policy_any_args(parser: argparse.ArgumentParser) -> None:
+    _add_policy_match_mode_ssh_args(parser)
+    parser.add_argument(
+        "--scope",
+        required=True,
+        help="'all' or a numeric IPv4 policy id.",
+    )
+
+
+def _run_set_policy_match_mode(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_policy_match_mode_dry_run,
+        execute_config_policy_match_mode,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        mode = str(getattr(args, "mode"))
+        if not ctx.get("execute"):
+            result = build_config_policy_match_mode_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                mode=mode,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_config_policy_match_mode(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                mode=mode,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_policy_match_mode(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_policy_match_mode_dry_run,
+        execute_verify_policy_match_mode,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        if not ctx.get("execute"):
+            result = build_verify_policy_match_mode_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_verify_policy_match_mode(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_clear_policy_any(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_clear_policy_any_dry_run,
+        execute_clear_policy_any,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        scope = str(getattr(args, "scope"))
+        if not ctx.get("execute"):
+            result = build_clear_policy_any_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                scope=scope,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=MAC_AGE_CREDENTIAL_ENV
+            )
+            result = execute_clear_policy_any(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                scope=scope,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:
@@ -2373,6 +2620,19 @@ def _add_verify_ippool_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_verify_policy_analysis_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.",
+    )
+
+
 def _add_verify_isp_route_fib_args(parser: argparse.ArgumentParser) -> None:
     _add_transport_args(parser)
     parser.add_argument(
@@ -2471,6 +2731,79 @@ def _add_verify_ipmac_args(parser: argparse.ArgumentParser) -> None:
         "--expect-substring",
         help="Optional substring that must appear in the output; mismatch raises STATE_MISMATCH.",
     )
+
+
+def _add_capture_vpp_drop_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--command",
+        default=None,
+        help="vppctl sub-command used to read counters. Defaults to 'show node counters'.",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        required=True,
+        help=(
+            "Counter line substring to match (IP-MAC strict binding denies use "
+            "'input ACL session deny drops'; case-insensitive)."
+        ),
+    )
+    parser.add_argument(
+        "--delta-gt",
+        type=int,
+        default=0,
+        help="Required increase between two samples (delta must be strictly greater).",
+    )
+    parser.add_argument(
+        "--delta-window-ms",
+        type=int,
+        default=5000,
+        help="Sampling window in milliseconds between the two counter reads.",
+    )
+
+
+def _run_capture_vpp_drop(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_capture_vpp_drop_dry_run,
+        execute_capture_vpp_drop,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        username = getattr(args, "username", None)
+        common = {
+            "base_url": ctx["base_url"],
+            "session_file": session_file,
+            "transport": transport,
+            "host": host,
+            "port": getattr(args, "port", None),
+            "username": username,
+            "command": getattr(args, "command", None),
+            "expect_substring": args.expect_substring,
+            "delta_gt": int(getattr(args, "delta_gt", 0)),
+            "delta_window_ms": int(getattr(args, "delta_window_ms", 5000)),
+            "timeout": float(ctx.get("timeout", 10.0)),
+        }
+        if ctx.get("execute"):
+            result = execute_capture_vpp_drop(
+                credential_env=getattr(args, "credential_env", None)
+                or _default_credential_env(username),
+                **common,
+            )
+        else:
+            result = build_capture_vpp_drop_dry_run(**common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _run_verify_ipmac_family(args: argparse.Namespace, kind: str) -> int:
@@ -2715,6 +3048,54 @@ def _run_verify_ippool_etcd(args: argparse.Namespace) -> int:
 
 def _run_verify_ippool_vpp(args: argparse.Namespace) -> int:
     return _run_verify_ippool_family(args, "vpp")
+
+
+def _run_verify_policy_analysis_etcd(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_policy_analysis_etcd_dry_run,
+        execute_verify_policy_analysis_etcd,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        expect_substring = getattr(args, "expect_substring", None)
+        if not ctx.get("execute"):
+            result = build_verify_policy_analysis_etcd_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_policy_analysis_etcd(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
 
 
 def _run_verify_isp_route_fib(args: argparse.Namespace) -> int:
@@ -3159,3 +3540,56 @@ def _run_verify_interface_statistics(args: argparse.Namespace) -> int:
                      retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _add_bond_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--bond-name", required=True,
+                        help="Bond to inspect, e.g. bond1 or BondEthernet0.")
+
+
+def _run_bond_query(args, build_fn, exec_fn) -> int:
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=getattr(args, "transport", DEFAULT_TRANSPORT),
+            host=getattr(args, "host", None),
+            port=getattr(args, "port", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        bond_name = getattr(args, "bond_name", "") or ""
+        if not ctx.get("execute"):
+            result = build_fn(bond_name=bond_name, **common)
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
+            result = exec_fn(bond_name=bond_name, credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_bond_member(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_bond_member_dry_run,
+        execute_verify_bond_member,
+    )
+    return _run_bond_query(args, build_verify_bond_member_dry_run, execute_verify_bond_member)
+
+
+def _run_verify_bond_distribution(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_bond_distribution_dry_run,
+        execute_verify_bond_distribution,
+    )
+    return _run_bond_query(args, build_verify_bond_distribution_dry_run,
+                           execute_verify_bond_distribution)

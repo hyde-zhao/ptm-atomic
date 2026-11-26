@@ -1,0 +1,106 @@
+schema_version: "1.1"
+op_id: fw_verify_bond_traffic_split
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_bond_traffic_split
+description: >-
+  Judge which bond member carried how much traffic from the DUT's own physical-interface
+  counters: sample GET /api/v1/intf?intfStats=true before and after a traffic burst, diff
+  each member's rx_packets/tx_packets, and report its share of the bond total.
+parameters:
+  bond_name:
+    type: string
+    required: true
+    description: Bond interface id to inspect, e.g. bond1.
+  members:
+    type: string
+    required: false
+    description: >-
+      Comma-separated member interface names to report. Defaults to the bond's
+      bonded_interfaces, which is the recommended mode.
+  direction:
+    type: string
+    required: false
+    description: >-
+      Counter direction counted toward the share: tx (transmitting DUT), rx (receiving DUT)
+      or both (default, sums them and works on either side).
+  sample_seconds:
+    type: float
+    required: false
+    description: >-
+      Sample, wait this many seconds, sample again, then diff. Use it while a continuous
+      stream runs. 0 (default) reports absolute counters with zero deltas.
+  min_member_share:
+    type: float
+    required: false
+    description: >-
+      Assert that every member's share is at least this percentage of the bond total.
+      0 (default) reports without asserting.
+  session_ref:
+    type: string
+    required: false
+    description: Existing session reference; resolved from the session file at execute.
+inputs:
+  bond_name: bond1
+  direction: both
+  sample_seconds: 5
+  min_member_share: 20
+side_effect: observation
+returns:
+  status: success
+  data:
+    bond_name: "<bond-name>"
+    direction: both
+    sample_seconds: 5
+    min_member_share: 20
+    members:
+      - name: "<member-interface>"
+        rx_packets: 0
+        tx_packets: 0
+        rx_delta: 0
+        tx_delta: 0
+        weight: 0
+        share: 0.0
+    total_weight: 0
+    passed: true
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+verification:
+  kind: capacity_domain
+  rules:
+    - name: member_counters_independent
+      input_ref: "<interface-state-ref>"
+      expected_result: >-
+        Each member interface reports its own rx_packets/tx_packets; the bond entry itself
+        reports only the aggregate, so per-member shares must come from the member rows.
+    - name: shares_sum_to_100
+      input_ref: "<interface-state-ref>"
+      expected_result: With total_weight > 0 the member shares sum to 100 percent.
+    - name: every_member_carried_traffic
+      input_ref: "<interface-state-ref>"
+      expected_result: >-
+        When min_member_share is set, a member below it means the hash never selected that
+        member for this flow set — the distribution is broken, not merely unbalanced.
+  summary_ref: "<bond-traffic-split-summary-ref>"
+preconditions:
+  - A management web session exists for the DUT.
+  - The bond exists on the device and has at least one member interface.
+  - A traffic stream (or any traffic) ran during the sampling window when sample_seconds > 0.
+postconditions:
+  - Read-only; nothing is written to the device.
+tags:
+  - firewall
+  - interface
+  - bond
+  - loadbalance
+  - statistics
+since_version: "1.16.0"

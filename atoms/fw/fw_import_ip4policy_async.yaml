@@ -1,0 +1,61 @@
+schema_version: "1.1"
+op_id: fw_import_ip4policy_async
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_import_ip4policy_async
+description: Start an IPv4 control-policy import without waiting for completion.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  module:
+    type: string
+    required: false
+    description: Import module; defaults to ip4policy.
+  file:
+    type: string
+    required: true
+    description: Local xlsx file path to upload and import.
+  skip_dup:
+    type: boolean
+    required: false
+    description: Skip duplicate policy names instead of failing (is_skip_dup).
+inputs:
+  session_ref: "<session-ref>"
+  module: ip4policy
+  file: "D:/tmp/ip4policy_import.xlsx"
+  skip_dup: true
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    import_status: started
+    file_name: "/userdata/userfile/policyfile/ip4policy/ip4policy_import.xlsx"
+    wait: false
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 300000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - RUNNER_CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+preconditions:
+  - The DUT web-management session is valid.
+  - The xlsx follows the exported template format (data starts at row 6).
+postconditions:
+  - The import task is started; poll fw_verify_import_status until status is completed/checkfailed/failed.
+tags:
+  - firewall
+  - acl
+  - policy
+  - import
+  - async
+aliases:
+  - ip4policy-import-async
+since_version: "1.25.0"

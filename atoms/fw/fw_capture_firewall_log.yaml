@@ -1,0 +1,130 @@
+schema_version: "1.1"
+op_id: fw_capture_firewall_log
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_capture_firewall_log
+description: Query ACL application-control logs via GET /api/v1/monitor/firewalllog.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  page:
+    type: int
+    required: false
+    description: Page number (default 1).
+  size:
+    type: int
+    required: false
+    description: Page size (default 10).
+  timetype:
+    type: string
+    required: false
+    description: Time window preset (1h/24h/7d/1m/custom/all; default 24h).
+  starttime:
+    type: string
+    required: false
+    description: Custom start time (YYYY-MM-DD HH:mm:ss), required when timetype=custom.
+  endtime:
+    type: string
+    required: false
+    description: Custom end time (YYYY-MM-DD HH:mm:ss), required when timetype=custom.
+  policyid:
+    type: string
+    required: false
+    description: Policy name filter (exact match).
+  action:
+    type: int
+    required: false
+    description: Action filter (1=permit, 0=deny).
+  sip:
+    type: string
+    required: false
+    description: Source IPv4 filter.
+  dip:
+    type: string
+    required: false
+    description: Destination IPv4 filter.
+  sport:
+    type: int
+    required: false
+    description: Source port filter.
+  dport:
+    type: int
+    required: false
+    description: Destination port filter.
+  proto:
+    type: string
+    required: false
+    description: Protocol filter (UDP/TCP/ICMP/...).
+  szone:
+    type: string
+    required: false
+    description: Source security-zone filter.
+  dzone:
+    type: string
+    required: false
+    description: Destination security-zone filter.
+  application:
+    type: string
+    required: false
+    description: Application filter.
+  keywords:
+    type: string
+    required: false
+    description: Full-text keyword filter.
+inputs:
+  session_ref: "<session-ref>"
+  page: 1
+  size: 10
+  timetype: 24h
+  policyid: PC-ACL-LOG-001
+side_effect: observation
+returns:
+  status: success
+  data:
+    count: 1
+    vals:
+      - ID: 1
+        policyid: PC-ACL-LOG-001
+        action: 1
+        sip: 198.18.77.2
+        dip: 198.18.8.2
+        sport: 12345
+        dport: 6036
+        proto: UDP
+        time: 1794568586
+        response_ref: "<firewall-log-response-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+verification:
+  kind: config_domain
+  rules:
+    - name: log_entries_returned
+      input_ref: "<firewall-log-query-ref>"
+      expected_result: The device returns count/vals for the requested time window and filters.
+  summary_ref: "<firewall-log-summary-ref>"
+preconditions:
+  - The DUT web-management session is valid.
+  - ACL control-policy logging is enabled for the policy under test.
+postconditions:
+  - Query output is captured; nothing is written.
+tags:
+  - firewall
+  - acl
+  - policy
+  - log
+  - verification
+aliases:
+  - firewall-log-query
+  - acl-log-query
+since_version: "1.23.0"

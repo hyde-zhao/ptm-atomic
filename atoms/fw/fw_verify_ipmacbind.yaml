@@ -19,7 +19,15 @@ parameters:
   params:
     type: json
     required: true
-    description: Pagination (page/size) and address family selector is_ip6 (0=IPv4, 1=IPv6); response is nested vals[].binds[].
+    description: >-
+      Query filters plus pagination; response is nested vals[].binds[].
+      Supported keys (device-verified 2026-11-24): is_ip6 (false=IPv4, true=IPv6),
+      name (partial match), ipAddress (exact), physAddress (exact), desc (match),
+      unique (true=strict binding, false=non-strict), page, size.
+      Multiple filter keys combine with AND. Not supported: IP range keys
+      (ipStart/ipEnd/startIp/endIp/ip=range), OR logic (logic=OR is ignored),
+      arbitrary column names - unknown keys are silently ignored, so never pass
+      an unverified key and assume filtering happened.
   idempotency_key:
     type: string
     required: true

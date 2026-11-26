@@ -1,0 +1,100 @@
+schema_version: "1.1"
+op_id: fw_capture_vpp_drop
+device_type: fw
+transport: ssh
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_capture_vpp_drop
+description: Capture VPP drop counters over SSH or Telnet and assert the drop reason and its delta.
+timeout_ms: 60000
+error_types:
+  - NONE
+  - INVALID_PARAM
+  - TIMEOUT
+  - STATE_MISMATCH
+  - AUTH_FAILED
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko; telnet uses telnetlib. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root because vppctl requires root privileges.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable name holding the SSH/Telnet password.
+  command:
+    type: string
+    required: false
+    description: >-
+      vppctl sub-command used to read counters. Defaults to show node counters
+      because ACL session deny counters are node counters, not interface counters.
+  expect_substring:
+    type: string
+    required: true
+    description: >-
+      Substring that must appear in the VPP counter output. For IP-MAC strict
+      binding denies the canonical value is `input ACL session deny drops`.
+  delta_gt:
+    type: int
+    required: false
+    description: >-
+      Optional minimum delta between two samples. When set, the operation samples
+      the counter twice (separated by delta_window_ms) and asserts the increase is
+      strictly greater than this value; used to prove drops happened during traffic.
+  delta_window_ms:
+    type: int
+    required: false
+    description: Sampling window in milliseconds between the two counter samples. Defaults to 5000.
+inputs:
+  transport: ssh
+  host: "<host>"
+  command: show node counters
+  expect_substring: input ACL session deny drops
+  delta_gt: 0
+  delta_window_ms: 5000
+returns:
+  status: success
+  data:
+    output_raw: "<vpp-counter-raw-ref>"
+    matched: true
+    counter_line: input ACL session deny drops
+    sample_before: 0
+    sample_after: 0
+    delta: 0
+  error_type: NONE
+  diag_snapshot_ref: ""
+idempotent: true
+side_effect: observation
+preconditions:
+  - SSH/Telnet 可达且具备 root 权限（vppctl 需要 root）。
+  - 目标计数器在设备上存在；IP-MAC 绑定由 ACL session 实现，被阻断流量计入
+    `ip4-input` 节点的 `input ACL session deny drops`（2026-11-24 在 10.113.55.53 实测：
+    6s 窗口增量 23499，行格式 `<count>  <node>  <reason>`）。
+  - 阻断类用例必须先在同一用例内打流、再采样计数，避免把历史计数当成本次丢弃。
+postconditions:
+  - output_raw 保留原始计数输出，matched 表示 expect_substring 是否命中。
+verification:
+  kind: diagnostics
+  rules:
+    - name: counter_reason_matched
+      input_ref: output_raw
+      expected_result: output_raw 中出现 expect_substring；未命中则 STATE_MISMATCH
+    - name: counter_delta_observed
+      input_ref: delta
+      expected_result: 设置 delta_gt 时，delta 必须严格大于该值，证明打流期间确有丢弃
+  summary_ref: <verification-summary-ref>
+tags:
+  - vpp-counter
+  - acl-session-deny
+  - ipmac-bind
+  - drop-evidence

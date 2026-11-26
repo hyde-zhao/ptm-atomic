@@ -1,0 +1,81 @@
+schema_version: "1.1"
+op_id: fw_verify_bond_distribution
+device_type: fw
+transport: ssh
+description: >-
+  Query each bond member's rx/tx packet and byte counters over SSH
+  (vppctl show bond / show interface) and report every member's share of the bond traffic,
+  so a load-balance check can be judged on distribution rather than total loss alone.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_bond_distribution
+parameters:
+  bond_name:
+    type: string
+    required: true
+    description: Bond to inspect, e.g. bond1 (device id) or BondEthernet0 (VPP interface name).
+  transport:
+    type: string
+    required: false
+    description: ssh uses paramiko; defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22.
+inputs:
+  bond_name: bond1
+  transport: ssh
+  host: ""
+  port: 22
+side_effect: observation
+returns:
+  status: success
+  data:
+    bond_name: "<bond-name>"
+    matched: true
+    member_count: 0
+    total_tx_packets: 0
+    members:
+      - name: "<member-interface>"
+        link_state: "<up|down|unknown>"
+        rx_packets: 0
+        tx_packets: 0
+        rx_bytes: 0
+        tx_bytes: 0
+        share: 0.0
+    raw: "<raw-output-ref>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_FAILED
+verification:
+  kind: capacity_domain
+  rules:
+    - name: counters_move_while_traffic_flows
+      input_ref: "<raw-output-ref>"
+      expected_result: Member tx counters increase while the traffic stream runs; a member stuck at 0 while others carry all packets means no distribution.
+    - name: shares_sum_to_one
+      input_ref: "<raw-output-ref>"
+      expected_result: With at least one transmitting member the per-member shares sum to 1.0.
+  summary_ref: "<bond-distribution-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The bond exists and may carry traffic; counters must be sampled while the stream runs.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to the repo.
+tags:
+  - firewall
+  - interface
+  - bond
+  - loadbalance
+  - statistics

@@ -896,6 +896,34 @@ def _run_delete_stateful_template(args: argparse.Namespace) -> int:
     return _run_trex(args, "tg_delete_stateful_template")
 
 
+# TG 长事务超时（2026-11-24 现场实测）
+#
+# 共享参数 --timeout 缺省 10s，对 count 模式打流不够：trex-api 侧
+# `wait_on_traffic(timeout=60)` + rx 终态 settle(≤5s) 会让 HTTP 请求阻塞到
+# 发完为止。实测 1000 包 @100pps 即触发 ReadTimeout，报
+# RUNNER_DEVICE_UNREACHABLE，而**流其实已经启动并发完**——是超时口径问题，
+# 不是设备不可达。声明值与本仓 atoms/tg/*.yaml 的 timeout_ms 对齐。
+_DEFAULT_ARG_TIMEOUT = 10.0
+_TG_OP_TIMEOUT_S: dict[str, float] = {
+    "tg_start_traffic_stream": 90.0,     # wait_on_traffic 60s + settle 5s + 余量
+    "tg_start_stateful_stream": 90.0,
+    "tg_apply_traffic_template": 30.0,
+    "tg_verify_traffic_loss": 60.0,      # verify_sample_seconds + settle
+    "tg_config_interface": 60.0,         # ARP/ND resolve 重试窗口
+    "tg_stop_capture": 60.0,
+    "tg_start_capture": 30.0,
+    "tg_send_arp": 30.0,
+}
+
+
+def _trex_timeout(op_id: str, ctx: dict) -> float:
+    """用户显式给了 --timeout 就按用户的；否则按 op 的声明值，缺省 10s。"""
+    arg_timeout = float(ctx.get("timeout", _DEFAULT_ARG_TIMEOUT))
+    if arg_timeout != _DEFAULT_ARG_TIMEOUT:
+        return arg_timeout
+    return _TG_OP_TIMEOUT_S.get(op_id, arg_timeout)
+
+
 def _run_trex(args: argparse.Namespace, op_id: str) -> int:
     from atomic_ops.runner.trex import (
         build_trex_dry_run,
@@ -923,7 +951,7 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
                 base_url=ctx["base_url"],
                 payload=payload,
                 verify_tls=bool(ctx.get("verify_tls")),
-                timeout=float(ctx.get("timeout", 10.0)),
+                timeout=_trex_timeout(op_id, ctx),
             )
         else:
             result = execute_trex(
@@ -931,7 +959,7 @@ def _run_trex(args: argparse.Namespace, op_id: str) -> int:
                 base_url=ctx["base_url"],
                 payload=payload,
                 verify_tls=bool(ctx.get("verify_tls")),
-                timeout=float(ctx.get("timeout", 10.0)),
+                timeout=_trex_timeout(op_id, ctx),
             )
             _apply_local_capture_checks(op_id, args, result)
         _write_output(_to_run_envelope(result), output_format)
