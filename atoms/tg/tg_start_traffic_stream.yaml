@@ -59,7 +59,7 @@ rollback_strategy:
   notes: Stop cleans the runtime stream and does not preserve final statistics.
 dry_run_supported: true
 risk_level: medium
-timeout_ms: 60000
+timeout_ms: 90000
 error_types:
   - INVALID_PARAM
   - RESOURCE_NOT_FOUND

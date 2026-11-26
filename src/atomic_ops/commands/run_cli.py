@@ -186,6 +186,27 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_interface_statistics_args,
         ),
         CommandSpec(
+            name="verify-bond-member",
+            help="Query bond members and their LACP state over SSH (vppctl show bond / show lacp).",
+            description=(
+                "Read the bond member list with each member's link state and LACP negotiation "
+                "state, so member presence and bundle state can be asserted directly."
+            ),
+            handler=_run_verify_bond_member,
+            add_args=_add_bond_args,
+        ),
+        CommandSpec(
+            name="verify-bond-distribution",
+            help="Query per-member bond counters over SSH (vppctl show interface) and compute each member's share.",
+            description=(
+                "Read every bond member's rx/tx packet and byte counters and report its share of "
+                "the bond traffic, so load-balance distribution can be judged instead of relying "
+                "on total packet loss alone."
+            ),
+            handler=_run_verify_bond_distribution,
+            add_args=_add_bond_args,
+        ),
+        CommandSpec(
             name="set-mac-age",
             help="Set VPP bridge-domain MAC ageing time over SSH/Telnet (vppctl set bridge-domain mac-age).",
             description="Run 'vppctl set bridge-domain mac-age <id> <mins>' as root and re-read the domain to confirm the Age(min) took effect.",
@@ -3070,3 +3091,56 @@ def _run_verify_interface_statistics(args: argparse.Namespace) -> int:
                      retryable=exc.retryable, suggestion=exc.suggestion),
             output_format,
         )
+
+
+def _add_bond_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--bond-name", required=True,
+                        help="Bond to inspect, e.g. bond1 or BondEthernet0.")
+
+
+def _run_bond_query(args, build_fn, exec_fn) -> int:
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=getattr(args, "transport", DEFAULT_TRANSPORT),
+            host=getattr(args, "host", None),
+            port=getattr(args, "port", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        bond_name = getattr(args, "bond_name", "") or ""
+        if not ctx.get("execute"):
+            result = build_fn(bond_name=bond_name, **common)
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
+            result = exec_fn(bond_name=bond_name, credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details,
+                     retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_bond_member(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_bond_member_dry_run,
+        execute_verify_bond_member,
+    )
+    return _run_bond_query(args, build_verify_bond_member_dry_run, execute_verify_bond_member)
+
+
+def _run_verify_bond_distribution(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_bond_distribution_dry_run,
+        execute_verify_bond_distribution,
+    )
+    return _run_bond_query(args, build_verify_bond_distribution_dry_run,
+                           execute_verify_bond_distribution)

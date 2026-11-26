@@ -197,6 +197,31 @@ operations:
         - stat carries link state, rx/tx counters and the dhcp_lease / dhcpv6_lease objects (empty objects when the interface holds no client dynamic lease).
         - GET without page and size returns every interface while count stays the total; page=N&size=M returns that page of vals (measured 2026-11-09).
         - Entries are flat and identified by name; this GET has no id/val wrapper.
+  fw_verify_bond_traffic_split:
+    atom_ref: atoms/fw/fw_verify_bond_traffic_split.yaml
+    intent: Compute each bond member's share of the bond traffic from the DUT's own physical-interface counters.
+    request:
+      method: GET
+      path: /api/v1/intf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        intfStats: "true"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <bond-traffic-split-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only; sends no JSON body.
+        - Member shares come from each physical interface's stat block, never from the bond aggregate row.
+        - With sample_seconds > 0 the runner reads twice and diffs, so the stream must be running between the two reads.
   fw_verify_interface_stat:
     atom_ref: atoms/fw/fw_verify_interface_stat.yaml
     intent: Query interface status and cumulative rx/tx counters (ip4/ip6/unknown breakdown).
@@ -4809,6 +4834,40 @@ operations:
         - Read-only observation; the command writes nothing to the device.
         - Uses the root SSH credential (FW_SSH_PASSWORD).
         - The reported rate is a real-time smoothed value; it drops to 0 after the traffic stream stops, so it must be sampled while traffic is running.
+
+  fw_verify_bond_member:
+    atom_ref: atoms/fw/fw_verify_bond_member.yaml
+    intent: Query the VPP bond member list and each member's LACP state over SSH.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show bond; echo '===LACP==='; /opt/dbappsecurity/bin/vppctl show lacp; echo '===INTF==='; /opt/dbappsecurity/bin/vppctl show interface"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - Member names come from the bond section; link state from the interface section.
+
+  fw_verify_bond_distribution:
+    atom_ref: atoms/fw/fw_verify_bond_distribution.yaml
+    intent: Query per-member bond rx/tx counters over SSH and compute each member's traffic share.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show bond; echo '===LACP==='; /opt/dbappsecurity/bin/vppctl show lacp; echo '===INTF==='; /opt/dbappsecurity/bin/vppctl show interface"
+      success_pattern: '\S'
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Uses the root SSH credential (FW_SSH_PASSWORD).
+        - Counters must be sampled while the traffic stream runs; a member stuck at 0 tx packets while peers carry traffic means no distribution.
 
   fw_config_customappobj:
     atom_ref: atoms/fw/fw_config_customappobj.yaml

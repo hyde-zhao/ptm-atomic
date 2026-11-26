@@ -85,7 +85,19 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         CommandSpec(name="pair-update", help="Update an interface pair.", description="Update an NGFW interface pair through PUT /api/v1/intf/pair.", handler=_run_pair_update, add_args=_add_pair_update_args),
         CommandSpec(name="pair-verify", help="Query or filter interface pairs.", description="Query NGFW interface pairs through GET /api/v1/intf/pair with optional page/size and client-side name/receive/transmit filters.", handler=_run_pair_verify, add_args=_add_pair_verify_args),
         CommandSpec(name="pair-delete", help="Delete an interface pair by name.", description="Delete an NGFW interface pair through DELETE /api/v1/intf/pair?id=<pair-name>.", handler=_run_pair_delete, add_args=_add_pair_delete_args),
-    )
+
+        CommandSpec(
+            name="verify-bond-traffic-split",
+            help="Read every bond member's physical-interface counters and compute its share of the bond traffic.",
+            description=(
+                "Sample GET /api/v1/intf?intfStats=true before and after a traffic burst, diff each "
+                "member interface's rx_packets/tx_packets, and report its share of the bond total. "
+                "With --min-member-share it asserts that every member actually carried traffic, so "
+                "load-balance distribution is judged from DUT counters instead of TG packet capture."
+            ),
+            handler=_run_bond_traffic_split,
+            add_args=_add_bond_split_args,
+        ),    )
 
 
 def _add_interface_args(parser: argparse.ArgumentParser) -> None:
@@ -100,6 +112,8 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--id", action="append", help="Entry id. May be repeated for batch operations. Required unless --payload-json/--payload-file is given.")
     parser.add_argument("--interface-kind", choices=("bvi", "sub", "physical", "bond", "tunnel", "pppoe"), help="NGFW interface kind. Tunnel interfaces support PUT and GET only. Required unless --payload-json/--payload-file is given.")
     parser.add_argument("--mode", choices=("Route", "Switch", "Pair", "Monitor"), default="Route", help="NGFW interface mode.")
+    parser.add_argument("--level", type=int, default=None,
+                        help="Interface level (device 'interface role' label): 100 = intranet port, 0 = internet port. Omit to keep the device default (100).")
     parser.add_argument("--name", help="Interface val.name. Defaults to --id.")
     parser.add_argument("--desc", default="", help="Interface description.")
     interface_enabled_group = parser.add_mutually_exclusive_group()
@@ -695,6 +709,7 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                         timeout=float(ctx.get("timeout", 10.0)),
                     )
                 payload = build_interface_payload(
+                    level=int(getattr(args, "level") if getattr(args, "level", None) is not None else 100),
                     interface_kind=getattr(args, "interface_kind"),
                     entry_id=_single_arg(args, "id"),
                     mode=getattr(args, "mode", "Route"),
@@ -759,6 +774,80 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                 retries=int(getattr(args, "retry", 0) or 0),
                 retry_backoff_seconds=float(getattr(args, "retry_backoff", 1.0)),
             )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_bond_split_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--bond-name",
+        required=True,
+        help="Bond interface id, e.g. bond1.",
+    )
+    parser.add_argument(
+        "--members",
+        help=(
+            "Comma-separated member interface names to report. Defaults to the bond's "
+            "bonded_interfaces (recommended: let the device decide)."
+        ),
+    )
+    parser.add_argument(
+        "--direction",
+        choices=("both", "rx", "tx"),
+        default="both",
+        help=(
+            "Which counter direction counts toward the share. Use tx on the transmitting "
+            "DUT and rx on the receiving DUT; both sums them and works on either side."
+        ),
+    )
+    parser.add_argument(
+        "--sample-seconds",
+        type=float,
+        default=0.0,
+        help=(
+            "Sample, wait this many seconds, sample again, and diff. Use it while a "
+            "continuous stream runs. 0 (default) reports absolute counters with zero deltas."
+        ),
+    )
+    parser.add_argument(
+        "--min-member-share",
+        type=float,
+        default=0.0,
+        help=(
+            "Assert every member's share is at least this percentage of the bond total. "
+            "0 (default) reports without asserting."
+        ),
+    )
+
+
+def _run_bond_traffic_split(args: argparse.Namespace) -> int:
+    from atomic_ops.runner import bond_split
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        raw_members = getattr(args, "members", None) or ""
+        members = [part.strip() for part in raw_members.split(",") if part.strip()] or None
+        common = dict(
+            op_id=bond_split.OP_ID,
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            auth_header=ctx.get("auth_header", "Authorization"),
+            bond_name=str(getattr(args, "bond_name", "") or ""),
+            members=members,
+            direction=getattr(args, "direction", "both"),
+            sample_seconds=float(getattr(args, "sample_seconds", 0.0) or 0.0),
+            min_member_share=float(getattr(args, "min_member_share", 0.0) or 0.0),
+            verify_tls=bool(ctx.get("verify_tls")),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        result = bond_split.build_dry_run(**common) if not ctx.get("execute") else bond_split.execute(**common)
         _write_output(_to_run_envelope(result), output_format)
         return 0
     except RunnerError as exc:

@@ -6040,6 +6040,10 @@ def parse_frr_route(raw: str, prefix: str) -> dict[str, Any]:
     }
 
 
+# 只读查询类 dry-run 的成功判据：命令有非空输出即视为通道可用
+_ROUTE_QUERY_SUCCESS_PATTERN = r"\S"
+
+
 def _build_route_query_dry_run(
     *,
     op_id: str,
@@ -6329,6 +6333,191 @@ def execute_verify_interface_statistics(
     }
 
 
+# ── bond 观测（成员/协商态、分担计数）────────────────────────────────────────
+# 一次 SSH 调用取三段输出：bond 成员关系、LACP 协商态、接口状态与计数。
+BOND_STATE_COMMAND_TEMPLATE = (
+    "/opt/dbappsecurity/bin/vppctl show bond; echo '===LACP==='; "
+    "/opt/dbappsecurity/bin/vppctl show lacp; echo '===INTF==='; "
+    "/opt/dbappsecurity/bin/vppctl show interface"
+)
+
+_PHYS_IFACE_RE = re.compile(
+    r"\b((?:GigabitEthernet|TenGigabitEthernet|TwentyFiveGigE|FortyGigabitEthernet"
+    r"|HundredGigE|BondEthernet)\S*)")
+
+
+def parse_bond_state(raw: str, bond_name: str = "") -> dict[str, Any]:
+    """把 vppctl 三段输出解析成成员列表 + 计数。
+
+    输出格式随 VPP 版本变化，这里按结构宽松解析；解析不到的字段保留
+    unknown/0，由调用方结合 raw 判定，不臆造成员。
+    """
+    parts = raw.split("===LACP===")
+    bond_sec = parts[0]
+    lacp_sec, intf_sec = "", ""
+    if len(parts) > 1:
+        rest = parts[1].split("===INTF===")
+        lacp_sec = rest[0]
+        intf_sec = rest[1] if len(rest) > 1 else ""
+
+    # 1) 成员口：优先取 bond 段出现的物理口名；解析不到再退回接口段
+    members: list[str] = []
+    for line in bond_sec.splitlines():
+        for m in _PHYS_IFACE_RE.finditer(line):
+            name = m.group(1).rstrip(",:")
+            if name.startswith("BondEthernet"):
+                continue
+            if name not in members:
+                members.append(name)
+    if not members and intf_sec:
+        for line in intf_sec.splitlines():
+            m = re.match(r"^((?:Gigabit|TenGigabit|TwentyFiveGigE|FortyGigabit|HundredGigE)\S+)\s+(\d+)", line)
+            if m and m.group(1) not in members:
+                members.append(m.group(1))
+
+    # 2) 接口状态与计数
+    intf: dict[str, dict[str, Any]] = {}
+    cur = None
+    for line in intf_sec.splitlines():
+        m = re.match(r"^(\S+)\s+(\d+)\s+(up|down|disabled)\b", line)
+        if m:
+            cur = m.group(1)
+            intf[cur] = {"sw_if_index": int(m.group(2)), "link_state": m.group(3),
+                         "rx_packets": 0, "tx_packets": 0, "rx_bytes": 0, "tx_bytes": 0}
+            continue
+        if cur:
+            for key, pat in (("rx_packets", r"rx packets\s+(\d+)"),
+                             ("tx_packets", r"tx packets\s+(\d+)"),
+                             ("rx_bytes", r"rx bytes\s+(\d+)"),
+                             ("tx_bytes", r"tx bytes\s+(\d+)")):
+                mm = re.search(pat, line)
+                if mm:
+                    intf[cur][key] = int(mm.group(1))
+
+    # 3) LACP 协商态
+    lacp: dict[str, str] = {}
+    low = lacp_sec.lower()
+    for name in members:
+        idx = lacp_sec.find(name)
+        if idx == -1:
+            lacp[name] = "unknown"
+            continue
+        seg = low[idx: idx + 400]
+        if "bundle" in seg or "distributing" in seg or "collecting" in seg:
+            lacp[name] = "bundle"
+        elif "defaulted" in seg or "expired" in seg or "down" in seg:
+            lacp[name] = "no-bundle"
+        else:
+            lacp[name] = "unknown"
+
+    rows = []
+    for name in members:
+        d = intf.get(name, {})
+        rows.append({
+            "name": name,
+            "sw_if_index": d.get("sw_if_index"),
+            "link_state": d.get("link_state", "unknown"),
+            "lacp_state": lacp.get(name, "unknown"),
+            "rx_packets": d.get("rx_packets", 0),
+            "tx_packets": d.get("tx_packets", 0),
+            "rx_bytes": d.get("rx_bytes", 0),
+            "tx_bytes": d.get("tx_bytes", 0),
+        })
+
+    total_tx = sum(r["tx_packets"] for r in rows)
+    for r in rows:
+        r["share"] = round(r["tx_packets"] / total_tx, 4) if total_tx else 0.0
+
+    return {
+        "bond_name": bond_name,
+        "members": rows,
+        "member_count": len(rows),
+        "matched": bool(rows),
+        "total_tx_packets": total_tx,
+        "sections": {"bond": bool(bond_sec.strip()),
+                     "lacp": bool(lacp_sec.strip()),
+                     "interface": bool(intf_sec.strip())},
+        "raw": raw,
+    }
+
+
+def build_bond_query_dry_run(*, op_id: str, bond_name: str, base_url: str,
+                             session_file: Path, transport: str, host: str | None,
+                             port: int | None, timeout: float) -> dict[str, Any]:
+    dry = _build_route_query_dry_run(
+        op_id=op_id, command=BOND_STATE_COMMAND_TEMPLATE, base_url=base_url,
+        session_file=session_file, transport=transport, host=host, port=port, timeout=timeout)
+    dry["bond_name"] = bond_name
+    return dry
+
+
+def _execute_bond_query(*, op_id: str, bond_name: str, base_url: str, session_file: Path,
+                        transport: str, host: str | None, port: int | None,
+                        credential_env: str, timeout: float) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    credential = _read_credential_env(credential_env)
+    result = _run_ssh_command(
+        host=target_host, port=target_port, username="root", credential=credential,
+        command=BOND_STATE_COMMAND_TEMPLATE, timeout=timeout)
+    if result.exit_code not in (0, None, -1):
+        raise RunnerError(
+            "RUNNER_SHELL_COMMAND_FAILED",
+            f"{op_id} command exited non-zero.",
+            {"op_id": op_id, "exit_code": result.exit_code,
+             "command": BOND_STATE_COMMAND_TEMPLATE,
+             "stderr_preview": (result.stderr[:2000] if result.stderr else "")})
+    parsed = parse_bond_state(result.stdout or "", bond_name)
+    return {
+        "op_id": op_id,
+        "status": "success",
+        "transport": transport,
+        "bond_name": bond_name,
+        "matched": parsed["matched"],
+        "member_count": parsed["member_count"],
+        "members": parsed["members"],
+        "sections": parsed["sections"],
+        "raw": parsed["raw"],
+        "request": {"command": BOND_STATE_COMMAND_TEMPLATE,
+                    "host": target_host, "port": target_port, "username": "root"},
+        "response": {"exit_code": result.exit_code},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_verify_bond_member_dry_run(**kw: Any) -> dict[str, Any]:
+    return build_bond_query_dry_run(op_id="fw_verify_bond_member", **kw)
+
+
+def execute_verify_bond_member(*, bond_name: str, **kw: Any) -> dict[str, Any]:
+    if not (bond_name or "").strip():
+        raise RunnerError("VALIDATION_FAILED", "bond_name must not be empty.",
+                          {"op_id": "fw_verify_bond_member"})
+    out = _execute_bond_query(op_id="fw_verify_bond_member", bond_name=bond_name, **kw)
+    out["members"] = [
+        {"name": m["name"], "sw_if_index": m["sw_if_index"],
+         "link_state": m["link_state"], "lacp_state": m["lacp_state"]}
+        for m in out["members"]]
+    return out
+
+
+def build_verify_bond_distribution_dry_run(**kw: Any) -> dict[str, Any]:
+    return build_bond_query_dry_run(op_id="fw_verify_bond_distribution", **kw)
+
+
+def execute_verify_bond_distribution(*, bond_name: str, **kw: Any) -> dict[str, Any]:
+    if not (bond_name or "").strip():
+        raise RunnerError("VALIDATION_FAILED", "bond_name must not be empty.",
+                          {"op_id": "fw_verify_bond_distribution"})
+    out = _execute_bond_query(op_id="fw_verify_bond_distribution", bond_name=bond_name, **kw)
+    out["total_tx_packets"] = sum(m["tx_packets"] for m in out["members"])
+    out["members"] = [
+        {"name": m["name"], "link_state": m["link_state"],
+         "rx_packets": m["rx_packets"], "tx_packets": m["tx_packets"],
+         "rx_bytes": m["rx_bytes"], "tx_bytes": m["tx_bytes"], "share": m["share"]}
+        for m in out["members"]]
+    return out
 # ===== 2026-11-18 策略匹配模式（AND/OR）与 clear policy-any =====
 POLICY_MATCH_MODE_SET_TEMPLATE = (
     "/opt/dbappsecurity/bin/bash-cli/app/set/policy-match-mode {{mode}}"
@@ -6677,3 +6866,4 @@ def execute_clear_policy_any(
         },
         "response": {"exit_code": result.exit_code, "output_preview": output[:4000]},
     }
+
