@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import time
 from ipaddress import AddressValueError, IPv4Address, IPv6Address, IPv6Network, NetmaskValueError, ip_address, ip_interface
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,15 @@ INTERFACE_ENDPOINTS = {
     "fw_delete_batch_interface": ("POST", "/api/v1/batch"),
 }
 NO_BODY_OPS = {"fw_verify_interface", "fw_verify_interface_status", "fw_delete_interface"}
+# 聚合口成员流量分担（物理口统计口径，2026-11-24 真机验证）
+#
+# 判定「哪个成员口扛了多少」不用 TG 抓包：成员口物理计数本就是更权威的来源。
+# GET /api/v1/intf?intfStats=true 的每个物理口条目带 stat.rx_packets /
+# stat.tx_packets，成员口计数彼此独立，打流前后做差即得该成员本轮承载包数。
+# 实测（2026-11-24，bond1 = GE5_3 + GE5_4，5000 包）：出口 GE5_3/GE5_4 各 +2500，
+# 接收侧 GE0_3/GE0_4 各 +2500，聚合口 bond 条目自身只报总量。
+INTERFACE_ENDPOINTS["fw_verify_bond_traffic_split"] = ("GET", "/api/v1/intf")
+NO_BODY_OPS.add("fw_verify_bond_traffic_split")
 # 启停（规格 2.1/2.2）：两种 op 共用「读回整条 -> 翻转 enabled -> 原样 PUT」的两步流。
 # 目标 enabled 值由 op 固定，绝不暴露成 flag —— 误传反而会静默做反向操作。
 INTERFACE_POWER_OPS = {"fw_disable_interface": False, "fw_enable_interface": True}
@@ -347,9 +357,16 @@ def fetch_interface_ip_addresses(
             suggestion="Re-run without --keep-ip and pass --ip-address explicitly.",
         )
     for item in vals:
-        if not isinstance(item, dict) or str(item.get("id") or "") != entry_id:
+        if not isinstance(item, dict):
             continue
-        val = item.get("val") if isinstance(item.get("val"), dict) else item
+        # 设备 GET /api/v1/intf 返回扁平条目（标识在 name，没有 id/val 包装），
+        # 早期只按 id 匹配会让 --keep-ip 恒报 "entry id not found"
+        # （2026-11-24 实测：所有聚合口 update 带 --keep-ip 全部失败）。
+        _val = item.get("val") if isinstance(item.get("val"), dict) else item
+        _ident = item.get("id") or _val.get("name")
+        if str(_ident or "") != entry_id:
+            continue
+        val = _val
         addresses = val.get("ip_addresses")
         # id 匹配即成功；接口本身没有 IP 时返回空列表（回填空 == 保持无 IP 的现值）。
         return [str(address) for address in addresses] if isinstance(addresses, list) else []
@@ -775,12 +792,43 @@ def execute_interface(
         # 反例（**不得**归一）：eIntfisRefed「该接口已被引用」—— 删除确实未完成，是真失败。
         # extra_details 保留本函数旧分支的诊断键（response_keys），幂等命中时既有键集合
         # 仍为「追加而非替换」。
-        raise_if_resource_not_found(
-            status_code,
-            response_payload,
-            op_id=op_id,
-            extra_details={"response_keys": sorted(response_payload.keys())},
-        )
+        try:
+            raise_if_resource_not_found(
+                status_code,
+                response_payload,
+                op_id=op_id,
+                extra_details={"response_keys": sorted(response_payload.keys())},
+            )
+        except RunnerError as _idem:
+            # 2026-11-24：登记表命中的删除类 op，设备答「对象不存在」时应按**成功**返回。
+            # 语义就是 raise_if_resource_not_found 自己的文案：「目标状态已达成」。
+            # 此前它抛 RESOURCE_NOT_FOUND，CLI 以非零退出，case_runner 把用例首步
+            # 「前置清理：删除可能残留的聚合口」判 FAIL —— 142 条聚合接口用例一条都
+            # 跑不起来（run-20261124-112751 实测 STEP-000 FAIL）。
+            # 门控仍是登记表 + is_resource_not_found 双条件，非幂等 op 与真失败
+            # （如 eIntfisRefed「接口被引用」）行为逐字不变。
+            _det = getattr(_idem, "details", None) or {}
+            # 判据是 details 里的设备原始类型 + 幂等键（error_code 仍是
+            # RUNNER_CONFIG_REJECTED/exit 48，与调用点既有分支逐字一致）
+            if not (_det.get("idempotent") is True and _det.get("error_type") == "RESOURCE_NOT_FOUND"):
+                raise
+            return {
+                "op_id": op_id,
+                "status": "success",
+                "status_code": status_code,
+                "idempotent": True,
+                "request": {
+                    "method": method,
+                    "path": path,
+                    "auth": {"name": auth_header, "value": "<session-ref>"},
+                    "query": dict(query) if query else None,
+                },
+                "response": {
+                    **(response_payload if isinstance(response_payload, dict) else {}),
+                    "msg": "resource already absent; goal state reached",
+                    "idempotent": True,
+                },
+            }
         raise RunnerError(
             "RUNNER_RESPONSE_INVALID" if method == "GET" else "RUNNER_CONFIG_REJECTED",
             "Interface device request did not return a success status.",
