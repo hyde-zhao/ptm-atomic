@@ -1,0 +1,71 @@
+schema_version: "1.1"
+op_id: fw_verify_ip_route
+device_type: fw
+transport: ssh
+description: >-
+  Read the kernel route table over SSH (ip route show <prefix>) and expose
+  route_output/via/dev/proto/metric. OSPF-learned routes and IPsec RRI routes
+  are only visible in the kernel table; the VPP FIB shows only the dataplane winner.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: ssh (default) or telnet.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh.
+  credential_env:
+    type: string
+    required: false
+    description: Env var holding the SSH password; defaults to FW_SSH_PASSWORD.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root.
+  prefix:
+    type: string
+    required: true
+    description: Route prefix in CIDR form (e.g. 192.168.2.0/24).
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the route output (e.g. "proto ospf").
+inputs:
+  transport: ssh
+  prefix: 192.168.2.0/24
+side_effect: observation
+returns:
+  status: success
+  data:
+    prefix: 192.168.2.0/24
+    route_present: true
+    route_present_int: 1
+    via: 198.18.2.1
+    dev: GE0_1
+    proto: ospf
+    metric: "20"
+    matched: true
+    matched_int: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - INVALID_PARAM
+  - SHELL_COMMAND_FAILED
+  - DEVICE_UNREACHABLE
+  - TIMEOUT
+tags:
+  - fw
+  - route
+  - ospf
+  - rri
+since_version: "2026-11-20"

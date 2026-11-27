@@ -1,0 +1,49 @@
+schema_version: "1.1"
+op_id: fw_verify_interface_counter_delta
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_interface_counter_delta
+description: Sample interface rx/tx counters twice through GET /api/v1/intf?intfStats=true and return the delta over a caller window.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  id:
+    type: string
+    required: true
+    description: Interface id/name to sample, e.g. GE0_2.
+  seconds:
+    type: int
+    required: false
+    description: Sampling window in seconds (1-60, default 5).
+inputs:
+  session_ref: "<session-ref>"
+  id: GE0_2
+  seconds: 5
+side_effect: observation
+returns:
+  status: success
+  data:
+    id: GE0_2
+    seconds: 5
+    rx_packets_start: 0
+    rx_packets_end: 0
+    delta_rx: 0
+    tx_packets_start: 0
+    tx_packets_end: 0
+    delta_tx: 0
+    samples: 2
+    state_status: valid
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 90000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+verification:

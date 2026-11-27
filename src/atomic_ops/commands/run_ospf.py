@@ -81,6 +81,10 @@ def _add_redist_args(parser: argparse.ArgumentParser) -> None:
 
 def _add_delete_network_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--id", action="append", help="Entry id.")
+    parser.add_argument(
+        "--network",
+        help="Delete by CIDR: the runner queries the network table and resolves the numeric id.",
+    )
 
 
 def _add_delete_interface_args(parser: argparse.ArgumentParser) -> None:
@@ -156,6 +160,28 @@ def _run_ospf(args: argparse.Namespace, op_id: str) -> int:
             write_warning({"warning_code": "TLS_VERIFY_DISABLED", "message": "Device TLS verification is disabled."}, output_format)
 
         session_file = resolve_session_file(ctx.get("session_file"))
+        # 2026-11-20（ROUTE-008 TE 化）：删除 network 支持按 CIDR 反查 id ——
+        # 用例无法预先知道新增 network 的数值 id，且 verify 不支持过滤。
+        if op_id == "fw_delete_ospfv2_network" and not getattr(args, "id", None) and getattr(args, "network", None):
+            if not ctx.get("execute"):
+                payload = None
+            else:
+                verify = execute_ospfv2(
+                    op_id="fw_verify_ospfv2_network", base_url=ctx["base_url"], session_file=session_file,
+                    auth_header=ctx.get("auth_header", "Authorization"), payload=None,
+                    page=1, size=200, verify_tls=bool(ctx.get("verify_tls")),
+                    timeout=float(ctx.get("timeout", 10.0)),
+                )
+                vals = ((verify.get("response") or {}).get("vals") or []) if isinstance(verify, dict) else []
+                target = str(getattr(args, "network"))
+                match = [v for v in vals if str(v.get("network")) == target]
+                if not match:
+                    raise RunnerError(
+                        "RUNNER_VALIDATION_FAILED",
+                        "OSPF network not found for deletion.",
+                        {"network": target, "available": [v.get("network") for v in vals]},
+                    )
+                args.id = [str(match[0].get("id"))]
         payload = build_ospfv2_payload(
             op_id,
             {

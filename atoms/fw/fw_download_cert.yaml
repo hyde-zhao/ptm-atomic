@@ -1,0 +1,56 @@
+schema_version: "1.1"
+op_id: fw_download_cert
+device_type: fw
+description: >-
+  Export a local certificate as PFX (cert+key) or a local CA's certificate/private key.
+  Triggers PUT /api/v1/cert/download (funcType localcert|localCA|CAcert|certcrl) and fetches
+  the bytes via GET /api/v1/downloadfile as one folded workflow.
+parameters:
+  cert_name:
+    type: string
+    required: true
+    description: Registered certificate / CA name to export (e.g. teA.crt, te-ca2.crt).
+  func_type:
+    type: string
+    required: false
+    description: Artifact family — localcert (default), localCA, CAcert, certcrl.
+  file_type:
+    type: string
+    required: false
+    description: Which artifact to export — pfx (default, cert+key for localcert), cert, key, crl.
+  pfx_passwd:
+    type: string
+    required: false
+    description: Passphrase used when exporting/importing PFX.
+  out:
+    type: string
+    required: true
+    description: Local path to write the exported bytes to.
+inputs:
+  cert_name: teA.crt
+  func_type: localcert
+  file_type: pfx
+  out: D:/cert/teA.pfx
+side_effect: observation
+returns:
+  status: success
+  data:
+    tmpcert_path: tmpcert/teA.p12
+    cert_name: teA.crt
+    func_type: localcert
+    file_type: pfx
+  error_type: NONE
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - DEVICE_UNREACHABLE
+tags:
+  - fw
+  - cert
+  - download
+since_version: "2026-11-21"

@@ -2,7 +2,7 @@ schema_version: "1.1"
 op_id: fw_verify_process_state
 device_type: fw
 transport: ssh
-description: Check the vpp/dnsmasq/agent process state by pgrep over SSH.
+description: Check the vpp/dnsmasq/agent/charon process state by pgrep over SSH.
 adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_process_state
 parameters:
   transport:
@@ -20,7 +20,7 @@ parameters:
   process:
     type: string
     required: true
-    description: Process to inspect; one of vpp, dnsmasq, or agent.
+    description: Process to inspect; one of vpp, dnsmasq, agent, or charon.
 inputs:
   transport: ssh
   host: ""

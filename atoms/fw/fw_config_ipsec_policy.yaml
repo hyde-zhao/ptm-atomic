@@ -19,7 +19,7 @@ parameters:
   params:
     type: json
     required: true
-    description: 'IPsec policy upsert request as {"id": "<policy-name>", "val": {...}}. The id is the policy name and decides which object the device writes, so the same PUT covers both create and modify. val.scene selects the shape: PTMP carries ike.ptmp_remote_psk and ike.pool, while PTP carries ike.remote_id_type/remote_id and a top-level adipsec; both share scene/name/enable/ike/ipsec/adike. Enum values outside the ones recorded in the capture are marked as inferred in the adapter notes and pass through untouched rather than being validated here.'
+    description: 'IPsec policy upsert request as {"id": "<policy-name>", "val": {...}}. The id is the policy name and decides which object the device writes, so the same PUT covers both create and modify. val.scene selects the shape: PTMP carries ike.ptmp_remote_psk and ike.pool, while PTP carries ike.remote_id_type/remote_id and a top-level adipsec; both share scene/name/enable/ike/ipsec/adike. Enum values outside the ones recorded in the capture are marked as inferred in the adapter notes and pass through untouched rather than being validated here. Device-verified required fields (2026-11-12, FW 10.113.55.114/111): ipsec[].local_ts_type and remote_ts_type accept only IP/IP_Pool/IP_Pool_Group (CIDR is rejected with eRequestParam); ike.auth.local_cert is required even for PSK (empty string allowed); adipsec.ah_proposals is required ([] when sec_protocol is ESP); ipsec[].enable_reverse_route is required; when adike.version=2 each adike proposal additionally requires integ_alg and prf_alg (for example INTEG_SHA256/PRF_SHA256).'
   idempotency_key:
     type: string
     required: true

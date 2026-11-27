@@ -1,0 +1,89 @@
+schema_version: "1.1"
+op_id: fw_terminate_ipsec_sa
+device_type: fw
+description: >-
+  Terminate one IKE SA or Child SA on the NGFW by running
+  /opt/dbappsecurity/bin/swanctl --terminate over SSH/Telnet. 2026-11-23 实测：
+  swanctl 5.9.0 支持 --terminate；IKE SA 名为策略名，Child SA 名为
+  `<策略名>-<序号>`（单选择器为 `<策略名>-0`），成功输出
+  `terminate completed successfully`。用于手动删 SA / 单条 SA 隔离类用例。
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: SSH/Telnet TCP port; defaults to 22 for ssh.
+  credential_env:
+    type: string
+    required: false
+    description: Environment variable holding the root credential; defaults to FW_SSH_PASSWORD.
+  username:
+    type: string
+    required: false
+    description: SSH username; defaults to root (swanctl talks to the charon VICI socket).
+  ike:
+    type: string
+    required: false
+    description: IKE SA name to terminate (policy name). Mutually exclusive with child.
+  child:
+    type: string
+    required: false
+    description: Child SA name to terminate (e.g. <policy>-0). Mutually exclusive with ike.
+inputs:
+  transport: ssh
+  ike: PC-IPSEC-IKE-SA-014
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    terminate_output: "<ipsec-terminate-output-ref>"
+    matched: true
+    terminate_completed_int: 1
+    closed_ike_count: 1
+    closed_child_count: 0
+    ike: "<ike-name>"
+    child: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - STATE_MISMATCH
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+verification:
+  kind: command_output
+  rules:
+    - name: terminate_confirmed
+      input_ref: "<ipsec-terminate-output-ref>"
+      expected_result: |
+        Output contains "terminate completed successfully"; closed_ike_count/closed_child_count
+        reflect how many SAs charon reported closing.
+  summary_ref: "<ipsec-terminate-verification-summary-ref>"
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The named IKE/Child SA is currently present (query with fw_verify_ipsec_sa_detail first).
+postconditions:
+  - The targeted SA is closed; the peer and policy remain configured and may renegotiate.
+tags:
+  - firewall
+  - ipsec
+  - sa
+  - lifecycle
+  - terminate
+aliases:
+  - ipsec-terminate-sa
+  - swanctl-terminate
+since_version: "2026-11-23"

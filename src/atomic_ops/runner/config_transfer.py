@@ -19,8 +19,12 @@ configuration to take effect; it is intentionally a separate atom.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -154,6 +158,7 @@ def build_export_dry_run(
     poll_interval_ms: int,
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
 ) -> dict[str, Any]:
     payload = validate_export_payload(build_export_payload(moduletype=moduletype, filetype=filetype, data_id=data_id))
     return {
@@ -169,6 +174,8 @@ def build_export_dry_run(
         },
         "poll": {"timeout_ms": poll_timeout_ms, "interval_ms": poll_interval_ms},
         "download": {"path": DOWNLOAD_FILE_PATH, "output_path": output_path},
+        # 2026-11-13 MNT-OPS：导出内容断言（tgz/zip/明文内关键字）
+        "expect_substring": expect_substring,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -222,6 +229,39 @@ def build_import_dry_run(
 # ── execute ───────────────────────────────────────────────
 
 
+def _content_contains(content: bytes, filename: str, keyword: str) -> bool:
+    """在导出文件（明文/tgz/zip）中查找关键字。"""
+    needle = keyword.encode("utf-8")
+    if needle in content:
+        return True
+    try:
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                handle = archive.extractfile(member)
+                if handle is not None and needle in handle.read():
+                    return True
+    except (tarfile.TarError, OSError, EOFError):
+        pass
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for name in archive.namelist():
+                try:
+                    if needle in archive.read(name):
+                        return True
+                except (KeyError, RuntimeError, zipfile.BadZipFile):
+                    continue
+    except (zipfile.BadZipFile, OSError):
+        pass
+    try:
+        if needle in gzip.decompress(content):
+            return True
+    except (OSError, EOFError):
+        pass
+    return False
+
+
 def execute_export_file(
     *,
     base_url: str,
@@ -235,6 +275,7 @@ def execute_export_file(
     poll_interval_ms: int,
     verify_tls: bool,
     timeout: float,
+    expect_substring: str | None = None,
 ) -> dict[str, Any]:
     payload = validate_export_payload(build_export_payload(moduletype=moduletype, filetype=filetype, data_id=data_id))
     out_path = validate_output_path(output_path)
@@ -269,6 +310,15 @@ def execute_export_file(
         )
     out_path.write_bytes(content)
     digest = hashlib.sha256(content).hexdigest()
+    content_matched: bool | None = None
+    if expect_substring:
+        content_matched = _content_contains(content, ready_filename, expect_substring)
+        if not content_matched:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "Exported file does not contain the expected substring.",
+                {"op_id": "fw_config_export_file", "filetype": filetype, "expect_substring": expect_substring},
+            )
 
     return {
         "op_id": "fw_config_export_file",
@@ -278,6 +328,8 @@ def execute_export_file(
         "file_ref": str(out_path),
         "file_size": len(content),
         "sha256": digest,
+        "expect_substring": expect_substring,
+        "content_matched": content_matched,
         "request": {"method": "POST", "path": DOWNLOAD_HANDLE_PATH, "auth": {"name": auth_header, "value": "<session-ref>"}},
         "response": {"filename": ready_filename, "status_code": dl_status},
     }

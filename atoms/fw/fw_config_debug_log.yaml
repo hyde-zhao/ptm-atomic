@@ -1,0 +1,49 @@
+schema_version: "1.1"
+op_id: fw_config_debug_log
+device_type: fw
+description: Enable or disable NGFW debug logging through PUT /api/v1/debugconf.
+parameters:
+  state:
+    type: boolean
+    required: true
+    description: true enables debug logging (required to expose /trace/log/charon.log); false disables it.
+  life_cycle:
+    type: int
+    required: false
+    description: >-
+      Auto-disable window in MINUTES (device accepts 1-60; default 5). Ignored and
+      forced to 0 when state=false. Cases must explicitly disable after the test.
+inputs:
+  state: true
+  life_cycle: 5
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    state: true
+    life_cycle: 5
+    start_at: 1794897296
+    requested_state: true
+    requested_life_cycle: 5
+    status_code: 200
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - INVALID_PARAM
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+preconditions:
+  - A valid management session exists for the target device.
+postconditions:
+  - Debug logging state matches the requested state; lifeCycle controls auto-close.
+tags:
+  - fw
+  - debug
+  - log
+since_version: "2026-11-17"

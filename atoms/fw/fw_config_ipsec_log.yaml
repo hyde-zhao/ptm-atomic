@@ -1,0 +1,52 @@
+schema_version: "1.1"
+op_id: fw_config_ipsec_log
+device_type: fw
+transport: https
+description: Enable or disable IPsec VPN logging through PUT /api/v1/ipsec/ipseclog with the fixed id "ipseclog".
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_ipsec_log
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  enable:
+    type: bool
+    required: true
+    description: true enables IPsec VPN logging, false disables it.
+inputs:
+  session_ref: "<session-ref>"
+  enable: true
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    ipsec_log_id: "ipseclog"
+    enable: true
+    enable_int: 1
+  error_type: NONE
+  diag_snapshot_ref: ""
+idempotent: true
+rollback_strategy:
+  type: restore_snapshot
+  op_id: fw_config_ipsec_log
+  snapshot_required: true
+  snapshot_source: full_config
+  capture_op_id: fw_verify_ipsec_log
+  capture_args_key: ""
+  notes: Capture the current switch state via GET /api/v1/ipsec/ipseclog and restore it with the inverse enable value.
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_RESPONSE_INVALID
+  - RUNNER_CONFIG_REJECTED
+  - STATE_INVALID
+postconditions:
+  - GET /api/v1/ipsec/ipseclog returns vals[0].enable equal to the requested value.
+tags:
+  - firewall
+  - ipsec
+  - log
+since_version: "1.0.0"

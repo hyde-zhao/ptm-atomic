@@ -1,0 +1,77 @@
+schema_version: "1.1"
+op_id: fw_install_ca_files
+device_type: fw
+transport: ssh
+description: >-
+  Test-side workaround for certificate-auth cases: place a CA certificate (and optional key)
+  into /appdata/etc/cert/demoCA/CAcert and demoCA/localCA so the agent/charon can read it by
+  the name referenced by an IPsec policy. The product's CA import API (funcType localCA/CAcert)
+  reported "密钥类型与上传CA证书类型不匹配" on TGFW-V6R01C03SPC100B005, hence this op.
+  Retire once CA import is fixed.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: ssh only (default).
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22.
+  credential_env:
+    type: string
+    required: false
+    description: Env var holding the SSH password; defaults to FW_SSH_PASSWORD.
+  username:
+    type: string
+    required: false
+    description: SSH username; defaults to root.
+  cert_file:
+    type: string
+    required: false
+    description: Local CA certificate file (.crt/.pem) to install.
+  key_file:
+    type: string
+    required: false
+    description: Optional local CA private key file.
+  name:
+    type: string
+    required: false
+    description: Target file name under demoCA (defaults to cert-file basename).
+  remove:
+    type: boolean
+    required: false
+    description: Remove the named cert/key/srl files instead of installing.
+inputs:
+  cert_file: D:/cert/te-ca2.crt
+  key_file: D:/cert/te-ca2.key
+  name: te-ca2.crt
+side_effect: state_mutation
+rollback_strategy:
+  type: manual_required
+  reason: 用例显式以 remove=true 清理；产品修复 CA 导入后退役该 op
+returns:
+  status: success
+  data:
+    installed:
+      - /appdata/etc/cert/demoCA/localCA/te-ca2.crt
+      - /appdata/etc/cert/demoCA/CAcert/te-ca2.crt
+      - /appdata/etc/cert/demoCA/localCA/te-ca2.key
+  error_type: NONE
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+tags:
+  - fw
+  - cert
+  - ca
+  - ssh
+since_version: "2026-11-21"

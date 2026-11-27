@@ -340,6 +340,15 @@ def _add_apply_template_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--count", type=int, default=None, help="Packet count (required when traffic-mode=count except ICMP defaults to 5).")
     parser.add_argument("--frame-size", type=int, default=None, help="Ethernet frame size in bytes (>= 64).")
     parser.add_argument("--vlan", default=None, help="VLAN ID or VLAN stack.")
+    parser.add_argument(
+        "--pcap",
+        default=None,
+        help=(
+            "Stateless pcap replay: pcap basename under the TG avl directory "
+            "(e.g. ipsec-frag-1400.pcap). Frames are replayed as-is (IP fragmentation "
+            "preserved); construction fields except src_mac/dst_mac are ignored."
+        ),
+    )
     parser.add_argument("--src-ip", default=None, help="Optional source IP.")
     parser.add_argument("--dst-ip", default=None, help="Optional destination IP.")
     parser.add_argument("--src-mac", default=None, help="Optional source MAC.")
@@ -1309,6 +1318,7 @@ def _params_from_args(args: argparse.Namespace, op_id: str) -> dict[str, Any]:
             "dst_ip": getattr(args, "dst_ip", None),
             "src_mac": getattr(args, "src_mac", None),
             "dst_mac": getattr(args, "dst_mac", None),
+            "pcap": getattr(args, "pcap", None),
         }
     if op_id in {"tg_start_traffic_stream", "tg_stop_traffic_stream", "tg_verify_traffic_loss"}:
         params = {

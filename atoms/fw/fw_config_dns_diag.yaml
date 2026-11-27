@@ -2,7 +2,7 @@ schema_version: "1.1"
 op_id: fw_config_dns_diag
 device_type: fw
 transport: ssh
-description: Run DNS resolution diagnostics (ping -c 3 or traceroute) for a domain over SSH.
+description: Run DNS resolution or reachability diagnostics (ping -c 3 or traceroute) for a domain or IP over SSH.
 adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_dns_diag
 parameters:
   transport:
@@ -20,7 +20,7 @@ parameters:
   domain:
     type: string
     required: true
-    description: Domain name resolved from the firewall, e.g. www.baidu.com.
+    description: Domain name or IP address resolved/reached from the firewall, e.g. www.baidu.com or 198.18.1.1.
   mode:
     type: string
     required: true

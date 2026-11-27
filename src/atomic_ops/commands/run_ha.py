@@ -28,6 +28,7 @@ def build_subtree() -> tuple[CommandGroup, ...]:
             children=(
                 CommandSpec(name="hasync-config", help="Synchronize HA configuration.", description="PUT /api/v1/hasync to synchronize HA configuration.", handler=_run_hasync, add_args=_add_hasync_args),
                 CommandSpec(name="hasynclist-verify", help="Verify HA sync status list.", description="GET /api/v1/hasynclist.", handler=_run_hasynclist_verify, add_args=None),
+                CommandSpec(name="harunning-verify", help="Verify HA runtime status.", description="GET /api/v1/harunning (role/haPriority/runningState).", handler=_run_harunning_verify, add_args=None),
                 CommandSpec(name="haconfig-config", help="Configure HA settings.", description="PUT /api/v1/haconfig.", handler=_run_haconfig, add_args=_add_haconfig_args),
                 CommandSpec(name="hainterface-config", help="Add HA monitored interface.", description="POST /api/v1/hainterface.", handler=_run_hainterface_config, add_args=_add_hainterface_args),
                 CommandSpec(name="hainterface-delete", help="Delete HA monitored interface.", description="DELETE /api/v1/hainterface.", handler=_run_hainterface_delete, add_args=_add_delete_args),
@@ -168,6 +169,10 @@ def _run_hasync(args: argparse.Namespace) -> int:
 
 def _run_hasynclist_verify(args: argparse.Namespace) -> int:
     return _run_ha_op(args, "fw_verify_hasynclist", payload_builder=None)
+
+
+def _run_harunning_verify(args: argparse.Namespace) -> int:
+    return _run_ha_op(args, "fw_verify_harunning", payload_builder=None)
 
 
 def _run_haconfig(args: argparse.Namespace) -> int:

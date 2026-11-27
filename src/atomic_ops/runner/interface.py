@@ -156,6 +156,7 @@ def build_interface_payload(
     ipv6_address_mode: int | None = None,
     ipv6_install_default_route: bool | None = None,
     op_id: str | None = None,
+    mtu: int | None = None,
 ) -> dict[str, Any]:
     if not str(interface_kind or "").strip():
         interface_kind = infer_interface_kind(entry_id)
@@ -182,6 +183,7 @@ def build_interface_payload(
         link_type=link_type,
         ipv4_gateway=ipv4_gateway,
         ipv4_reverse_path=ipv4_reverse_path,
+        mtu=mtu,
     )
     if interface_kind == "bvi":
         _apply_bvi(val, entry_id, bvi_instance, parent_name)
@@ -314,6 +316,153 @@ def build_interface_status_query(*, page: int | None = None, size: int | None = 
             )
         query[name] = value
     return query
+
+
+def _validate_counter_delta_args(entry_id: str, seconds: float) -> tuple[str, float]:
+    entry = str(entry_id or "").strip()
+    if not entry:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Interface id is required for counter delta sampling.",
+            {"field": "id"},
+        )
+    try:
+        window = float(seconds)
+    except (TypeError, ValueError) as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Counter sampling window must be numeric.",
+            {"field": "seconds", "value": seconds},
+        ) from exc
+    if not 1 <= window <= 60:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Counter sampling window must be between 1 and 60 seconds.",
+            {"field": "seconds", "value": seconds},
+        )
+    return entry, window
+
+
+def build_interface_counter_delta_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    entry_id: str,
+    seconds: float,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """采样接口计数器增量的 dry-run 计划（不访问设备）。"""
+    entry, window = _validate_counter_delta_args(entry_id, seconds)
+    return {
+        "op_id": "fw_verify_interface_counter_delta",
+        "status": "dry_run",
+        "execute_required": True,
+        "id": entry,
+        "seconds": window,
+        "request": {
+            "method": "GET",
+            "path": "/api/v1/intf",
+            "query": {"intfStats": "true"},
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+        },
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _extract_interface_stat(payload: dict[str, Any], entry_id: str) -> dict[str, Any]:
+    vals = payload.get("vals") if isinstance(payload, dict) else None
+    rows = vals if isinstance(vals, list) else []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        val = row.get("val") if isinstance(row.get("val"), dict) else row
+        name = val.get("name") or row.get("name") or row.get("id")
+        if str(name or "") != entry_id:
+            continue
+        stat = val.get("stat") if isinstance(val.get("stat"), dict) else row.get("stat")
+        if isinstance(stat, dict):
+            return stat
+        return {}
+    raise RunnerError(
+        "RUNNER_VALIDATION_FAILED",
+        "Interface id not found in device status response.",
+        {"entry_id": entry_id, "interface_count": len(rows)},
+    )
+
+
+def _counter_int(value: Any, field: str, entry_id: str) -> int:
+    try:
+        return int(str(value))
+    except (TypeError, ValueError) as exc:
+        raise RunnerError(
+            "RUNNER_RESPONSE_INVALID",
+            "Interface counter is missing or not an integer.",
+            {"entry_id": entry_id, "field": field, "value": value},
+        ) from exc
+
+
+def execute_interface_counter_delta(
+    *,
+    base_url: str,
+    session_file: Path,
+    auth_header: str,
+    entry_id: str,
+    seconds: float,
+    verify_tls: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    """两次采样接口 rx/tx 计数，返回窗口内的增量。
+
+    用途：源进源出类用例需要断言「回程从哪个接口出」，只能看接口计数；
+    success_condition 不支持跨步骤比较，故把两次采样与差值收敛到一个 op 内。
+    """
+    entry, window = _validate_counter_delta_args(entry_id, seconds)
+
+    def _sample() -> dict[str, Any]:
+        result = execute_interface(
+            op_id="fw_verify_interface_status",
+            base_url=base_url,
+            session_file=session_file,
+            auth_header=auth_header,
+            payload=None,
+            verify_tls=verify_tls,
+            timeout=timeout,
+            query={"intfStats": "true"},
+        )
+        response = result.get("response")
+        return _extract_interface_stat(response if isinstance(response, dict) else {}, entry)
+
+    first = _sample()
+    time.sleep(window)
+    second = _sample()
+
+    rx1 = _counter_int(first.get("rx_packets"), "rx_packets", entry)
+    rx2 = _counter_int(second.get("rx_packets"), "rx_packets", entry)
+    tx1 = _counter_int(first.get("tx_packets"), "tx_packets", entry)
+    tx2 = _counter_int(second.get("tx_packets"), "tx_packets", entry)
+    return {
+        "op_id": "fw_verify_interface_counter_delta",
+        "status": "success",
+        "status_code": 200,
+        "id": entry,
+        "seconds": window,
+        "rx_packets_start": rx1,
+        "rx_packets_end": rx2,
+        "delta_rx": rx2 - rx1,
+        "tx_packets_start": tx1,
+        "tx_packets_end": tx2,
+        "delta_tx": tx2 - tx1,
+        "request": {
+            "method": "GET",
+            "path": "/api/v1/intf",
+            "query": {"intfStats": "true"},
+            "auth": {"name": auth_header, "value": "<session-ref>"},
+        },
+        "samples": 2,
+    }
 
 
 def fetch_interface_ip_addresses(
@@ -877,6 +1026,35 @@ def execute_interface(
                 requested_count=_batch_delete_requested_count(payload),
             )
         )
+    # 2026-11-13 BIZ-IF-012：接口查询输出接口名→MTU 映射，供 MTU 配置用例断言
+    # （success_condition 只支持字典点号路径，不支持列表下标）。
+    if op_id == "fw_verify_interface":
+        vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
+        rows = vals if isinstance(vals, list) else []
+        interfaces: list[dict[str, Any]] = []
+        interface_mtus: dict[str, Any] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            val = row.get("val") if isinstance(row.get("val"), dict) else row
+            name = val.get("name") or row.get("id")
+            mtus = val.get("mtus")
+            first_mtu = mtus[0] if isinstance(mtus, list) and mtus else None
+            interfaces.append(
+                {
+                    "id": row.get("id"),
+                    "name": name,
+                    "mtus": mtus,
+                    "mtu": first_mtu,
+                    "enabled": val.get("enabled"),
+                    "ip_addresses": val.get("ip_addresses"),
+                }
+            )
+            if name:
+                interface_mtus[str(name)] = first_mtu
+        result["interfaces"] = interfaces
+        result["interface_mtus"] = interface_mtus
+        result["interface_count"] = len(interfaces)
     # 状态/租约查询（补充规范 1.1）：附加两个汇总键，原始 vals/stat 仍原样保留。
     # client_lease_count 统计「持有至少一条 v4 或 v6 客户端动态租约」的接口数。
     if op_id == "fw_verify_interface_status":
@@ -989,9 +1167,18 @@ def _base_val(
     link_type: int | None,
     ipv4_gateway: str | None = None,
     ipv4_reverse_path: bool = False,
+    mtu: int | None = None,
 ) -> dict[str, Any]:
     # ipv4_gateway / ipv4_reverse_path 是「源进源出」的落点（CFG-OUTINTF-018）：
     # 缺省值保持既有行为（空串 / False），只有显式传参才改变下发内容。
+    # 2026-11-13 BIZ-IF-012：--mtu 只改 mtus[0]（MTU），其余 3 个槽位保持 0。
+    if mtu is not None and (int(mtu) < 68 or int(mtu) > 9216):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Interface MTU must be between 68 and 9216.",
+            {"field": "mtu", "value": mtu},
+        )
+    mtus = [int(mtu), 0, 0, 0] if mtu is not None else [1500, 0, 0, 0]
     val: dict[str, Any] = {
         "vltype": "VPP",
         "name": name,
@@ -1002,7 +1189,7 @@ def _base_val(
         "ipv4_reverse_path": bool(ipv4_reverse_path),
         "ipv6_reverse_path": False,
         "ipv6_gateway": "",
-        "mtus": [1500, 0, 0, 0],
+        "mtus": mtus,
         "ipv4_address_mode_config": {"address_mode": 0},
         "ipv6_address_mode_config": {
             "dhcp_client_setting": {},

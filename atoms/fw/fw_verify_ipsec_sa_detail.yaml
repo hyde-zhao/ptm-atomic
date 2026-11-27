@@ -1,0 +1,110 @@
+schema_version: "1.1"
+op_id: fw_verify_ipsec_sa_detail
+device_type: fw
+transport: ssh
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_ipsec_sa_detail
+description: >-
+  Read strongSwan IPsec SA details over SSH. Unlike /api/v1/ipsec/ipsecsa
+  (which omits SPI and protocol), swanctl exposes each Child SA's SPI,
+  ESP/AH protocol and byte counters.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh.
+  username:
+    type: string
+    required: false
+    description: SSH username; defaults to root because swanctl talks to the charon VICI socket.
+  mode:
+    type: string
+    required: false
+    description: swanctl mode; list-sas (default) or stats.
+  ike:
+    type: string
+    required: false
+    description: Optional IKE SA name filter (list-sas only).
+  child:
+    type: string
+    required: false
+    description: Optional Child SA name filter (list-sas only).
+  keywords:
+    type: array
+    required: false
+    description: Optional expected substrings; any missing keyword raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+  mode: list-sas
+  ike: ""
+  child: ""
+  keywords: []
+side_effect: observation
+returns:
+  status: success
+  data:
+    sa_detail_output: "<ipsec-sa-detail-output-ref>"
+    mode: list-sas
+    matched: true
+    missing_keywords: []
+    spi_count: 0
+    contains_esp_int: 0
+    contains_ah_int: 0
+    contains_installed_int: 0
+    sa_bytes_in_total: 0
+    sa_bytes_out_total: 0
+    sa_packets_in_total: 0
+    sa_packets_out_total: 0
+    ike_sa_count: 0
+    child_sa_count: 0
+    ike_established_seconds: 0
+    child_min_installed_seconds: 0
+    child_max_installed_seconds: 0
+    child_min_expires_seconds: 0
+    first_child_spi: "<spi>"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capability_domain
+  rules:
+    - name: swanctl_output_returned
+      input_ref: "<ipsec-sa-detail-output-ref>"
+      expected_result: The device returns swanctl --list-sas (or --stats) output as session output.
+    - name: keywords_matched
+      input_ref: "<ipsec-sa-detail-output-ref>"
+      expected_result: Every requested keyword appears in the output; otherwise STATE_MISMATCH is raised.
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The strongSwan charon process is running and the VICI socket is available.
+postconditions:
+  - Output is captured in diag_snapshot_ref; nothing is written to the device.
+tags:
+  - firewall
+  - ipsec
+  - strongswan
+  - verification
+aliases:
+  - ipsec-sa-detail
+  - ipsec-spi-protocol
+since_version: "1.1.0"

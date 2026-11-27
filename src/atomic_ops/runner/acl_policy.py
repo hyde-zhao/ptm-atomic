@@ -558,6 +558,20 @@ def _extract_acl_policy_summary(op_id: str, response_payload: Any) -> dict[str, 
             summary["acl_policy_ids"] = [
                 item.get("id") for item in vals if isinstance(item, dict)
             ]
+            # 2026-11-17：命中计数聚合（IPsec C 类用例断言「策略是否命中」）。
+            # 设备每行带 stat.count（会话命中数），数组内字段无法被
+            # case_runner 的 success_condition 点号路径取到，故提升到 envelope 顶层；
+            # 与 fw_verify_policy_route_hitcount 的 hitcount 提升同模式。
+            counts = [
+                (item.get("stat") or {}).get("count")
+                for item in vals
+                if isinstance(item, dict)
+            ]
+            nums = [c for c in counts if isinstance(c, int) and not isinstance(c, bool)]
+            if nums:
+                summary["acl_stat_total"] = sum(nums)
+                summary["acl_rows_with_hits"] = sum(1 for c in nums if c > 0)
+                summary["acl_stat_max"] = max(nums)
         summary["count"] = response_payload.get("count")
     return summary
 

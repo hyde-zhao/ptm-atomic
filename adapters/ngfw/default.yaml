@@ -222,6 +222,30 @@ operations:
         - Read-only; sends no JSON body.
         - Member shares come from each physical interface's stat block, never from the bond aggregate row.
         - With sample_seconds > 0 the runner reads twice and diffs, so the stream must be running between the two reads.
+  fw_verify_interface_counter_delta:
+    atom_ref: atoms/fw/fw_verify_interface_counter_delta.yaml
+    intent: Sample interface rx/tx counters twice and return the delta over a window.
+    request:
+      method: GET
+      path: /api/v1/intf
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        intfStats: "true"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <interface-counter-delta-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Two intfStats samples separated by a caller window; returns delta_rx / delta_tx for the named interface.
+        - Intended for egress-interface assertions where comparing two separate steps is not possible (e.g. source-route reverse path).
   fw_verify_interface_stat:
     atom_ref: atoms/fw/fw_verify_interface_stat.yaml
     intent: Query interface status and cumulative rx/tx counters (ip4/ip6/unknown breakdown).
@@ -3785,6 +3809,29 @@ operations:
       runner_required: true
       notes:
         - GET has no pagination and returns the full HA sync status in menuList.
+        - GET requests send no JSON body.
+  fw_verify_harunning:
+    atom_ref: atoms/fw/fw_verify_harunning.yaml
+    intent: Build an HA runtime status query request.
+    request:
+      method: GET
+      path: /api/v1/harunning
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <harunning-query-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - GET has no pagination and returns HA runtime status in vals (role/runningState/haPriority/preempt/wtrtime).
+        - role 2=active, role 1=standby; each disabled monitored interface lowers haPriority by 1.
         - GET requests send no JSON body.
   fw_config_haconfig:
     atom_ref: atoms/fw/fw_config_haconfig.yaml
@@ -9053,6 +9100,7 @@ operations:
         - "val is passed through whole rather than field by field, so a new protocol- or scene-specific field needs no adapter change."
         - "PSK material is supplied through a runtime reference; this profile and the matching atom carry no credential value."
         - "Enum values that the capture did not exercise (auth_method, local_id_type, adike.version, ike_mode, ipsec_mode, encry_alg, auth_alg, dh_group, pfs) are marked as inferred in the source capture; they are passed through untouched instead of being validated here."
+        - "Device-verified required fields (2026-11-12, FW 10.113.55.114/111): ipsec[].local_ts_type/remote_ts_type accept only IP/IP_Pool/IP_Pool_Group (CIDR rejected); ike.auth.local_cert required even for PSK (empty string allowed); adipsec.ah_proposals required ([] for ESP); ipsec[].enable_reverse_route required; adike.version=2 proposals also require integ_alg and prf_alg (e.g. INTEG_SHA256/PRF_SHA256)."
         - "Because this op overwrites an existing policy of the same name, deleting it as an inverse is only safe when the policy did not exist before this call."
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_delete_ipsec_policy:
@@ -9082,6 +9130,82 @@ operations:
         - "DELETE sends the policy name as ?id=<policy-name> and sends no JSON body."
         - "Same transport as fw_delete_nat_snat, fw_delete_nat_dnat, and fw_delete_nat_static, which also carry the id as ?id=<id>."
         - "id is the IPsec policy val.name. GET /api/v1/ipsec echoes no id field per policy, so the policy name is the only stable identity."
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_config_loadbalance_policy:
+    atom_ref: atoms/fw/fw_config_loadbalance_policy.yaml
+    intent: Create or modify a load-balance policy (upsert keyed by val.name).
+    request:
+      method: POST
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      payload_template: {val: "{{ params.val }}"}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalance-policy-upsert-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "POST /api/v1/loadbalancepolicy is an upsert keyed by val.name and echoes only {\"msg\":\"success\"}."
+        - "mode: 1=link bandwidth, 2=link weight, 4=master/backup (device UI)."
+        - "An interface may be referenced by only one load-balance policy at a time; otherwise 400 eRequestParam 接口已经被引用."
+        - ptm-atomic run can execute this request only when --execute is explicit.
+  fw_verify_loadbalance_policy:
+    atom_ref: atoms/fw/fw_verify_loadbalance_policy.yaml
+    intent: Query load-balance policies.
+    request:
+      method: GET
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+      result_ref: <loadbalance-policy-state-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "GET supports ?id=<name>; records carry a numeric id plus vrfId."
+  fw_delete_loadbalance_policy:
+    atom_ref: atoms/fw/fw_delete_loadbalance_policy.yaml
+    intent: Delete a load-balance policy by numeric id (name resolved first).
+    request:
+      method: DELETE
+      path: /api/v1/loadbalancepolicy
+      content_type: application/json
+      auth:
+        mode: external_session_ref
+        header_name: Authorization
+        value_ref: <session-ref>
+      query_params:
+        id: "{{ params.id }}"
+      payload_template: {}
+    response:
+      success_status:
+        - 200
+        - 201
+        - 202
+      result_ref: <loadbalance-policy-delete-result-ref>
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - "DELETE ?id= must be the NUMERIC policy id; a name is rejected with eRequestParam 负载分担策略ID格式错误."
+        - "The runner resolves a name to its numeric id via GET /api/v1/loadbalancepolicy?id=<name> before deleting."
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_ipsec_policy:
     atom_ref: atoms/fw/fw_verify_ipsec_policy.yaml
@@ -9132,6 +9256,7 @@ operations:
         - "PUT /api/v1/ipsec/port takes id fixed at \"0\" per the captured contract; val carries local_port, ip_protocol (ipv4 or ipv6), remote_port, and nat_t (enable or disable)."
         - "The response is {\"msg\":\"success\"} and echoes no object body, so a live change must be confirmed with a follow-up fw_verify_ipsec_port query."
         - "val.ip_protocol selects which of the two device records this request rewrites."
+        - "Device-verified (2026-11-12, FW 10.113.55.114/111): UDP 4500 is reserved for NAT-T; setting local_port/remote_port to 4500 is rejected with eUsedPort. Toggle NAT-T with nat_t=enable/disable while keeping the ports at 500; the device then uses 4500 encapsulation automatically."
         - ptm-atomic run can execute this request only when --execute is explicit.
   fw_verify_ipsec_port:
     atom_ref: atoms/fw/fw_verify_ipsec_port.yaml
@@ -10554,6 +10679,60 @@ operations:
         - "Device form is heuristic: /exdisk present -> exdisk; tmpfs/ramfs/rootfs for /userdata -> no_disk; an ordinary /userdata mount -> with_disk; insufficient evidence -> unknown."
         - The raw output remains authoritative when the heuristic disagrees with the device.
         - Session output is captured in the runner result and never written to the repository.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_vpp_route:
+    atom_ref: atoms/fw/fw_verify_vpp_route.yaml
+    intent: Read VPP FIB/route entries over SSH (vppctl show ip fib).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show ip fib"
+      success_pattern: "\\A[\\s\\S]*\\Z"
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; nothing is written to the device.
+        - An optional prefix is appended to the command and must be CIDR notation.
+        - route_present is true when the prefix appears in the output; blackhole is true when dpo-drop appears.
+        - An optional expect_substring mismatch raises STATE_MISMATCH.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_ipsec_sa_detail:
+    atom_ref: atoms/fw/fw_verify_ipsec_sa_detail.yaml
+    intent: Read strongSwan IPsec SA details (SPI/protocol/bytes) over SSH.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/swanctl --list-sas"
+      success_pattern: "\\A[\\s\\S]*\\Z"
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; swanctl talks to the charon VICI socket.
+        - "The runner builds the command: mode=list-sas -> --list-sas (plus optional --ike/--child), mode=stats -> --stats."
+        - Optional --ike/--child filters are shell-escaped and only valid with list-sas.
+        - Any missing --keyword raises STATE_MISMATCH after the output is captured.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_etcd_key:
+    atom_ref: atoms/fw/fw_verify_etcd_key.yaml
+    intent: Read one /vnf-agent/... etcd key over SSH (etcdctl get).
+    transport: ssh
+    shell:
+      command_template: "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 --cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem --key=/appdata/etc/etcdcerts/etcd-client-key.pem get --print-value-only {{ key }}"
+      success_pattern: "\\A[\\s\\S]*\\Z"
+      prompt_timeout_ms: 30000
+      privilege_level: root
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; nothing is written to etcd.
+        - The key must start with /vnf-agent/ and contain only safe path characters.
+        - The runner shell-escapes the key placeholder.
+        - An optional expect_substring mismatch raises STATE_MISMATCH.
         - ptm-atomic run can execute this command only when --execute is explicit.
   fw_capture_system_log:
     atom_ref: atoms/fw/fw_capture_system_log.yaml

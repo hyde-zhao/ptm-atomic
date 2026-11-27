@@ -40,6 +40,12 @@ parameters:
     type: int
     required: false
     description: Sleep between download task polling attempts in milliseconds.
+  expect_substring:
+    type: string
+    required: false
+    description: >-
+      Optional substring expected inside the downloaded file. Plain bytes and
+      tgz/zip archive members are searched; a mismatch raises STATE_MISMATCH.
   idempotency_key:
     type: string
     required: true
@@ -54,6 +60,7 @@ inputs:
   data_id: []
   poll_timeout_ms: 60000
   poll_interval_ms: 2000
+  expect_substring: ""
   idempotency_key: "<idempotency-key>"
 side_effect: observation
 returns:
@@ -64,6 +71,8 @@ returns:
     file_ref: /tmp/systemconfig.tgz
     file_size: 0
     sha256: "<sha256-digest>"
+    expect_substring: ""
+    content_matched: true
     state_ref: "<state-ref>"
     state_status: valid
     expires_at: null

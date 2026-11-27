@@ -525,6 +525,31 @@ def _extract_policy_route_summary(op_id: str, response_payload: Any) -> dict[str
                 if isinstance(response_payload, dict)
                 else True
             )
+    elif op_id == "fw_verify_policy_route_hitcount":
+        # 2026-11-13 路由断言：设备 hitcount 只在 response.vals[] 内，envelope 顶层
+        # 没有任何命中计数字段，success_condition 无法点号取值。这里把逐条命中计数
+        # 聚合并提升到顶层，用例可直接断言 hitcount_total / rows_with_hits。
+        vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
+        rows = [item for item in vals if isinstance(item, dict)] if isinstance(vals, list) else []
+        hitcounts: list[dict[str, Any]] = []
+        total = 0
+        rows_with_hits = 0
+        for item in rows:
+            val = item.get("val") if isinstance(item.get("val"), dict) else item
+            raw = val.get("hitcount", item.get("hitcount"))
+            try:
+                hits = int(raw or 0)
+            except (TypeError, ValueError):
+                hits = 0
+            total += hits
+            if hits > 0:
+                rows_with_hits += 1
+            hitcounts.append({"id": item.get("id", val.get("id")), "hitcount": hits})
+        summary["hitcount_total"] = total
+        summary["rows_with_hits"] = rows_with_hits
+        summary["policy_route_hitcounts"] = hitcounts
+        summary["max_hitcount"] = max((row["hitcount"] for row in hitcounts), default=0)
+        summary["count"] = response_payload.get("count") if isinstance(response_payload, dict) else None
     return summary
 
 

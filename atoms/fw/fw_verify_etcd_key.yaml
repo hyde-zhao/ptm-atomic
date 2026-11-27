@@ -1,0 +1,87 @@
+schema_version: "1.1"
+op_id: fw_verify_etcd_key
+device_type: fw
+transport: ssh
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_etcd_key
+description: >-
+  Read one /vnf-agent/... etcd key over SSH with the device's client
+  certificates; optionally assert an expected substring in the value.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. ssh uses paramiko. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh.
+  username:
+    type: string
+    required: false
+    description: SSH username; defaults to root because etcdctl requires root privileges.
+  key:
+    type: string
+    required: true
+    description: >-
+      etcd key, must start with /vnf-agent/ and contain only safe path
+      characters, e.g. /vnf-agent/vpp1/config/vpp/v1/ipsec/<name>.
+  expect_substring:
+    type: string
+    required: false
+    description: Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.
+inputs:
+  transport: ssh
+  host: ""
+  port: 22
+  username: root
+  key: /vnf-agent/vpp1/config/vpp/v1/ipsec/<name>
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    etcd_value: "<etcd-value-ref>"
+    key: "<etcd-key>"
+    value_present: true
+    value_present_int: 1
+    matched: true
+    matched_int: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - RUNNER_SHELL_CONNECT_FAILED
+  - RUNNER_SHELL_COMMAND_TIMEOUT
+  - STATE_MISMATCH
+verification:
+  kind: capability_domain
+  rules:
+    - name: etcd_value_returned
+      input_ref: "<etcd-value-ref>"
+      expected_result: The device returns the value for the requested /vnf-agent/ key.
+    - name: expected_substring_present
+      input_ref: "<etcd-value-ref>"
+      expected_result: The expected substring appears in the value; otherwise STATE_MISMATCH is raised.
+preconditions:
+  - Device management SSH service is reachable.
+  - A valid root credential is available via FW_SSH_PASSWORD.
+  - The etcdctl binary and client certificates exist at their documented paths.
+postconditions:
+  - Query output is captured in diag_snapshot_ref; nothing is written to etcd.
+tags:
+  - firewall
+  - etcd
+  - verification
+aliases:
+  - etcd-key-query
+  - ipsec-policy-etcd
+since_version: "1.1.0"

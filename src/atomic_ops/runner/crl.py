@@ -248,7 +248,7 @@ def execute_crl(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
-    return {
+    result: dict[str, Any] = {
         "op_id": op_id,
         "status": "success",
         "status_code": status_code,
@@ -259,6 +259,19 @@ def execute_crl(
         },
         "response": response_payload,
     }
+    # 2026-11-20（CERT-011 TE 化）：查询结果拍平到顶层 —— 与其它 verify 族
+    # （fw_verify_acl_policy 的 acl_stat_*、fw_verify_policy_route_hitcount 的
+    # hitcount）同口径。用例因此可直接写 success_condition: count >= 1 /
+    # count == 0，并用 ${STEP-N.crl_id} 取数值 id 供 fw_delete_batch_crl 逆删
+    # （注册接口不返回 id，只有按 certName 查询才能拿到）。
+    if op_id == "fw_verify_crl" and isinstance(response_payload, dict):
+        result["count"] = response_payload.get("count")
+        vals = response_payload.get("vals")
+        result["vals"] = vals if isinstance(vals, list) else []
+        first = result["vals"][0] if result["vals"] and isinstance(result["vals"][0], dict) else {}
+        result["crl_id"] = first.get("id")
+        result["crl_name"] = first.get("name")
+    return result
 
 
 def _execute_upload(
@@ -279,6 +292,20 @@ def _execute_upload(
 
     if upload_type == "local":
         path = _validate_upload_file(upload_file)
+        # 2026-11-20 实测（TGFW-V6R01C00SPC500）：注册接口按 certName 反查暂存文件，
+        # certName 必须与上传文件 basename 完全一致，否则分别报
+        # uploadCertCrlormatError「上传文件类型有误，支持.crl」（无 .crl 后缀时）
+        # 或 uploadCrlParsingFailed「crl文件解析失败」（不一致时）。提前拦截给出可读错误。
+        if val.get("certName") and str(val.get("certName")) != path.name:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "CRL certName must equal the staged file basename for upload_type=local.",
+                {
+                    "cert_name": str(val.get("certName")),
+                    "file_name": path.name,
+                    "hint": "pass --cert-name equal to the .crl file name (device resolves the staged file by name)",
+                },
+            )
         upload_headers = dict(headers)
         # multipart 由 requests 自行设置带 boundary 的 Content-Type，不能沿用 JSON 头。
         upload_headers.pop("Content-Type", None)

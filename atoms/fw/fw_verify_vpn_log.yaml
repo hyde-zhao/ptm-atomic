@@ -1,0 +1,70 @@
+schema_version: "1.1"
+op_id: fw_verify_vpn_log
+device_type: fw
+transport: https
+description: Query the IPsec VPN log through GET /api/v1/monitor/vpnlog with pagination, timetype and client-side filters.
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_vpn_log
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  page:
+    type: int
+    required: false
+    description: Positive page number. Defaults to 1.
+  size:
+    type: int
+    required: false
+    description: Positive page size. Defaults to 40.
+  timetype:
+    type: string
+    required: false
+    description: Time window such as 1h, 24h or 7d. Defaults to 24h.
+  policy_name:
+    type: string
+    required: false
+    description: Client-side filter on policy_name (case-insensitive substring).
+  level:
+    type: string
+    required: false
+    description: Client-side filter on level (exact, case-insensitive).
+  expect_substring:
+    type: string
+    required: false
+    description: Client-side filter on message (case-insensitive substring).
+inputs:
+  session_ref: "<session-ref>"
+  page: 1
+  size: 40
+  timetype: "24h"
+  policy_name: ""
+  level: ""
+  expect_substring: ""
+side_effect: observation
+returns:
+  status: success
+  data:
+    count: 0
+    vpn_log_total: 0
+    matched: false
+    vpn_log_entries: "<filtered rows>"
+    vpn_log_messages: "<message list>"
+    vpn_log_policy_names: "<policy name list>"
+    vpn_log_levels: "<level list>"
+    vpn_log_event_types: "<IKE_SA / IPSEC_SA list>"
+    vpn_log_rows_with_error: 0
+  error_type: NONE
+  diag_snapshot_ref: ""
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - RUNNER_RESPONSE_INVALID
+tags:
+  - firewall
+  - ipsec
+  - log
+since_version: "1.0.0"

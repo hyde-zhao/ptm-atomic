@@ -1,0 +1,92 @@
+schema_version: "1.1"
+op_id: fw_concurrent_ipsec_policy_write
+device_type: fw
+description: >-
+  Fire two concurrent IPsec policy writes to the same policy id and classify the
+  final configuration. 2026-11-23 实测：两个请求都可能成功，设备按后写覆盖，
+  最终配置完整等于其中一份请求，无字段级混合。用于 CFG-LIFE-018
+  「多用户并发配置同一策略」。流程：基线写 A → Barrier 同步两个 PUT（A/B）→
+  等待后 GET 读回 → 按关键字段签名判定 consistent_with（A/B/mixed/none）。
+parameters:
+  id:
+    type: string
+    required: true
+    description: Target IPsec policy id/name (upsert key).
+  val_a:
+    type: json
+    required: true
+    description: Write A's val object (same shape as fw_config_ipsec_policy val).
+  val_b:
+    type: json
+    required: true
+    description: Write B's val object.
+inputs:
+  id: LIFE018
+  val_a:
+    val:
+      scene: PTP
+      name: LIFE018
+      enable: true
+  val_b:
+    val:
+      scene: PTP
+      name: LIFE018
+      enable: true
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    policy_id: LIFE018
+    baseline_method: POST
+    response_a:
+      status_code: 200
+      success: true
+    response_b:
+      status_code: 200
+      success: true
+    success_count: 2
+    rejected_count: 0
+    final_row_count: 1
+    consistent_with: B
+    partial_write_int: 0
+    max_success_int: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+rollback_strategy:
+  type: inverse_op
+  op_id: fw_delete_ipsec_policy
+  snapshot_required: false
+  required_inputs:
+    - id
+  id_source: input
+  notes: The concurrent probe creates/updates one policy; rollback deletes it by id.
+risk:
+  level: high
+  categories:
+    - configuration
+    - concurrency
+gate:
+  required: true
+  reason: Concurrent policy writes change IPsec configuration and require review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - A valid web session is available.
+  - Baseline no same-name policy or it may be overwritten.
+postconditions:
+  - Exactly one policy row exists with a configuration matching A or B.
+  - Any mixed/partial result is reported through partial_write_int=1.
+tags:
+  - firewall
+  - ipsec
+  - concurrency
+  - configuration
+aliases:
+  - concurrent-policy-write
+  - ipsec-concurrent-config
+since_version: "2026-11-23"

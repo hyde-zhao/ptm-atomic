@@ -1,0 +1,31 @@
+schema_version: "1.1"
+op_id: fw_verify_debug_log
+device_type: fw
+description: Read NGFW debug logging state through GET /api/v1/debugconf.
+parameters: {}
+inputs: {}
+side_effect: observation
+returns:
+  status: success
+  data:
+    state: false
+    life_cycle: 60
+    start_at: 0
+    status_code: 200
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - DEVICE_UNREACHABLE
+  - RESPONSE_INVALID
+  - UNKNOWN_ERROR
+tags:
+  - fw
+  - debug
+  - log
+  - verify
+since_version: "2026-11-17"

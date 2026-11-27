@@ -16,6 +16,10 @@ parameters:
     type: json
     required: true
     description: List query with page and size. The device exposes both as query-string values and the request carries no JSON body.
+    description_note: >-
+      Client-side filters state/peer/ts narrow the returned rows. Filtering by ts
+      (membership in local_ts/remote_ts) isolates one overlapping-selector Child SA;
+      bytes_in_total / bytes_out_total are then that SA's own counters (COMPAT-008).
 inputs:
   session_ref: <session-ref>
   config_domain: ipsec
@@ -30,6 +34,8 @@ returns:
     full_config_ref: <ipsec-sa-full-config-ref>
     vals_ref: <ipsec-sa-vals-ref>
     count: 0
+    row_count: 0
+    state_counts: "<state-to-count-map>"
     state_status: valid
     expires_at: null
   error_type: NONE

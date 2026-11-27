@@ -130,10 +130,14 @@ def build_static_route_dry_run(
     route_type: str,
     verify_tls: bool,
     timeout: float,
+    aggregate_page_size: int | None = None,
     filters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
     request_payload = None if op_id in NO_BODY_OPS else payload
+    # 与 execute_static_route 对齐：带过滤条件时默认翻页聚合。
+    if filters and op_id in GET_OPS and aggregate_page_size is None:
+        aggregate_page_size = _CREATED_ID_LOOKUP_PAGE_SIZE
     return {
         "op_id": op_id,
         "status": "dry_run",
@@ -146,6 +150,10 @@ def build_static_route_dry_run(
             "content_type": "application/json",
             "payload": request_payload,
         },
+        # 2026-11-13 RRI/路由断言：过滤模式会自动翻页聚合，dry-run 里显式透出，
+        # 让用例 dry-run 能看出“这次查询不是单页”。
+        "aggregate_page_size": aggregate_page_size,
+        "filters": dict(filters) if filters else None,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -192,6 +200,11 @@ def execute_static_route(
             verify_tls=verify_tls,
         )
 
+    # 2026-11-13 RRI/路由断言：带过滤条件时自动翻页聚合，避免“目标路由不在第一页”
+    # 造成假阴性。默认页大小与创建后 id 回查一致（500，最多 20 页）。
+    if filters and op_id in GET_OPS and aggregate_page_size is None:
+        aggregate_page_size = _CREATED_ID_LOOKUP_PAGE_SIZE
+
     # P2 大批量 verify 缺口：--page-size 开启内部翻页聚合（默认 None 行为不变）。
     if aggregate_page_size is not None and op_id in GET_OPS:
         response_payload = fetch_all_pages(
@@ -233,7 +246,7 @@ def execute_static_route(
         },
         "response": response_payload,
     }
-    result.update(_extract_static_route_summary(op_id, response_payload))
+    result.update(_extract_static_route_summary(op_id, response_payload, filters=filters))
     # 下游现场（2026-09-08~09-11）：14 条 fw_delete_static_route ERROR 用例各留 1 条
     # 残留——POST /api/v1/route 不返回 id，创建步骤拿不到 id，后续清理/删除步无法引用。
     # 兜底：创建成功后自动按 dst_network（优先 next_hop_addr）回查一次 fw_verify_static_route，
@@ -342,20 +355,92 @@ def _lookup_created_static_route_id(
     return summary
 
 
-def _extract_static_route_summary(op_id: str, response_payload: Any) -> dict[str, Any]:
+def _extract_static_route_summary(
+    op_id: str,
+    response_payload: Any,
+    *,
+    filters: dict[str, str] | None = None,
+) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     if op_id == "fw_verify_static_route":
         vals = response_payload.get("vals") if isinstance(response_payload, dict) else None
-        if isinstance(vals, list):
-            summary["static_route_ids"] = [
-                item.get("id") for item in vals if isinstance(item, dict)
-            ]
+        rows = [_static_route_row(item) for item in vals] if isinstance(vals, list) else []
+        rows = [row for row in rows if row is not None]
+        summary["static_route_ids"] = [row.get("id") for row in rows]
+        summary["route_count"] = len(rows)
+        # 2026-11-13 RRI/路由断言：客户端过滤并在 envelope 顶层暴露逐条字段。
+        # 设备 GET /api/v1/route 只接受 page/size/is_ip6，没有 dst 过滤参数，
+        # 只能拉全表后在此收敛；带 filters 时 execute_static_route 会自动翻页聚合。
+        matched = _filter_static_route_rows(rows, filters)
+        summary["matched_count"] = len(matched)
+        summary["matched_ids"] = [row.get("id") for row in matched]
+        summary["route_found"] = bool(matched)
+        if matched:
+            # success_condition 只支持字典点号路径（不支持列表下标），把首条命中
+            # 路由的关键字段提升为标量，供用例直接断言掩码/下一跳/优先级。
+            first = matched[0]
+            summary["matched_dst_network"] = first.get("dst_network")
+            summary["matched_next_hop_addr"] = first.get("next_hop_addr")
+            summary["matched_preference"] = first.get("preference")
+            summary["matched_weight"] = first.get("weight")
+            summary["matched_id"] = first.get("id")
+        if filters:
+            summary["filters"] = dict(filters)
+            summary["routes"] = matched
         if isinstance(response_payload, dict):
             summary["count"] = response_payload.get("count")
     elif op_id == "fw_config_static_route":
         # POST 不返回 ID，标记 created=True 供上游判断
         summary["created"] = True
     return summary
+
+
+def _static_route_row(item: Any) -> dict[str, Any] | None:
+    """把设备路由条目归一为统一形状（兼容 ``{id,val:{...}}`` 与扁平条目）。"""
+    if not isinstance(item, dict):
+        return None
+    val = item.get("val") if isinstance(item.get("val"), dict) else item
+    return {
+        "id": item.get("id", val.get("id")),
+        "dst_network": val.get("dst_network"),
+        "next_hop_addr": val.get("next_hop_addr"),
+        "enable": val.get("enable"),
+        "preference": val.get("preference"),
+        "weight": val.get("weight"),
+        "outgoing_interface": val.get("outgoing_interface"),
+    }
+
+
+def _filter_static_route_rows(
+    rows: list[dict[str, Any]], filters: dict[str, str] | None
+) -> list[dict[str, Any]]:
+    """按 dst_network / next_hop_addr / id 精确过滤路由条目。"""
+    if not filters:
+        return rows
+    matched: list[dict[str, Any]] = []
+    for row in rows:
+        if all(
+            _static_route_field_matches(row.get(field), expected)
+            for field, expected in filters.items()
+            if expected not in (None, "")
+        ):
+            matched.append(row)
+    return matched
+
+
+def _static_route_field_matches(actual: Any, expected: Any) -> bool:
+    if actual is None:
+        return False
+    actual_text = str(actual).strip()
+    expected_text = str(expected).strip()
+    if actual_text == expected_text:
+        return True
+    # dst_network 允许 CIDR 归一化比较（1.1.1.0/24 == 1.1.1.0/255.255.255.0）。
+    try:
+        return ip_network(actual_text, strict=False) == ip_network(expected_text, strict=False)
+    except ValueError:
+        return False
+
 
 
 def _request_url(

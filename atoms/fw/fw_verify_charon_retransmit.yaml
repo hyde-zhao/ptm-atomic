@@ -1,0 +1,78 @@
+schema_version: "1.1"
+op_id: fw_verify_charon_retransmit
+device_type: fw
+transport: ssh
+description: >-
+  Parse IKE retransmission intervals from /trace/log/charon.log over SSH.
+  Requires debug logging enabled (fw_config_debug_log state=true).
+parameters:
+  transport:
+    type: string
+    required: false
+    description: ssh (default) or telnet.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh.
+  credential_env:
+    type: string
+    required: false
+    description: Env var holding the SSH password; defaults to FW_SSH_PASSWORD.
+  policy_name:
+    type: string
+    required: true
+    description: IPsec policy name; only lines tagged <policy|sid> are counted.
+  max_lines:
+    type: int
+    required: false
+    description: tail -n lines read from charon.log (default 2000).
+  since_seconds:
+    type: int
+    required: false
+    description: Only parse lines newer than this window, using the device clock (default 300).
+inputs:
+  transport: ssh
+  policy_name: ipsec-ikev2-014
+  since_seconds: 300
+side_effect: observation
+returns:
+  status: success
+  data:
+    policy_name: ipsec-ikev2-014
+    matched_lines: 8
+    round_count: 1
+    retransmit_count: 3
+    retry_count: 0
+    gave_up: 0
+    giveup_count: 0
+    establish_failed: 0
+    first_interval_ms: 4000
+    interval_1_ms: 4000
+    interval_2_ms: 8000
+    interval_3_ms: 13000
+    max_interval_ms: 13000
+    giveup_gap_ms: 0
+    growth_ok: 1
+    intervals_csv: "4000,8000,13000"
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - INVALID_PARAM
+  - SHELL_COMMAND_FAILED
+  - DEVICE_UNREACHABLE
+  - TIMEOUT
+tags:
+  - fw
+  - ike
+  - retransmit
+  - log
+since_version: "2026-11-17"

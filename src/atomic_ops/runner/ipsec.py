@@ -36,6 +36,9 @@ IPSEC_ENDPOINTS: dict[str, tuple[str, str]] = {
     "fw_verify_ipsec_ikesa": ("GET", "/api/v1/ipsec/ikesa"),
     "fw_verify_ipsec_sa": ("GET", "/api/v1/ipsec/ipsecsa"),
     "fw_delete_batch_ipsec": ("POST", "/api/v1/batch"),
+    "fw_config_ipsec_log": ("PUT", "/api/v1/ipsec/ipseclog"),
+    "fw_verify_ipsec_log": ("GET", "/api/v1/ipsec/ipseclog"),
+    "fw_verify_vpn_log": ("GET", "/api/v1/monitor/vpnlog"),
 }
 
 GET_OPS = frozenset(
@@ -44,15 +47,19 @@ GET_OPS = frozenset(
         "fw_verify_ipsec_port",
         "fw_verify_ipsec_ikesa",
         "fw_verify_ipsec_sa",
+        "fw_verify_ipsec_log",
+        "fw_verify_vpn_log",
     }
 )
 # 只有这两个查询在抓包里带 page/size；策略与端口查询既无 body 也无查询参数。
-PAGED_GET_OPS = frozenset({"fw_verify_ipsec_ikesa", "fw_verify_ipsec_sa"})
+PAGED_GET_OPS = frozenset({"fw_verify_ipsec_ikesa", "fw_verify_ipsec_sa", "fw_verify_vpn_log"})
 DELETE_OPS = frozenset({"fw_delete_ipsec_policy"})
 UPSERT_OPS = frozenset({"fw_config_ipsec_policy"})
 PORT_UPDATE_OPS = frozenset({"fw_update_ipsec_port"})
 BATCH_OPS = frozenset({"fw_delete_batch_ipsec"})
-ENVELOPE_PUT_OPS = UPSERT_OPS | PORT_UPDATE_OPS
+LOG_CONFIG_OPS = frozenset({"fw_config_ipsec_log"})
+VPN_LOG_OPS = frozenset({"fw_verify_vpn_log"})
+ENVELOPE_PUT_OPS = UPSERT_OPS | PORT_UPDATE_OPS | LOG_CONFIG_OPS
 
 # delete-policy 的 id 走查询串（与 NAT 三族的 JSON body 相反），故除 GET 外它也不带 body。
 NO_BODY_OPS = GET_OPS | DELETE_OPS
@@ -185,9 +192,12 @@ def build_ipsec_dry_run(
     page: int | None = None,
     size: int | None = None,
     entry_id: str | None = None,
+    timetype: str | None = None,
+    filters: dict[str, Any] | None = None,
+    require_fields: list[str] | None = None,
 ) -> dict[str, Any]:
     method, _path = _method_path(op_id)
-    query = _query_params(op_id, page=page, size=size, entry_id=entry_id)
+    query = _query_params(op_id, page=page, size=size, entry_id=entry_id, timetype=timetype)
     return {
         "op_id": op_id,
         "status": "dry_run",
@@ -200,6 +210,8 @@ def build_ipsec_dry_run(
             "query": dict(query) if query else None,
             "payload": None if op_id in NO_BODY_OPS else payload,
         },
+        "filters": dict(filters) if filters else None,
+        "require_fields": list(require_fields) if require_fields else None,
         "session_file": str(session_file),
         "verify_tls": verify_tls,
         "timeout": timeout,
@@ -249,9 +261,12 @@ def execute_ipsec(
     page: int | None = None,
     size: int | None = None,
     entry_id: str | None = None,
+    timetype: str | None = None,
+    filters: dict[str, Any] | None = None,
+    require_fields: list[str] | None = None,
 ) -> dict[str, Any]:
     method, path = _method_path(op_id)
-    query = _query_params(op_id, page=page, size=size, entry_id=entry_id)
+    query = _query_params(op_id, page=page, size=size, entry_id=entry_id, timetype=timetype)
     session_payload = read_session_file(session_file, expect_base_url=base_url)
     session_value = str(session_payload["session_value"])
     header_value = f"Bearer {session_value}" if auth_header == "Authorization" else session_value
@@ -308,7 +323,134 @@ def execute_ipsec(
     # 兑现 atom returns.data 里声明的 ipsec_policy_id / count（对照
     # runner/nat.py::_extract_nat_summary 的同一做法）。
     result.update(_extract_ipsec_summary(op_id, payload, response_payload, entry_id))
+    # 2026-11-12：SA 列表客户端过滤（state / peer）。设备返回的 SA 行可能是
+    # CONNECTING/INSTALLING 的半建立态，仅靠 count 无法区分协商成功与失败；
+    # 过滤后把 count 改写为命中数，用例可用 `count >= 1` / `count == 0` 判定。
+    if filters and op_id in PAGED_GET_OPS and op_id not in VPN_LOG_OPS:
+        kept = _filter_sa_rows(response_payload.get("vals"), filters)
+        if kept is not None:
+            filtered = dict(response_payload) if isinstance(response_payload, dict) else {}
+            filtered["vals"] = kept
+            filtered["count"] = len(kept)
+            result["response"] = filtered
+            result["count"] = len(kept)
+            result["ipsec_sa_names"] = [
+                item.get("name") for item in kept if isinstance(item, dict)
+            ]
+        result["filters"] = dict(filters)
+    if op_id in PAGED_GET_OPS:
+        response = result.get("response")
+        rows = response.get("vals") if isinstance(response, dict) else None
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        # 2026-11-12 MNT-STAT：把 SA 行的字节统计提升为 envelope 顶层聚合字段，
+        # 供 success_condition 断言（rows 在 response.vals 列表内，点号路径不可达）。
+        result["bytes_in_total"] = sum(int(row.get("bytes_in") or 0) for row in rows)
+        result["bytes_out_total"] = sum(int(row.get("bytes_out") or 0) for row in rows)
+        result["rows_with_traffic"] = sum(
+            1 for row in rows if (int(row.get("bytes_in") or 0) + int(row.get("bytes_out") or 0)) > 0
+        )
+        # 2026-11-12 MNT-STAT：字段完整性断言（设备接口文档承诺的字段）——
+        # require_fields 中任一字段在**任一行**缺失/为空即报错，避免“列表有行但字段漂移”。
+        if require_fields:
+            missing: list[dict[str, Any]] = []
+            for row in rows:
+                absent = [f for f in require_fields if row.get(f) in (None, "")]
+                if absent:
+                    missing.append({"name": row.get("name"), "missing": absent})
+            if missing:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "SA rows are missing required fields.",
+                    {"op_id": op_id, "require_fields": list(require_fields), "rows": missing[:10]},
+                )
+    if op_id in VPN_LOG_OPS:
+        result.update(_extract_vpn_log_summary(response_payload, filters))
     return result
+
+
+def _extract_vpn_log_summary(
+    response_payload: dict[str, Any], filters: dict[str, Any] | None
+) -> dict[str, Any]:
+    """把 /api/v1/monitor/vpnlog 的条目提升为 envelope 顶层字段并做客户端过滤。
+
+    设备返回 {count, vals:[{ID, message, policy_name, level, src_addr, dst_addr,
+    src_port, dst_port, time, ...}]}。filters 支持 policy_name / level /
+    expect_substring（policy_name/expect_substring 为大小写不敏感子串，level 精确匹配）。
+    """
+    response = response_payload if isinstance(response_payload, dict) else {}
+    vals = response.get("vals")
+    rows = [item for item in vals if isinstance(item, dict)] if isinstance(vals, list) else []
+    kept = rows
+    if filters:
+        kept = []
+        for row in rows:
+            if filters.get("policy_name") and str(filters["policy_name"]).lower() not in str(row.get("policy_name") or "").lower():
+                continue
+            if filters.get("level") and str(row.get("level") or "").lower() != str(filters["level"]).lower():
+                continue
+            if filters.get("expect_substring") and str(filters["expect_substring"]).lower() not in str(row.get("message") or "").lower():
+                continue
+            kept.append(row)
+    messages = [str(row.get("message") or "") for row in kept]
+    event_types: list[str] = []
+    for message in messages:
+        if message.startswith("[IKE_SA]"):
+            event_types.append("IKE_SA")
+        elif message.startswith("[IPSEC_SA]"):
+            event_types.append("IPSEC_SA")
+    summary: dict[str, Any] = {
+        "vpn_log_total": int(response.get("count") or len(rows)),
+        "count": len(kept),
+        "matched": bool(filters) and len(kept) > 0,
+        "vpn_log_entries": kept,
+        "vpn_log_messages": messages,
+        "vpn_log_policy_names": [row.get("policy_name") for row in kept],
+        "vpn_log_levels": [row.get("level") for row in kept],
+        "vpn_log_event_types": event_types,
+        "vpn_log_rows_with_error": sum(1 for row in kept if str(row.get("level") or "").lower() == "error"),
+    }
+    if filters:
+        summary["filters"] = dict(filters)
+    return summary
+
+
+def _filter_sa_rows(
+    vals: Any, filters: dict[str, Any]
+) -> list[Any] | None:
+    """按 filters 精确匹配 SA 行；``peer`` 是 ``remote_ip`` 的别名。
+
+    ``ts``（2026-11-17 COMPAT-008）：匹配 ``local_ts`` / ``remote_ts`` 数组中
+    任一元素。用于重叠选择器场景——同一 peer 下 /24 与 /32 各建一条 Child SA，
+    过滤到单条后 envelope 的 ``bytes_in_total``/``bytes_out_total`` 即是该 SA 的
+    字节，可断言流量实际走了哪条 SA（最长掩码匹配）。
+    """
+    if not isinstance(vals, list):
+        return None
+    kept: list[Any] = []
+    for item in vals:
+        if not isinstance(item, dict):
+            continue
+        matched = True
+        for key, expected in filters.items():
+            if key == "ts":
+                ts_vals: list[Any] = []
+                for field in ("local_ts", "remote_ts"):
+                    raw = item.get(field)
+                    if isinstance(raw, list):
+                        ts_vals.extend(raw)
+                    elif raw not in (None, ""):
+                        ts_vals.append(raw)
+                if str(expected) not in {str(v) for v in ts_vals}:
+                    matched = False
+                    break
+                continue
+            field = "remote_ip" if key in ("peer", "remote_ip") else key
+            if str(item.get(field, "")) != str(expected):
+                matched = False
+                break
+        if matched:
+            kept.append(item)
+    return kept
 
 
 def _extract_ipsec_summary(
@@ -335,10 +477,28 @@ def _extract_ipsec_summary(
         if identity not in (None, ""):
             key = "ipsec_port_id" if op_id in PORT_UPDATE_OPS else "ipsec_policy_id"
             summary[key] = identity
+    elif op_id == "fw_verify_ipsec_log":
+        vals = response.get("vals")
+        rows = [item for item in vals if isinstance(item, dict)] if isinstance(vals, list) else []
+        summary["count"] = len(rows)
+        enable = rows[0].get("enable") if rows else None
+        summary["enable"] = enable
+        summary["enable_int"] = 1 if enable else 0
     elif op_id in GET_OPS:
+        vals = response.get("vals")
+        rows = [item for item in vals if isinstance(item, dict)] if isinstance(vals, list) else []
+        if not isinstance(vals, list) and op_id in PAGED_GET_OPS:
+            # 2026-11-26 HA-016：设备空 SA/会话列表返回 {}（无 vals/count），
+            # 负例需要能断言 count==0；显式拍平为空列表语义。
+            summary["count"] = 0
+            summary["row_count"] = 0
+            return summary
         if "count" in response:
             summary["count"] = response.get("count")
-        vals = response.get("vals")
+        elif isinstance(vals, list):
+            # 2026-11-13 CFG-PORT-005：设备空 SA 列表不返回 count，负例无法断言
+            # “协商失败”。以实际行数兜底，空列表即 count=0。
+            summary["count"] = len(rows)
         if isinstance(vals, list):
             identity = IDENTITY_FIELD.get(op_id)
             if identity:
@@ -349,6 +509,18 @@ def _extract_ipsec_summary(
             summary["ipsec_sa_names"] = [
                 item.get("name") for item in vals if isinstance(item, dict)
             ]
+            # 2026-11-13 SA 状态断言：半建立态与建立态混在同一列表里，count 无法
+            # 区分。把 state 聚合到顶层，用例可断言 state_counts.ESTABLISHED >= 1
+            # / state_counts.INSTALLED >= 1 或 state_counts.ESTABLISHED == 0。
+            state_counts: dict[str, int] = {}
+            for item in rows:
+                state = item.get("state")
+                if state not in (None, ""):
+                    key = str(state)
+                    state_counts[key] = state_counts.get(key, 0) + 1
+            if state_counts:
+                summary["state_counts"] = state_counts
+            summary["row_count"] = len(rows)
     elif op_id in BATCH_OPS:
         batch_result = response.get("BatchResult")
         if isinstance(batch_result, list):
@@ -383,6 +555,7 @@ def _query_params(
     page: int | None,
     size: int | None,
     entry_id: str | None,
+    timetype: str | None = None,
 ) -> dict[str, str] | None:
     """查询串。顺序与抓包一致：分页是 page、size，删除是 id。"""
     if op_id in PAGED_GET_OPS:
@@ -391,6 +564,8 @@ def _query_params(
             query["page"] = str(_coerce_non_negative_int("page", page, minimum=1))
         if size is not None:
             query["size"] = str(_coerce_non_negative_int("size", size, minimum=1))
+        if op_id in VPN_LOG_OPS:
+            query["timetype"] = str(timetype or "24h")
         return query
     if op_id in DELETE_OPS:
         return {"id": _coerce_non_empty_string("id", entry_id)}

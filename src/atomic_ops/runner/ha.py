@@ -66,6 +66,7 @@ def load_json_payload(*, payload_file: str | None, payload_json: str | None) -> 
 HA_ENDPOINTS = {
     "fw_config_hasync": ("PUT", "/api/v1/hasync"),
     "fw_verify_hasynclist": ("GET", "/api/v1/hasynclist"),
+    "fw_verify_harunning": ("GET", "/api/v1/harunning"),
     "fw_config_haconfig": ("PUT", "/api/v1/haconfig"),
     "fw_config_hainterface": ("POST", "/api/v1/hainterface"),
     "fw_verify_hainterface": ("GET", "/api/v1/hainterface"),
@@ -341,7 +342,7 @@ def execute_ha(
                 "response_keys": sorted(response_payload.keys()),
             },
         )
-    return {
+    result: dict[str, Any] = {
         "op_id": op_id,
         "status": "success",
         "status_code": status_code,
@@ -352,6 +353,57 @@ def execute_ha(
         },
         "response": response_payload,
     }
+    # 2026-11-26 HA-011/018/021：VRRP 角色拍平，用例可写 success_condition:
+    # master_count >= 1 / backup_count >= 1 / all_master == 1。
+    if op_id == "fw_verify_havrrp" and isinstance(response_payload, dict):
+        vals = response_payload.get("vals")
+        vals = vals if isinstance(vals, list) else []
+        roles: list[str] = []
+        for entry in vals:
+            if not isinstance(entry, dict):
+                continue
+            raw = entry.get("vrRole")
+            if isinstance(raw, int):
+                # 2026-11-26 实测（NAT44 HA 拓扑 + 本环境复核）：1=BACKUP，2=MASTER。
+                roles.append("BACKUP" if raw == 1 else "MASTER" if raw == 2 else str(raw))
+            else:
+                roles.append(str(raw).strip().upper())
+        result["count"] = len(vals)
+        result["vals"] = vals
+        result["vr_roles"] = roles
+        result["master_count"] = roles.count("MASTER")
+        result["backup_count"] = roles.count("BACKUP")
+        result["all_master"] = bool(vals) and result["backup_count"] == 0
+        result["all_backup"] = bool(vals) and result["master_count"] == 0
+    # 2026-11-26 HA-011/018/021/022：/harunning 运行态拍平（role 2=active，1=standby）。
+    if op_id == "fw_verify_harunning" and isinstance(response_payload, dict):
+        vals = response_payload.get("vals")
+        vals = vals if isinstance(vals, list) else []
+        first = vals[0] if vals and isinstance(vals[0], dict) else {}
+        result["count"] = len(vals)
+        result["vals"] = vals
+        for src, dst in (
+            ("role", "role"),
+            ("roleName", "role_name"),
+            ("runningState", "running_state"),
+            ("runningStateName", "running_state_name"),
+            ("haPriority", "ha_priority"),
+            ("preempt", "preempt"),
+            ("wtrtime", "wtrtime"),
+            ("remoteRole", "remote_role"),
+            ("remoteRoleName", "remote_role_name"),
+            ("remoteState", "remote_state"),
+            ("remoteStateName", "remote_state_name"),
+            ("configRole", "config_role"),
+            ("configRoleName", "config_role_name"),
+            ("realconfigRole", "realconfig_role"),
+            ("realconfigRoleName", "realconfig_role_name"),
+            ("inSync", "in_sync"),
+            ("baseSync", "base_sync"),
+            ("CanManualSwitch", "can_manual_switch"),
+        ):
+            result[dst] = first.get(src)
+    return result
 
 
 # ── helpers ────────────────────────────────────────────────
