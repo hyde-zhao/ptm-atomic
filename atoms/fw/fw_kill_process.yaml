@@ -2,7 +2,7 @@ schema_version: "1.1"
 op_id: fw_kill_process
 device_type: fw
 transport: ssh
-description: Kill the vpp/dnsmasq/agent process with kill -9 over SSH; the process auto-restarts. pid is optional and auto-resolved via pgrep on the process name when omitted.
+description: Kill the vpp/dnsmasq/agent/charon process with kill -9 over SSH; vpp/dnsmasq/agent auto-restart, charon restart depends on the IPsec supervisor. pid is optional and auto-resolved via pgrep on the process name when omitted.
 adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_kill_process
 parameters:
   transport:
@@ -20,7 +20,7 @@ parameters:
   process:
     type: string
     required: true
-    description: Process being killed; one of vpp, dnsmasq, or agent.
+    description: Process being killed; one of vpp, dnsmasq, agent, or charon.
   pid:
     type: string
     required: false

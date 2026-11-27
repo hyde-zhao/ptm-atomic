@@ -33,6 +33,10 @@ returns:
     verification_summary_ref: "<policy-route-hitcount-summary-ref>"
     observed_state_ref: "<policy-route-hitcount-state-ref>"
     hitcount: 0
+    hitcount_total: 0
+    rows_with_hits: 0
+    max_hitcount: 0
+    policy_route_hitcounts: "<id-hitcount-rows>"
     policy_route_id: "<policy-route-id>"
     state_status: valid
     expires_at: null
@@ -54,6 +58,12 @@ verification:
     - name: policy_route_hitcount_returned_for_requested_address_family
       input_ref: "<policy-route-hitcount-query-result-ref>"
       expected_result: page, size, and is_ip6 filters are applied and the hitcount field is read from the response.
+    - name: hitcount_aggregates_exposed_at_envelope_top_level
+      input_ref: "<policy-route-hitcount-query-result-ref>"
+      expected_result: >-
+        hitcount_total, rows_with_hits, max_hitcount and policy_route_hitcounts
+        are promoted to the envelope top level so success_condition can assert
+        policy-route hit counters (the device only returns hitcount inside vals[]).
   summary_ref: "<policy-route-hitcount-summary-ref>"
 preconditions:
   - External orchestration holds a valid session_ref.

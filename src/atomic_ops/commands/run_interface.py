@@ -53,6 +53,18 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_status_args,
         ),
         CommandSpec(
+            name="counter-delta",
+            help="Sample interface rx/tx counters and return the delta over a window.",
+            description=(
+                "Sample GET /api/v1/intf?intfStats=true twice with a configurable window and "
+                "return delta_rx / delta_tx for the given interface. Intended for assertions "
+                "that need to know which interface a flow egresses (e.g. source-route reverse "
+                "path cases), since success_condition cannot compare two separate steps."
+            ),
+            handler=_run_counter_delta,
+            add_args=_add_counter_delta_args,
+        ),
+        CommandSpec(
             name="disable",
             help="Disable a physical interface, releasing its DHCP/DHCPv6 client addresses.",
             description=(
@@ -199,7 +211,7 @@ def _add_interface_args(parser: argparse.ArgumentParser) -> None:
     # 源进源出（CFG-OUTINTF-018）：/api/v1/intf 的 ipv4_reverse_path + ipv4_gateway 两字段。
     # 缺省与历史行为一致（空串 / False），只有显式传参才改变下发内容 —— 既有用例零影响。
     parser.add_argument("--ipv4-gateway", help="val.ipv4_gateway (source-route reverse path next hop, e.g. 10.0.0.1). Defaults to an empty string.")
-    # bool 互斥对（同 --interface-enabled/--interface-disabled）：op_mapper 的
+    parser.add_argument("--mtu", type=int, help="Interface MTU, written to val.mtus[0] (68-9216). Omitted keeps the previous default 1500.")    # bool 互斥对（同 --interface-enabled/--interface-disabled）：op_mapper 的
     # BOOL_MUTEX_FLAGS 需要 True/False 两个 flag，单 store_true 会让用例传的
     # False 被渲染成 `--ipv4-reverse-path False`（argparse 拒收该尾值）。
     ipv4_rp_group = parser.add_mutually_exclusive_group()
@@ -427,6 +439,52 @@ def _run_verify(args: argparse.Namespace) -> int:
 
 def _run_status(args: argparse.Namespace) -> int:
     return _run_interface(args, "fw_verify_interface_status")
+
+
+def _add_counter_delta_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--id", required=True, help="Interface id/name to sample, e.g. GE0_2.")
+    parser.add_argument(
+        "--seconds",
+        type=int,
+        default=5,
+        help="Sampling window in seconds (1-60, default 5).",
+    )
+
+
+def _run_counter_delta(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.interface import (
+        build_interface_counter_delta_dry_run,
+        execute_interface_counter_delta,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        if not ctx.get("verify_tls"):
+            write_warning({"warning_code": "TLS_VERIFY_DISABLED", "message": "Device TLS verification is disabled."}, output_format)
+        session_file = resolve_session_file(ctx.get("session_file"))
+        kwargs = {
+            "base_url": ctx["base_url"],
+            "session_file": session_file,
+            "auth_header": ctx.get("auth_header", "Authorization"),
+            "entry_id": str(getattr(args, "id", "") or ""),
+            "seconds": float(getattr(args, "seconds", 5) or 5),
+            "verify_tls": bool(ctx.get("verify_tls")),
+            "timeout": float(ctx.get("timeout", 10.0)),
+        }
+        if ctx.get("execute"):
+            result = execute_interface_counter_delta(**kwargs)
+        else:
+            result = build_interface_counter_delta_dry_run(**kwargs)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+    except Exception as exc:  # noqa: BLE001 - CLI 边界统一收敛
+        return write_error(CliError("RUNNER_UNKNOWN_ERROR", str(exc)), output_format)
 
 
 def _run_disable(args: argparse.Namespace) -> int:
@@ -745,6 +803,7 @@ def _run_interface(args: argparse.Namespace, op_id: str) -> int:
                     ipv6_address_mode=getattr(args, "ipv6_address_mode", None),
                     ipv6_install_default_route=getattr(args, "ipv6_install_default_route", None),
                     op_id=op_id,
+                    mtu=getattr(args, "mtu", None),
                 )
             payload = validate_interface_payload(payload, op_id=op_id)
 

@@ -1,0 +1,68 @@
+schema_version: "1.1"
+op_id: fw_verify_harunning
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_harunning
+description: Query NGFW HA runtime status through GET /api/v1/harunning.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be haconfig for this operation.
+inputs:
+  session_ref: "<session-ref>"
+  config_domain: haconfig
+side_effect: observation
+returns:
+  status: success
+  data:
+    observed_state_ref: "<harunning-state-ref>"
+    count: 1
+    role: 2
+    role_name: active
+    running_state: 3
+    running_state_name: loadbalance
+    ha_priority: 120
+    preempt: true
+    wtrtime: 1
+    remote_role: 1
+    remote_role_name: standby
+    in_sync: false
+    state_status: valid
+    expires_at: null
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_RESULT_MISSING
+  - STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+    - name: harunning_returns_runtime_status
+      input_ref: "<harunning-query-result-ref>"
+      expected_result: >-
+        the device returns HA runtime status in vals with role (2=active, 1=standby),
+        runningState, haPriority, preempt, wtrtime, remoteRole and sync flags.
+  summary_ref: "<harunning-verification-summary-ref>"
+preconditions:
+  - External orchestration holds a valid session_ref.
+postconditions:
+  - HA runtime status query result and diagnostic references are available to the caller.
+tags:
+  - firewall
+  - capacity
+  - ha
+  - verification
+aliases:
+  - ha-running
+  - ha-status
+since_version: "1.6.0"

@@ -1,0 +1,52 @@
+schema_version: '1.1'
+op_id: fw_verify_loadbalance_policy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_loadbalance_policy
+description: Query load-balance policies through GET /api/v1/loadbalancepolicy.
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be loadbalance for this operation.
+  params:
+    type: json
+    required: false
+    description: Optional {id} device-side filter and {name} client-side substring filter.
+inputs:
+  session_ref: <session-ref>
+  config_domain: loadbalance
+  params:
+    id: lb-example
+side_effect: observation
+returns:
+  status: success
+  data:
+    count: 0
+    vals_ref: <loadbalance-policy-vals-ref>
+    loadbalance_policy_names_ref: <loadbalance-policy-names-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+timeout_ms: 30000
+verification:
+  kind: capacity_domain
+  rules:
+    - name: loadbalance_policy_query_returns_vals
+      input_ref: <loadbalance-policy-query-result-ref>
+      expected_result: the device returns policies in vals with name/mode/interfaces and numeric id.
+  summary_ref: <loadbalance-policy-verification-summary-ref>
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+postconditions:
+  - Load-balance policy contents are available to the caller.
+tags:
+  - firewall
+  - load-balance
+  - verification
+aliases:
+  - loadbalance-policy-verify
+since_version: '1.9.0'

@@ -76,6 +76,17 @@ def _add_transport_args(parser: argparse.ArgumentParser) -> None:
 def build_subtree() -> tuple[CommandSpec, ...]:
     return (
         CommandSpec(
+            name="verify-charon-retransmit",
+            help="Parse IKE retransmission intervals from /trace/log/charon.log over SSH.",
+            description=(
+                "Requires debugconf enabled (system config-debug). Reads the tail of "
+                "/trace/log/charon.log, filters <policy|sid> lines, and returns retransmit "
+                "counts, per-interval milliseconds, giving-up and retry rounds."
+            ),
+            handler=_run_verify_charon_retransmit,
+            add_args=_add_verify_charon_retransmit_args,
+        ),
+        CommandSpec(
             name="verify-system-version",
             help="Verify NGFW system version over SSH/Telnet (cat /appdata/etc/version).",
             description="Read /appdata/etc/version over SSH or Telnet and optionally assert a version string.",
@@ -98,7 +109,7 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         ),
         CommandSpec(
             name="verify-process-state",
-            help="Check vpp/dnsmasq/agent process state over SSH (pgrep).",
+            help="Check vpp/dnsmasq/agent/charon process state over SSH (pgrep).",
             description="pgrep the process command line; a numeric pid means the process is running.",
             handler=_run_verify_process_state,
             add_args=_add_process_args,
@@ -140,10 +151,104 @@ def build_subtree() -> tuple[CommandSpec, ...]:
         ),
         CommandSpec(
             name="kill-process",
-            help="Kill vpp/dnsmasq/agent by pid over SSH (auto-restarts).",
+            help="Kill vpp/dnsmasq/agent/charon by pid over SSH.",
             description="kill -9 <pid>; the device supervisor restarts the process automatically.",
             handler=_run_kill_process,
             add_args=_add_kill_args,
+        ),
+        CommandSpec(
+            name="install-ca-files",
+            help="Place CA cert/key files into demoCA/CAcert and demoCA/localCA over SSH.",
+            description=(
+                "Test-side workaround for certificate-auth cases: uploads a CA certificate (and optional key) "
+                "to /appdata/etc/cert/demoCA/{CAcert,localCA} so the agent/charon can read it by name. "
+                "--remove deletes the same paths. Retire once the product fixes CA import."
+            ),
+            handler=_run_install_ca_files,
+            add_args=_add_install_ca_files_args,
+        ),
+        CommandSpec(
+            name="verify-ip-route",
+            help="Read kernel route table (ip route show <prefix>) over SSH.",
+            description=(
+                "Exposes route_output/via/dev/proto/metric/route_present_int for asserting "
+                "OSPF vs IPsec RRI route coexistence (VPP FIB only shows the dataplane winner)."
+            ),
+            handler=_run_verify_ip_route,
+            add_args=_add_verify_ip_route_args,
+        ),
+        CommandSpec(
+            name="vpp-trace",
+            help="Capture VPP packet trace (node path + L2/L3 decode) over SSH.",
+            description=(
+                "clear trace -> trace add <node> <count> [l3_ip <ip>] -> wait -> show trace. "
+                "Exposes inner_df_present/outer_df_present/esp_present/matched for MTU DF assertions; "
+                "the device's physical ports are owned by VPP DPDK so Linux tcpdump cannot see packets."
+            ),
+            handler=_run_vpp_trace,
+            add_args=_add_vpp_trace_args,
+        ),
+        CommandSpec(
+            name="verify-vpp-route",
+            help="Read VPP FIB/route entries over SSH (vppctl show ip fib).",
+            description=(
+                "Optionally filter by CIDR prefix and assert a substring; exposes "
+                "route_present and blackhole (dpo-drop) flags."
+            ),
+            handler=_run_verify_vpp_route,
+            add_args=_add_vpp_route_args,
+        ),
+        CommandSpec(
+            name="verify-vpp-adj-mtu",
+            help="Read VPP FIB adjacency MTU over SSH (vppctl show ip fib <prefix> detail).",
+            description=(
+                "Exposes adj_mtu_list/adj_mtu_int/adj_mtu_min/adj_mtu_max for PMTUD "
+                "assertions; the only observable PMTU state on this device."
+            ),
+            handler=_run_verify_vpp_adj_mtu,
+            add_args=_add_vpp_adj_mtu_args,
+        ),
+        CommandSpec(
+            name="verify-ipsec-sa-detail",
+            help="Read strongSwan SA details (SPI/protocol/bytes) over SSH.",
+            description=(
+                "Run /opt/dbappsecurity/bin/swanctl --list-sas or --stats and capture the "
+                "text output; optional --ike/--child filters and --keyword assertions."
+            ),
+            handler=_run_verify_ipsec_sa_detail,
+            add_args=_add_ipsec_sa_detail_args,
+        ),
+        CommandSpec(
+            name="terminate-sa",
+            help="Terminate one IKE SA or Child SA via swanctl over SSH.",
+            description=(
+                "Run /opt/dbappsecurity/bin/swanctl --terminate --ike <name> or "
+                "--child <name>; IKE SA is named after the policy and Child SA as "
+                "<policy>-<n>. 2026-11-23 实测可用，用于手动删 SA 类用例。"
+            ),
+            handler=_run_terminate_ipsec_sa,
+            add_args=_add_terminate_sa_args,
+        ),
+        CommandSpec(
+            name="concurrent-policy-write",
+            help="Fire two concurrent IPsec policy writes and classify the final state.",
+            description=(
+                "Baseline-write a policy, then issue two PUTs (A/B) simultaneously and "
+                "read back. Returns success/rejected counts and whether the final config "
+                "matches A, B, or is mixed (partial write). Used by CFG-LIFE-018."
+            ),
+            handler=_run_concurrent_policy_write,
+            add_args=_add_concurrent_policy_write_args,
+        ),
+        CommandSpec(
+            name="verify-etcd-key",
+            help="Read one /vnf-agent/... etcd key over SSH (etcdctl get).",
+            description=(
+                "Query a single vnf-agent etcd key with the device's client certificates; "
+                "optional --expect-substring assertion."
+            ),
+            handler=_run_verify_etcd_key,
+            add_args=_add_etcd_key_args,
         ),
         CommandSpec(
             name="config-dns-diag",
@@ -627,9 +732,9 @@ def _add_process_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--process",
-        choices=("vpp", "dnsmasq", "agent"),
+        choices=("vpp", "dnsmasq", "agent", "charon"),
         required=True,
-        help="Process to inspect: vpp, dnsmasq, or agent.",
+        help="Process to inspect: vpp, dnsmasq, agent, or charon.",
     )
 
 
@@ -643,14 +748,260 @@ def _add_kill_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--process",
-        choices=("vpp", "dnsmasq", "agent"),
+        choices=("vpp", "dnsmasq", "agent", "charon"),
         required=True,
-        help="Process being killed (vpp, dnsmasq, or agent) for context.",
+        help="Process being killed (vpp, dnsmasq, agent, or charon) for context.",
     )
     parser.add_argument(
         "--pid",
         required=True,
-        help="Process id to kill; obtain it via verify-process-state.",
+        help="Process id to kill; obtain it via verify-process-state, or pass 'auto' to "
+             "resolve the first pid by --process name (pgrep) at runtime.",
+    )
+
+
+def _add_install_ca_files_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--username", default="root", help="SSH/Telnet username; defaults to root.")
+    parser.add_argument("--cert-file", help="Local CA certificate file (.crt/.pem) to install.")
+    parser.add_argument("--key-file", default="", help="Optional local CA private key file.")
+    parser.add_argument("--name", help="Target file name in demoCA (defaults to cert-file basename).")
+    parser.add_argument("--remove", action="store_true", default=False, help="Remove the named files instead of installing.")
+
+
+def _run_install_ca_files(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import execute_install_ca_files
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        if transport != "ssh":
+            raise RunnerError("RUNNER_VALIDATION_FAILED", "install-ca-files only supports ssh transport.", {})
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=getattr(args, "host", None),
+            port=getattr(args, "port", None),
+            username=getattr(args, "username", "root"),
+            cert_file=getattr(args, "cert_file", "") or "",
+            key_file=getattr(args, "key_file", "") or "",
+            name=getattr(args, "name", "") or "",
+            remove=bool(getattr(args, "remove", False)),
+            timeout=float(ctx.get("timeout", 30.0)),
+        )
+        if not ctx.get("execute"):
+            result = {
+                "op_id": "fw_install_ca_files",
+                "status": "dry_run",
+                "execute_required": True,
+                "cert_file": common["cert_file"],
+                "key_file": common["key_file"],
+                "name": common["name"] or (common["cert_file"].rsplit("/", 1)[-1] if common["cert_file"] else ""),
+                "remove": common["remove"],
+                "session_file": str(session_file),
+            }
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(
+                getattr(args, "username", None)
+            )
+            result = execute_install_ca_files(credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_ip_route_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--prefix",
+        required=True,
+        help="Route prefix in CIDR form (e.g. 192.168.2.0/24).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the route output (e.g. 'proto ospf').",
+    )
+
+
+def _run_verify_ip_route(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import build_verify_ip_route_dry_run, execute_verify_ip_route
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        prefix = getattr(args, "prefix")
+        expect_substring = getattr(args, "expect_substring", "") or ""
+        if not ctx.get("execute"):
+            result = build_verify_ip_route_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, prefix=prefix,
+                expect_substring=expect_substring, timeout=float(ctx.get("timeout", 30.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(
+                getattr(args, "username", None)
+            )
+            result = execute_verify_ip_route(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                prefix=prefix, expect_substring=expect_substring,
+                timeout=float(ctx.get("timeout", 30.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_vpp_trace_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl runs in the Linux shell).",
+    )
+    parser.add_argument(
+        "--node",
+        default="dpdk-input",
+        choices=("dpdk-input", "af-packet-input"),
+        help="VPP input node to trace (default dpdk-input).",
+    )
+    parser.add_argument("--count", type=int, default=200, help="Trace buffer packet count (default 200).")
+    parser.add_argument("--filter-ip", help="Only trace packets whose src or dst equals this IP (l3_ip filter).")
+    parser.add_argument("--network", help="Only trace packets matching this CIDR (l3_ip filter).")
+    parser.add_argument("--wait-seconds", type=int, default=3, help="Seconds to let traffic accumulate before show trace (default 3).")
+    parser.add_argument("--max-packets", type=int, default=20, help="show trace max N (default 20).")
+    parser.add_argument("--expect-substring", help="Substring that must appear in the trace output.")
+    parser.add_argument("--expect-absent-substring", help="Substring that must NOT appear in the trace output.")
+
+
+def _add_vpp_route_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl runs in the Linux shell).",
+    )
+    parser.add_argument("--prefix", help="Optional CIDR prefix, e.g. 198.18.1.1/32.")
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the output (e.g. dpo-drop); mismatch raises STATE_MISMATCH.",
+    )
+
+
+def _add_vpp_adj_mtu_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl runs in the Linux shell).",
+    )
+    parser.add_argument(
+        "--prefix",
+        help="Optional IPv4 CIDR prefix, e.g. 198.18.1.1/32 (defaults to full FIB detail).",
+    )
+
+
+def _add_ipsec_sa_detail_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (swanctl runs in the Linux shell).",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("list-sas", "stats"),
+        default="list-sas",
+        help="swanctl mode: list-sas (default) or stats.",
+    )
+    parser.add_argument("--ike", help="Filter by IKE SA name (list-sas only).")
+    parser.add_argument("--child", help="Filter by Child SA name (list-sas only).")
+    parser.add_argument(
+        "--keyword",
+        action="append",
+        default=[],
+        help="Expected substring in the swanctl output (repeatable); any missing keyword fails the op.",
+    )
+
+
+def _add_terminate_sa_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (swanctl runs in the Linux shell).",
+    )
+    parser.add_argument("--ike", help="IKE SA name to terminate (policy name).")
+    parser.add_argument("--child", help="Child SA name to terminate (e.g. <policy>-0).")
+
+
+def _add_concurrent_policy_write_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--id", required=True, help="Target IPsec policy id/name.")
+    parser.add_argument("--val-a-json", help="JSON string of write A's val object.")
+    parser.add_argument("--val-a-file", help="Path to a JSON file holding write A's val object.")
+    parser.add_argument("--val-b-json", help="JSON string of write B's val object.")
+    parser.add_argument("--val-b-file", help="Path to a JSON file holding write B's val object.")
+
+
+def _load_json_source(json_text: str | None, file_path: str | None, label: str) -> dict:
+    import json as _json
+
+    if json_text:
+        try:
+            data = _json.loads(json_text)
+        except _json.JSONDecodeError as exc:
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED", f"{label} JSON is invalid.", {"error": str(exc)}
+            ) from exc
+    elif file_path:
+        try:
+            data = _json.loads(open(file_path, "r", encoding="utf-8").read())
+        except Exception as exc:  # noqa: BLE001
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED", f"{label} file could not be read.", {"file": file_path, "error": str(exc)}
+            ) from exc
+    else:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED", f"{label} payload is required.", {"field": label}
+        )
+    if not isinstance(data, dict):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED", f"{label} must be a JSON object.", {"field": label}
+        )
+    return data
+
+
+def _add_etcd_key_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl runs in the Linux shell).",
+    )
+    parser.add_argument(
+        "--key",
+        required=True,
+        help="etcd key, must start with /vnf-agent/ (e.g. /vnf-agent/vpp1/config/vpp/v1/ipsec/<name>).",
+    )
+    parser.add_argument(
+        "--expect-substring",
+        help="Optional substring that must appear in the etcd value; mismatch raises STATE_MISMATCH.",
     )
 
 
@@ -730,7 +1081,7 @@ def _add_dns_diag_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--domain",
         required=True,
-        help="Domain name resolved by the firewall, e.g. www.baidu.com.",
+        help="Domain name or IP resolved/reached by the firewall, e.g. www.baidu.com or 198.18.1.1.",
     )
     parser.add_argument(
         "--mode",
@@ -1005,6 +1356,53 @@ def _run_capture_system_log(args: argparse.Namespace) -> int:
         )
 
 
+def _run_vpp_trace(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_vpp_trace_dry_run,
+        execute_vpp_trace,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            username=username,
+            node=getattr(args, "node", "dpdk-input"),
+            count=int(getattr(args, "count", 200)),
+            filter_ip=getattr(args, "filter_ip", "") or "",
+            network=getattr(args, "network", "") or "",
+            wait_seconds=int(getattr(args, "wait_seconds", 3)),
+            max_packets=int(getattr(args, "max_packets", 20)),
+            expect_substring=getattr(args, "expect_substring", "") or "",
+            expect_absent_substring=getattr(args, "expect_absent_substring", "") or "",
+            timeout=float(ctx.get("timeout", 30.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_vpp_trace_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(
+                getattr(args, "username", None)
+            )
+            result = execute_vpp_trace(credential_env=credential_env, **common)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
 def _run_kill_process(args: argparse.Namespace) -> int:
     from atomic_ops.runner.ssh import (
         build_kill_process_dry_run,
@@ -1048,6 +1446,242 @@ def _run_kill_process(args: argparse.Namespace) -> int:
                 process=process,
                 pid=pid,
                 timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_vpp_route(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_vpp_route_dry_run,
+        execute_verify_vpp_route,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            prefix=getattr(args, "prefix", None),
+            expect_substring=getattr(args, "expect_substring", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_verify_vpp_route_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_vpp_route(**common, username=username, credential_env=credential_env)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_vpp_adj_mtu(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_vpp_adj_mtu_dry_run,
+        execute_verify_vpp_adj_mtu,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=getattr(args, "transport", DEFAULT_TRANSPORT),
+            host=getattr(args, "host", None),
+            port=getattr(args, "port", None),
+            prefix=getattr(args, "prefix", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_verify_vpp_adj_mtu_dry_run(**common)
+        else:
+            username = getattr(args, "username", "root")
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_vpp_adj_mtu(**common, username=username, credential_env=credential_env)
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_ipsec_sa_detail(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_ipsec_sa_detail_dry_run,
+        execute_verify_ipsec_sa_detail,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            mode=getattr(args, "mode", "list-sas"),
+            ike=getattr(args, "ike", None),
+            child=getattr(args, "child", None),
+            keywords=getattr(args, "keyword", None) or None,
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_verify_ipsec_sa_detail_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_ipsec_sa_detail(
+                **common, username=username, credential_env=credential_env
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_concurrent_policy_write(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ipsec_concurrent import (
+        build_concurrent_ipsec_policy_dry_run,
+        execute_concurrent_ipsec_policy_write,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        policy_id = str(getattr(args, "id", "") or "")
+        val_a = _load_json_source(getattr(args, "val_a_json", None), getattr(args, "val_a_file", None), "val_a")
+        val_b = _load_json_source(getattr(args, "val_b_json", None), getattr(args, "val_b_file", None), "val_b")
+        if not ctx.get("execute"):
+            result = build_concurrent_ipsec_policy_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                policy_id=policy_id,
+                val_a=val_a,
+                val_b=val_b,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_concurrent_ipsec_policy_write(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                auth_header=ctx.get("auth_header", "Authorization"),
+                policy_id=policy_id,
+                val_a=val_a,
+                val_b=val_b,
+                verify_tls=bool(ctx.get("verify_tls")),
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_terminate_ipsec_sa(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_terminate_ipsec_sa_dry_run,
+        execute_terminate_ipsec_sa,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            ike=getattr(args, "ike", None),
+            child=getattr(args, "child", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_terminate_ipsec_sa_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_terminate_ipsec_sa(
+                **common, username=username, credential_env=credential_env
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_etcd_key(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_etcd_key_dry_run,
+        execute_verify_etcd_key,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", "root")
+        common = dict(
+            base_url=ctx["base_url"],
+            session_file=session_file,
+            transport=transport,
+            host=host,
+            port=port,
+            key=getattr(args, "key"),
+            expect_substring=getattr(args, "expect_substring", None),
+            timeout=float(ctx.get("timeout", 10.0)),
+        )
+        if not ctx.get("execute"):
+            result = build_verify_etcd_key_dry_run(**common)
+        else:
+            credential_env = getattr(args, "credential_env", None) or _default_credential_env(username)
+            result = execute_verify_etcd_key(
+                **common, username=username, credential_env=credential_env
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
@@ -3539,3 +4173,63 @@ def _run_verify_bond_distribution(args: argparse.Namespace) -> int:
     )
     return _run_bond_query(args, build_verify_bond_distribution_dry_run,
                            execute_verify_bond_distribution)
+
+
+def _add_verify_charon_retransmit_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--policy-name", required=True, help="IPsec policy name; filters lines tagged <policy|sid>.")
+    parser.add_argument("--max-lines", type=int, default=2000, help="tail -n lines from charon.log (default 2000).")
+    parser.add_argument("--since-seconds", type=int, default=300, help="Only parse lines newer than this window (device clock).")
+
+
+def _run_verify_charon_retransmit(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.charon_log import (
+        build_charon_retransmit_dry_run,
+        execute_charon_retransmit,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        policy_name = getattr(args, "policy_name")
+        max_lines = int(getattr(args, "max_lines", 2000))
+        since_seconds = int(getattr(args, "since_seconds", 300))
+        if not ctx.get("execute"):
+            result = build_charon_retransmit_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                policy_name=policy_name,
+                max_lines=max_lines,
+                since_seconds=since_seconds,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None), default="FW_SSH_PASSWORD"
+            )
+            result = execute_charon_retransmit(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                policy_name=policy_name,
+                max_lines=max_lines,
+                since_seconds=since_seconds,
+                timeout=float(ctx.get("timeout", 15.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )

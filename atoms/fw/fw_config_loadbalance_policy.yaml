@@ -1,0 +1,88 @@
+schema_version: '1.1'
+op_id: fw_config_loadbalance_policy
+device_type: fw
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_loadbalance_policy
+description: Create or modify a load-balance policy through POST /api/v1/loadbalancepolicy (upsert keyed by val.name).
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  config_domain:
+    type: string
+    required: true
+    description: Must be loadbalance for this operation.
+  params:
+    type: json
+    required: true
+    description: 'Load-balance policy val object: {name, enable, mode, overloadProtection, sessionHold, linkDetectionParameter, linkDetectionInterval, linkDetectionPkt, interfaces:[{name, bandwidth, weight, priority, threshold}]}. mode: 1=bandwidth, 2=weight, 4=master/backup. Device-verified (2026-11-24): POST is an upsert keyed by val.name; an interface may be referenced by only one policy at a time (otherwise 400 eRequestParam 接口已经被引用).'
+inputs:
+  session_ref: <session-ref>
+  config_domain: loadbalance
+  params:
+    val:
+      name: lb-example
+      enable: true
+      mode: 1
+      overloadProtection: false
+      sessionHold: false
+      linkDetectionParameter: 1
+      linkDetectionInterval: 1
+      linkDetectionPkt: 1
+      interfaces:
+      - name: GE0_1
+        bandwidth: 100
+        weight: 1
+        priority: 1
+        threshold: 90
+      - name: GE0_2
+        bandwidth: 900
+        weight: 1
+        priority: 1
+        threshold: 90
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    loadbalance_policy_name: lb-example
+    count: 1
+    vals_ref: <loadbalance-policy-vals-ref>
+    config_result:
+      status: succeeded
+      config_domain: loadbalance
+      applied_ref: <loadbalance-policy-upsert-result-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - load-balance
+gate:
+  required: true
+  reason: Load-balance policy changes outbound link selection and requires review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - External orchestration holds a valid session_ref or runner session file.
+  - The interfaces in val.interfaces are not referenced by another load-balance policy.
+postconditions:
+  - A follow-up fw_verify_loadbalance_policy confirms the policy was persisted.
+tags:
+  - firewall
+  - load-balance
+  - configuration
+aliases:
+  - loadbalance-policy-config
+since_version: '1.9.0'

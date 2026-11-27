@@ -1,0 +1,97 @@
+schema_version: "1.1"
+op_id: fw_delete_batch_cacert
+device_type: fw
+description: >-
+  Delete trusted (imported) CA certificates through /api/v1/batch with
+  DELETE /api/v1/cert/cacert items. 2026-11-23 实测：受信任 CA 无单条 DELETE，
+  批量接口可正常删除并按 id 生效。
+parameters:
+  session_ref:
+    type: string
+    required: false
+    description: Non-sensitive session reference from an external orchestrator.
+  ids:
+    type: list
+    required: true
+    description: Non-empty list of trusted CA numeric ids to delete.
+  idempotency_key:
+    type: string
+    required: false
+    description: Non-sensitive key used by the external orchestrator for repeatable intent.
+inputs:
+  session_ref: "<session-ref>"
+  ids:
+    - "1"
+side_effect: destructive
+returns:
+  status: success
+  data:
+    batch_result:
+      status: succeeded
+      count: 1
+      success_count: 1
+      failed_count: 0
+      failed: []
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+rollback_strategy:
+  type: restore_snapshot
+  snapshot_required: true
+  required_inputs:
+    - cert_name
+    - full_config
+  notes: Re-import the trusted CA from the source file captured before the delete.
+pre_snapshot:
+  op_id: fw_verify_cacert
+  capture_fields:
+    - id
+    - name
+  notes: Capture the entry id and registered name before the batch delete.
+post_verify:
+  op_id: fw_verify_cacert
+  expected_state: absent
+timeout_ms: 30000
+error_types:
+  - NONE
+  - STATE_INVALID
+  - VALIDATION_FAILED
+  - GATE_MISSING
+  - CONFIG_REJECTED
+  - BATCH_PARTIAL_FAILED
+  - DEVICE_UNREACHABLE
+  - RESOURCE_NOT_FOUND
+  - UNKNOWN_ERROR
+risk:
+  level: high
+  categories:
+    - configuration
+    - certificate
+    - batch_configuration
+    - destructive
+gate:
+  required: true
+  reason: Removing a trusted CA trust anchor requires review.
+  approver_role: change_reviewer
+  evidence_required:
+    - approved_change_record
+    - state_reference
+    - parameter_digest
+preconditions:
+  - The listed trusted CA entries exist and the source certificate file is retained for a possible restore.
+  - Gate evidence exists before this high-risk configuration contract is used.
+postconditions:
+  - Every requested id is gone from the trusted CA list.
+  - Any failed check is reported for manual handling.
+tags:
+  - firewall
+  - cert
+  - ca
+  - trusted
+  - batch
+  - delete
+aliases:
+  - trusted-ca-certificate
+  - cacert-delete
+  - cacert-bulk-delete
+since_version: "2026-11-23"

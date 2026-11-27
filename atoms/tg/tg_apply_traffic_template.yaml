@@ -84,6 +84,14 @@ parameters:
     type: string
     required: false
     description: Optional destination MAC; otherwise derived from learned gateway MAC.
+  pcap:
+    type: string
+    required: false
+    description: >-
+      Stateless pcap replay: pcap basename under the TG avl directory
+      (e.g. ipsec-frag-1400.pcap). Each frame becomes one STL stream and IP
+      fragmentation/DF fields are preserved; l4_sport/l4_dport still drive the
+      receive-side flow filter. Requires trex-api >= 2026-11-17 pcap support.
 returns:
   status: success
   data:

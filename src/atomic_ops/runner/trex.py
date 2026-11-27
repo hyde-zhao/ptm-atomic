@@ -223,7 +223,7 @@ def build_trex_payload(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
             "traffic_mode": params.get("traffic_mode"),
             "rate": params.get("rate"),
         }
-        for optional in ("count", "stream_count", "frame_size", "vlan", "src_ip", "dst_ip", "src_mac", "dst_mac"):
+        for optional in ("count", "stream_count", "frame_size", "vlan", "src_ip", "dst_ip", "src_mac", "dst_mac", "pcap"):
             value = params.get(optional)
             if value is not None:
                 payload[optional] = value

@@ -121,6 +121,11 @@ def _add_verify_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--size", type=int, default=40, help="Paginated query page size.")
     # P2 大批量 verify 缺口：--page-size 开启内部翻页聚合（默认不传行为不变）。
     parser.add_argument("--page-size", type=int, help="Aggregate mode: fetch ALL entries with internal pagination of this page size instead of one oversized query.")
+    # 2026-11-13 RRI/路由断言：设备查询无 dst 过滤参数，以下参数在客户端收敛。
+    # 带任一过滤条件时自动翻页聚合（可配 --page-size 覆盖聚合页大小）。
+    parser.add_argument("--match-dst-network", help="Client-side exact/CIDR match on dst_network (e.g. 198.18.99.0/24).")
+    parser.add_argument("--match-next-hop-addr", help="Client-side exact match on next_hop_addr.")
+    parser.add_argument("--match-id", help="Client-side exact match on route entry id.")
 
 
 def _run_config(args: argparse.Namespace) -> int:
@@ -159,6 +164,18 @@ def _run_static_route(args: argparse.Namespace, op_id: str) -> int:
 
         session_file = resolve_session_file(ctx.get("session_file"))
         route_type = getattr(args, "route_type", "ipv4")
+        # 2026-11-13 RRI/路由断言：客户端过滤条件（设备查询无 dst 参数）。
+        filters: dict[str, str] | None = None
+        if op_id == "fw_verify_static_route":
+            filters = {
+                key: value
+                for key, value in {
+                    "dst_network": getattr(args, "match_dst_network", None),
+                    "next_hop_addr": getattr(args, "match_next_hop_addr", None),
+                    "id": getattr(args, "match_id", None),
+                }.items()
+                if value not in (None, "")
+            } or None
         payload: dict[str, Any] | None
 
         if op_id in {"fw_config_static_route", "fw_update_static_route"}:
@@ -223,6 +240,8 @@ def _run_static_route(args: argparse.Namespace, op_id: str) -> int:
                 route_type=route_type,
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                aggregate_page_size=getattr(args, "page_size", None),
+                filters=filters,
             )
         else:
             result = execute_static_route(
@@ -241,6 +260,7 @@ def _run_static_route(args: argparse.Namespace, op_id: str) -> int:
                 retry_backoff_seconds=float(getattr(args, "retry_backoff", 1.0)),
                 # P2 大批量 verify 缺口：--page-size 聚合模式（默认 None 行为不变）
                 aggregate_page_size=getattr(args, "page_size", None),
+                filters=filters,
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0

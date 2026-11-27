@@ -2705,6 +2705,9 @@ PROCESS_COMMANDS = {
     "watchfrr": 'pgrep -f "^/opt/dbappsecurity/bin/watchfrr"',
     "zebra": 'pgrep -f "^/opt/dbappsecurity/bin/zebra"',
     "staticd": 'pgrep -f "^/opt/dbappsecurity/bin/staticd"',
+    # 2026-11-13 ROB-DEV-003：strongSwan charon 由 IPsec 特性拉起，进程名即 charon；
+    # 该进程是否被 supervisor 拉起需真机确认（用例内先 verify-process-state 再 kill）。
+    "charon": "pgrep -x charon",
 }
 PROCESS_SUCCESS_PATTERN = r"\d+"
 
@@ -2804,6 +2807,14 @@ def execute_verify_process_state(
 
 
 KILL_COMMAND_TEMPLATE = "kill -9 {{pid}}"
+# pid=auto 时按进程名解析实际 pid：设备上的可执行文件名与 --process 取值不完全一致
+# （agent 进程实际是 vpp-agent，且 pgrep -x 在该 busybox 上不可靠，2026-11-20 实测）。
+PROCESS_BINARY_MAP = {
+    "vpp": "vpp",
+    "dnsmasq": "dnsmasq",
+    "charon": "charon",
+    "agent": "vpp-agent",
+}
 # `\z`（串尾）是 PCRE 写法，Python `re` 直到 3.14 才支持，本仓库 requires-python >=3.11，
 # 故用 `\A\Z` 表达同一语义：stdout 必须为空串（kill 成功无输出）。
 KILL_SUCCESS_PATTERN = r"\A\Z"
@@ -2862,7 +2873,47 @@ def execute_kill_process(
     target_port = port if port is not None else _default_port(transport)
     effective_username = username or _username_preview(session_file)
     credential = _read_credential_env(credential_env)
-    command = render_command(KILL_COMMAND_TEMPLATE, {"pid": pid})
+    resolved_pid = str(pid).strip()
+    # 2026-11-20（ROB-DEV-004 TE 化）：--pid auto/0 时按进程名先解析实际 pid。
+    # verify-process-state 目前只回 running=true 不回 pid，用例无法写死动态 pid；
+    # 这里用 pgrep 解析，避免为「杀进程后自愈」用例新增第二条 SSH op。
+    if resolved_pid.lower() in ("auto", "0", ""):
+        if process not in ("vpp", "dnsmasq", "agent", "charon"):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "pid=auto requires a known --process value.",
+                {"process": process},
+            )
+        probe = _run_shell_command(
+            transport=transport,
+            host=target_host,
+            port=target_port,
+            username=effective_username,
+            credential=credential,
+            command=f"pidof {PROCESS_BINARY_MAP.get(process, process)} | head -1",
+            timeout=timeout,
+        )
+        candidates = [line.strip() for line in (probe.stdout or "").splitlines() if line.strip().isdigit()]
+        if not candidates:
+            # pidof 缺失时回退 pgrep -f（只取第一个数字行，避免把命令行回显当 pid）
+            probe = _run_shell_command(
+                transport=transport,
+                host=target_host,
+                port=target_port,
+                username=effective_username,
+                credential=credential,
+                command=f"pgrep -f '/bin/{PROCESS_BINARY_MAP.get(process, process)}' | head -1",
+                timeout=timeout,
+            )
+            candidates = [line.strip() for line in (probe.stdout or "").splitlines() if line.strip().isdigit()]
+        if not candidates:
+            raise RunnerError(
+                "STATE_MISMATCH",
+                "pgrep could not resolve a pid for the target process.",
+                {"op_id": "fw_kill_process", "process": process, "stdout_preview": (probe.stdout or "")[:200]},
+            )
+        resolved_pid = candidates[0]
+    command = render_command(KILL_COMMAND_TEMPLATE, {"pid": resolved_pid})
 
     result = _run_shell_command(
         transport=transport,
@@ -2880,7 +2931,7 @@ def execute_kill_process(
             {
                 "op_id": "fw_kill_process",
                 "process": process,
-                "pid": pid,
+                "pid": resolved_pid,
                 "exit_code": result.exit_code,
                 "stdout_preview": (result.stdout[:200] if result.stdout else ""),
                 "stderr_preview": (result.stderr[:200] if result.stderr else ""),
@@ -2892,7 +2943,7 @@ def execute_kill_process(
         "transport": transport,
         "killed": True,
         "process": process,
-        "pid": pid,
+        "pid": resolved_pid,
         "auto_restart": True,
         "request": {
             "command": command,
@@ -2907,6 +2958,1085 @@ def execute_kill_process(
         },
         "diag_snapshot_ref": "<diag-snapshot-ref>",
     }
+
+
+# ── fw_vpp_trace ─────────────────────────────────────────
+#
+# 2026-11-20（MTU TE 化）：设备物理口由 VPP DPDK 接管，Linux tcpdump 看不到报文；
+# VPP 本机 trace 是唯一可观测通道。`trace add dpdk-input <count> [l3_ip <ip>]` 后
+# `show trace` 会逐包打印节点路径与 L2/L3 头解码（含 flags DONT_FRAGMENT、protocol
+# IPSEC_ESP），据此可断言外层 ESP 的 DF 位与分片标志。
+VPPCTL = "/opt/dbappsecurity/bin/vppctl"
+VPP_TRACE_NODES = ("dpdk-input", "af-packet-input")
+# 形如 "01:52:12:197669 (2026/11/20 14:16:48:555): GE0_1-output"
+_TRACE_NODE_LINE_RE = re.compile(r"^[\d:]+ \(.*?\): (\S+)\s*$", re.MULTILINE)
+# VPP show trace 的 hex dump：每行 16 字节，形如 "00000020: 01012ee500500000..."
+_TRACE_HEX_DUMP_RE = re.compile(r"^([0-9a-fA-F]{8}):\s*((?:[0-9a-fA-F]{2})+)\s*$")
+
+
+def _trace_hex_dumps(text: str) -> list[dict[int, bytes]]:
+    """把 trace 输出里连续的 hex dump 行分组，返回 [{offset: bytes}, ...]。
+
+    VPP 的 hex dump 行之间通常夹一个空行；空行不切断分组，遇到非 hex 的非空行
+    或偏移不连续（新报文的 dump 从 0 重新开始）才切分。
+    """
+    dumps: list[dict[int, bytes]] = []
+    cur: dict[int, bytes] = {}
+    last_off = -16
+
+    def flush() -> None:
+        nonlocal cur, last_off
+        if cur:
+            dumps.append(cur)
+        cur = {}
+        last_off = -16
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = _TRACE_HEX_DUMP_RE.match(stripped)
+        if not m:
+            flush()
+            continue
+        offset = int(m.group(1), 16)
+        try:
+            row = bytes.fromhex(m.group(2))
+        except ValueError:
+            continue
+        # VPP 每行宽度不固定（32 字节/行），按上一行长度判断偏移是否连续。
+        if cur and (offset in cur or offset != last_off + len(cur[last_off])):
+            flush()
+        cur[offset] = row
+        last_off = offset
+    flush()
+    return dumps
+
+
+def _tcp_mss_from_bytes(buf: bytes) -> int | None:
+    """从 Ethernet+IPv4(+VLAN)+TCP 报文中解析 SYN 的 MSS 选项（kind=2,len=4）。"""
+    off = 14
+    if len(buf) < off + 20:
+        return None
+    eth_type = int.from_bytes(buf[12:14], "big")
+    if eth_type in (0x8100, 0x88A8):
+        if len(buf) < 18:
+            return None
+        eth_type = int.from_bytes(buf[16:18], "big")
+        off = 18
+    if eth_type != 0x0800 or len(buf) < off + 20:
+        return None
+    version_ihl = buf[off]
+    if (version_ihl >> 4) != 4:
+        return None
+    ihl = (version_ihl & 0x0F) * 4
+    if buf[off + 9] != 6:  # TCP
+        return None
+    tcp_off = off + ihl
+    if len(buf) < tcp_off + 20:
+        return None
+    data_off = (buf[tcp_off + 12] >> 4) * 4
+    if data_off < 20:
+        return None
+    end = min(len(buf), tcp_off + data_off)
+    i = tcp_off + 20
+    while i < end:
+        kind = buf[i]
+        if kind == 0:  # EOL
+            break
+        if kind == 1:  # NOP
+            i += 1
+            continue
+        if i + 1 >= end:
+            break
+        length = buf[i + 1]
+        if length < 2 or i + length > end:
+            break
+        if kind == 2 and length == 4:
+            return int.from_bytes(buf[i + 2:i + 4], "big")
+        i += length
+    return None
+
+
+def _extract_tcp_mss_values(text: str) -> list[int]:
+    """解析 trace 中所有可识别的 TCP MSS 选项值（按出现顺序，可能重复）。"""
+    values: list[int] = []
+    for dump in _trace_hex_dumps(text):
+        buf = b"".join(dump[offset] for offset in sorted(dump))
+        mss = _tcp_mss_from_bytes(buf)
+        if mss is not None:
+            values.append(mss)
+    return values
+
+
+def _trace_section_has(text: str, node: str, needle: str) -> bool:
+    """判断某个 trace 节点的输出段内是否出现 needle（到下一个节点行/包分隔行为止）。"""
+    matches = list(_TRACE_NODE_LINE_RE.finditer(text))
+    for idx, m in enumerate(matches):
+        if m.group(1) != node:
+            continue
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        if needle in text[m.end():end]:
+            return True
+    return False
+
+
+def build_vpp_trace_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    node: str,
+    count: int,
+    filter_ip: str,
+    network: str,
+    wait_seconds: int,
+    max_packets: int,
+    expect_substring: str,
+    expect_absent_substring: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or _username_preview(session_file)
+    add_cmd = f"{VPPCTL} trace add {node} {count}"
+    if filter_ip:
+        add_cmd += f" l3_ip {filter_ip}"
+    if network:
+        add_cmd += f" l3_ip {network}"
+    return {
+        "op_id": "fw_vpp_trace",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "commands": [
+                f"{VPPCTL} clear trace",
+                add_cmd,
+                f"{VPPCTL} show trace max {max_packets}",
+                f"{VPPCTL} clear trace",
+            ],
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "node": node,
+        "count": count,
+        "filter_ip": filter_ip,
+        "network": network,
+        "wait_seconds": wait_seconds,
+        "max_packets": max_packets,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_vpp_trace(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    node: str,
+    count: int,
+    filter_ip: str,
+    network: str,
+    wait_seconds: int,
+    max_packets: int,
+    expect_substring: str,
+    expect_absent_substring: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if node not in VPP_TRACE_NODES:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Unsupported VPP trace node.",
+            {"node": node, "supported": list(VPP_TRACE_NODES)},
+        )
+    if filter_ip and not re.match(r"^[0-9A-Fa-f:.]+$", filter_ip):
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "filter_ip must be a plain IP address.", {"filter_ip": filter_ip})
+    if network and not re.match(r"^[0-9A-Fa-f:.]+/\d{1,3}$", network):
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "network must be CIDR.", {"network": network})
+
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+
+    def _sh(cmd: str) -> ShellCommandResult:
+        return _run_shell_command(
+            transport=transport, host=target_host, port=target_port,
+            username=effective_username, credential=credential,
+            command=cmd, timeout=timeout,
+        )
+
+    add_cmd = f"{VPPCTL} trace add {node} {count}"
+    if filter_ip:
+        add_cmd += f" l3_ip {filter_ip}"
+    if network:
+        add_cmd += f" l3_ip {network}"
+
+    _sh(f"{VPPCTL} clear trace")
+    added = _sh(add_cmd)
+    if added.exit_code != 0:
+        raise RunnerError(
+            "SHELL_COMMAND_FAILED",
+            "VPP trace add failed.",
+            {"command": add_cmd, "exit_code": added.exit_code,
+             "stdout_preview": (added.stdout or "")[:200], "stderr_preview": (added.stderr or "")[:200]},
+        )
+    if wait_seconds > 0:
+        time.sleep(wait_seconds)
+    shown = _sh(f"{VPPCTL} show trace max {max_packets}")
+    trace_output = (shown.stdout or "") + (shown.stderr or "")
+    # 读完即清缓冲，避免影响后续用例/设备性能（trace 保持开启由设备侧负责）。
+    _sh(f"{VPPCTL} clear trace")
+
+    inner_df = "DONT_FRAGMENT" in trace_output
+    esp = "IPSEC_ESP" in trace_output
+    # 外层节点以 "GE0_x-output" 命名：只统计其中已加密（IPSEC_ESP）的输出段，
+    # 避免把明文转发/ARP 段落误算成外层；段内无 DONT_FRAGMENT 即外层 DF=0。
+    outer_esp_sections = 0
+    outer_df_sections = 0
+    for m in _TRACE_NODE_LINE_RE.finditer(trace_output):
+        if not re.fullmatch(r"GE0_\d+-output", m.group(1)):
+            continue
+        nxt = _TRACE_NODE_LINE_RE.search(trace_output, m.end())
+        end = nxt.start() if nxt else len(trace_output)
+        section = trace_output[m.end():end]
+        if "IPSEC_ESP" not in section:
+            continue
+        outer_esp_sections += 1
+        if "DONT_FRAGMENT" in section:
+            outer_df_sections += 1
+    outer_df = outer_df_sections > 0
+    if inner_df and not outer_df:
+        df_behavior = "clear"
+    elif inner_df and outer_df:
+        df_behavior = "copy"
+    elif not inner_df and not outer_df:
+        df_behavior = "preserve_clear"
+    else:
+        df_behavior = "set"
+    matched = True
+    if expect_substring:
+        matched = expect_substring in trace_output
+    absent_ok = True
+    if expect_absent_substring:
+        absent_ok = expect_absent_substring not in trace_output
+    matched = matched and absent_ok
+
+    tcp_mss_values = _extract_tcp_mss_values(trace_output)
+
+    return {
+        "op_id": "fw_vpp_trace",
+        "status": "success",
+        "transport": transport,
+        "node": node,
+        "filter_ip": filter_ip,
+        "network": network,
+        "trace_output": trace_output,
+        "trace_length": len(trace_output),
+        "packet_count": trace_output.count("Packet "),
+        "inner_df_present": inner_df,
+        "outer_df_present": outer_df,
+        "outer_esp_sections": outer_esp_sections,
+        "df_behavior": df_behavior,
+        "esp_present": esp,
+        "tcp_mss_list": sorted(set(tcp_mss_values)),
+        "tcp_mss_int": tcp_mss_values[0] if tcp_mss_values else 0,
+        "tcp_mss_min": min(tcp_mss_values) if tcp_mss_values else 0,
+        "tcp_mss_max": max(tcp_mss_values) if tcp_mss_values else 0,
+        "tcp_mss_count": len(tcp_mss_values),
+        "matched": matched,
+        "matched_int": 1 if matched else 0,
+        "request": {
+            "commands": [f"{VPPCTL} clear trace", add_cmd, f"{VPPCTL} show trace max {max_packets}"],
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {
+            "exit_code": shown.exit_code,
+            "stdout_ref": "<vpp-trace-output-ref>",
+            "stderr_ref": "<diag-snapshot-ref>",
+        },
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+# ── fw_install_ca_files ──────────────────────────────────
+#
+# 2026-11-21（证书认证 TE 化）：本版本 CA 导入接口（funcType=localCA/CAcert）
+# 报“密钥类型与上传CA证书类型不匹配”，但设备策略/charon 只按文件名从
+# /appdata/etc/cert/demoCA/CAcert 与 demoCA/localCA 读取 CA 材料。为保证证书认证
+# 用例可自动化，提供 SSH 落盘 op 作为测试手段（产品修复导入后应退役）。
+CA_CERT_DIR = "/appdata/etc/cert/demoCA/CAcert"
+CA_LOCAL_DIR = "/appdata/etc/cert/demoCA/localCA"
+
+
+def execute_install_ca_files(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    cert_file: str,
+    key_file: str,
+    name: str,
+    remove: bool,
+    timeout: float,
+) -> dict[str, Any]:
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    if transport != "ssh":
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "install-ca-files only supports ssh transport.", {"transport": transport})
+    try:
+        import paramiko  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RunnerError("RUNNER_SHELL_CONNECT_FAILED", "paramiko is required for SSH transport.",
+                          {"missing_dependency": "paramiko"}, retryable=False) from exc
+
+    cert_name = name or (Path(cert_file).name if cert_file else "")
+    key_name = Path(key_file).name if key_file else ""
+    cert_targets = [f"{CA_LOCAL_DIR}/{cert_name}", f"{CA_CERT_DIR}/{cert_name}"]
+    key_target = f"{CA_LOCAL_DIR}/{key_name}" if key_name else ""
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs: dict[str, Any] = {
+        "hostname": target_host, "port": target_port, "username": effective_username,
+        "timeout": timeout, "allow_agent": False, "look_for_keys": False,
+    }
+    if credential:
+        connect_kwargs["password"] = credential
+    try:
+        client.connect(**connect_kwargs)
+    except Exception as exc:
+        raise RunnerError("RUNNER_SHELL_CONNECT_FAILED", f"SSH connection to {target_host}:{target_port} failed.",
+                          {"error": str(exc)}, retryable=True) from exc
+
+    installed: list[str] = []
+    removed: list[str] = []
+    try:
+        if remove:
+            stem = Path(cert_name).stem
+            paths = cert_targets + [
+                f"{CA_LOCAL_DIR}/{stem}.key",
+                f"{CA_LOCAL_DIR}/{stem}.srl",
+            ]
+            if key_target:
+                paths.append(key_target)
+            cmd = "rm -f " + " ".join(shlex.quote(p) for p in paths)
+            _i, o, e = client.exec_command(cmd, timeout=timeout)
+            o.read(); e.read()
+            removed = paths
+        else:
+            if not cert_file or not Path(cert_file).is_file():
+                raise RunnerError("RUNNER_VALIDATION_FAILED", "CA certificate file not found.", {"cert_file": cert_file})
+            sftp = client.open_sftp()
+            try:
+                for target in cert_targets:
+                    sftp.put(cert_file, target)
+                    installed.append(target)
+                if key_file:
+                    if not Path(key_file).is_file():
+                        raise RunnerError("RUNNER_VALIDATION_FAILED", "CA key file not found.", {"key_file": key_file})
+                    sftp.put(key_file, key_target)
+                    installed.append(key_target)
+            finally:
+                sftp.close()
+            chmod_cert = " ".join(shlex.quote(p) for p in cert_targets)
+            client.exec_command(f"chmod 644 {chmod_cert}", timeout=timeout)[1].read()
+            if key_target:
+                client.exec_command(f"chmod 600 {shlex.quote(key_target)}", timeout=timeout)[1].read()
+    finally:
+        client.close()
+
+    return {
+        "op_id": "fw_install_ca_files",
+        "status": "success",
+        "transport": transport,
+        "name": cert_name,
+        "key_name": key_name,
+        "installed": installed,
+        "removed": removed,
+        "request": {"host": target_host, "port": target_port, "username": effective_username},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+# ── fw_verify_ip_route ───────────────────────────────────
+#
+# 2026-11-20（ROUTE-008 TE 化）：OSPF 学到 / RRI 写入的路由只在内核路由表可见
+# （VPP FIB 只反映数据面），`ip route show <prefix>` 能同时给出 proto/metric/dev，
+# 用于断言「OSPF 路由 ↔ IPsec RRI 路由」的共存与回落行为。
+IP_ROUTE_SUCCESS_PATTERN = r"\A[\s\S]*\Z"
+IP_ROUTE_PREFIX_RE = re.compile(r"^[0-9a-fA-F:.]+/\d{1,3}$")
+
+
+def build_verify_ip_route_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    prefix: str,
+    expect_substring: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_verify_ip_route",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": f"ip route show {prefix}",
+            "host": target_host,
+            "port": target_port,
+            "username": username or _username_preview(session_file),
+        },
+        "prefix": prefix,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ip_route(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    prefix: str,
+    expect_substring: str,
+    timeout: float,
+) -> dict[str, Any]:
+    if not IP_ROUTE_PREFIX_RE.match(prefix or ""):
+        raise RunnerError("RUNNER_VALIDATION_FAILED", "prefix must be IPv4/IPv6 CIDR.", {"prefix": prefix})
+    read_session_file(session_file, expect_base_url=base_url)
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = username or "root"
+    credential = _read_credential_env(credential_env)
+    command = f"ip route show {prefix}"
+    result = _run_shell_command(
+        transport=transport, host=target_host, port=target_port,
+        username=effective_username, credential=credential,
+        command=command, timeout=timeout,
+    )
+    output = (result.stdout or "") + (result.stderr or "")
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    first = lines[0] if lines else ""
+    def _grab(key: str) -> str:
+        m = re.search(rf"\b{key} (\S+)", first)
+        return m.group(1) if m else ""
+    meta = {
+        "route_output": output,
+        "route_present": bool(lines),
+        "route_present_int": 1 if lines else 0,
+        "via": _grab("via"),
+        "dev": _grab("dev"),
+        "proto": _grab("proto"),
+        "metric": _grab("metric"),
+    }
+    matched = True
+    if expect_substring:
+        matched = expect_substring in output
+    meta["matched"] = matched
+    meta["matched_int"] = 1 if matched else 0
+    return {
+        "op_id": "fw_verify_ip_route",
+        "status": "success",
+        "transport": transport,
+        "prefix": prefix,
+        **meta,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+        },
+        "response": {
+            "exit_code": result.exit_code,
+            "stdout_ref": "<ip-route-output-ref>",
+            "stderr_ref": "<diag-snapshot-ref>",
+        },
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+# ── fw_verify_vpp_route ──────────────────────────────────
+
+# 2026-11-13 路由断言：/api/v1/route 不暴露黑洞路由（blackHoleRouter）且无逐条字段，
+# VPP `show ip fib <prefix>` 能看到实际转发条目、pref 与 dpo-drop（黑洞）形态。
+VPP_ROUTE_SUCCESS_PATTERN = r"\A[\s\S]*\Z"
+VPP_ROUTE_PREFIX_RE = re.compile(r"^[0-9A-Fa-f:.]+/\d{1,3}$")
+
+
+def _vpp_route_command(prefix: str | None) -> str:
+    command = "/opt/dbappsecurity/bin/vppctl show ip fib"
+    if prefix:
+        if not VPP_ROUTE_PREFIX_RE.match(prefix):
+            raise RunnerError(
+                "RUNNER_VALIDATION_FAILED",
+                "VPP route prefix must be CIDR notation (e.g. 198.18.1.1/32).",
+                {"field": "prefix", "value": prefix},
+            )
+        command = f"{command} {shlex.quote(prefix)}"
+    return command
+
+
+def build_verify_vpp_route_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    prefix: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = _username_preview(session_file)
+    return {
+        "op_id": "fw_verify_vpp_route",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _vpp_route_command(prefix),
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+            "success_pattern": VPP_ROUTE_SUCCESS_PATTERN,
+        },
+        "prefix": prefix,
+        "expect_substring": expect_substring,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_vpp_route(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    prefix: str | None,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _vpp_route_command(prefix)
+    result = _execute_shell_op(
+        op_id="fw_verify_vpp_route",
+        transport=transport,
+        command=command,
+        success_pattern=VPP_ROUTE_SUCCESS_PATTERN,
+        result_key="route_output",
+        stdout_ref_label="<vpp-route-output-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        credential_env=credential_env,
+        timeout=timeout,
+        username=username or "root",
+    )
+    output = str(result.get("route_output") or "")
+    # `show ip fib <prefix>` 命中时首行必定回显该前缀；只输出 VRF 头说明未命中。
+    route_present = (prefix in output) if prefix else bool(output.strip())
+    result["prefix"] = prefix
+    result["expect_substring"] = expect_substring
+    result["route_present"] = route_present
+    # success_condition 的数值比较排除 bool（True/False 按字符串比不中 "true"），
+    # 故同时提供 0/1 整型字段供用例断言。
+    result["route_present_int"] = 1 if route_present else 0
+    result["matched"] = (expect_substring in output) if expect_substring else route_present
+    # 只有请求的前缀存在时，dpo-drop 才能归因于该前缀；前缀不存在时 vppctl 会
+    # 回落到默认路由 0.0.0.0/0（同样是 dpo-drop），不能据此判黑洞。
+    result["blackhole"] = route_present and "dpo-drop" in output
+    result["blackhole_int"] = 1 if result["blackhole"] else 0
+    if expect_substring and expect_substring not in output:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "VPP route output does not contain the expected substring.",
+            {"op_id": "fw_verify_vpp_route", "prefix": prefix, "expect_substring": expect_substring},
+        )
+    return result
+
+
+# ── fw_verify_vpp_adj_mtu ────────────────────────────────
+#
+# 2026-11-24（PMTUD TE 化）：VPP FIB 明细里单播 adjacency 带 `mtu:<N>`
+# （形如 `[@0]: ipv4 via 198.18.2.1 GE0_1: mtu:1500 ...`），是 PMTUD 是否下调
+# PMTU 的唯一可观测通道；设备无 PMTUD 配置/状态 API。
+
+def _vpp_adj_mtu_command(prefix: str | None) -> str:
+    if not prefix:
+        return f"{VPPCTL} show ip fib detail"
+    if not re.match(r"^[0-9.]+/\d{1,2}$", prefix):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Adjacency MTU prefix must be IPv4 CIDR (e.g. 198.18.1.1/32).",
+            {"field": "prefix", "value": prefix},
+        )
+    return f"{VPPCTL} show ip fib {shlex.quote(prefix)} detail"
+
+
+def build_verify_vpp_adj_mtu_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    prefix: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    return {
+        "op_id": "fw_verify_vpp_adj_mtu",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _vpp_adj_mtu_command(prefix),
+            "host": target_host,
+            "port": target_port,
+            "username": _username_preview(session_file),
+            "success_pattern": VPP_ROUTE_SUCCESS_PATTERN,
+        },
+        "prefix": prefix,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_vpp_adj_mtu(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    prefix: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _vpp_adj_mtu_command(prefix)
+    result = _execute_shell_op(
+        op_id="fw_verify_vpp_adj_mtu",
+        transport=transport,
+        command=command,
+        success_pattern=VPP_ROUTE_SUCCESS_PATTERN,
+        result_key="adj_mtu_output",
+        stdout_ref_label="<vpp-adj-mtu-output-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        credential_env=credential_env,
+        timeout=timeout,
+        username=username or "root",
+    )
+    output = str(result.get("adj_mtu_output") or "")
+    mtu_values = [int(v) for v in re.findall(r"mtu:(\d+)", output)]
+    result["prefix"] = prefix
+    result["prefix_present"] = (prefix in output) if prefix else bool(output.strip())
+    result["prefix_present_int"] = 1 if result["prefix_present"] else 0
+    result["adj_mtu_list"] = sorted(set(mtu_values))
+    result["adj_mtu_min"] = min(mtu_values) if mtu_values else 0
+    result["adj_mtu_max"] = max(mtu_values) if mtu_values else 0
+    result["adj_mtu_int"] = mtu_values[0] if mtu_values else 0
+    result["adj_mtu_count"] = len(mtu_values)
+    result["adj_mtu_output"] = output[:6000]
+    return result
+
+
+# ── fw_verify_ipsec_sa_detail ────────────────────────────
+
+# 2026-11-13 MNT-STAT-005/007：/api/v1/ipsec/ipsecsa 行不返回 SPI 与 protocol，
+# 但 strongSwan charon（本机 5.9.0）的 swanctl 文本输出包含每个 Child SA 的
+# SPI、ESP/AH 协议与 bytes_i/bytes_o。该 op 只读执行 swanctl，供用例断言
+# “SPI 非空/协议为 ESP/逐条字节数”。
+IPSEC_SA_DETAIL_COMMANDS = {
+    "list-sas": "/opt/dbappsecurity/bin/swanctl --list-sas",
+    "stats": "/opt/dbappsecurity/bin/swanctl --stats",
+}
+IPSEC_SA_DETAIL_SUCCESS_PATTERN = r"\A[\s\S]*\Z"
+
+
+def _ipsec_sa_detail_command(mode: str, ike: str | None, child: str | None) -> str:
+    try:
+        base = IPSEC_SA_DETAIL_COMMANDS[mode]
+    except KeyError as exc:
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Unsupported IPsec SA detail mode.",
+            {"mode": mode, "supported": sorted(IPSEC_SA_DETAIL_COMMANDS)},
+        ) from exc
+    parts = [base]
+    if mode == "list-sas":
+        if ike:
+            parts.extend(["--ike", shlex.quote(ike)])
+        if child:
+            parts.extend(["--child", shlex.quote(child)])
+    return " ".join(parts)
+
+
+def build_verify_ipsec_sa_detail_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    mode: str,
+    ike: str | None,
+    child: str | None,
+    keywords: list[str] | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = _username_preview(session_file)
+    return {
+        "op_id": "fw_verify_ipsec_sa_detail",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _ipsec_sa_detail_command(mode, ike, child),
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+            "success_pattern": IPSEC_SA_DETAIL_SUCCESS_PATTERN,
+        },
+        "mode": mode,
+        "ike": ike,
+        "child": child,
+        "keywords": list(keywords) if keywords else [],
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_ipsec_sa_detail(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    mode: str,
+    ike: str | None,
+    child: str | None,
+    keywords: list[str] | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _ipsec_sa_detail_command(mode, ike, child)
+    result = _execute_shell_op(
+        op_id="fw_verify_ipsec_sa_detail",
+        transport=transport,
+        command=command,
+        success_pattern=IPSEC_SA_DETAIL_SUCCESS_PATTERN,
+        result_key="sa_detail_output",
+        stdout_ref_label="<ipsec-sa-detail-output-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        credential_env=credential_env,
+        timeout=timeout,
+        username=username or "root",
+    )
+    output = str(result.get("sa_detail_output") or "")
+    expected = [word for word in (keywords or []) if word]
+    missing = [word for word in expected if word not in output]
+    result["mode"] = mode
+    result["ike"] = ike
+    result["child"] = child
+    result["keywords"] = expected
+    result["matched"] = not missing
+    result["missing_keywords"] = missing
+    # 2026-11-13 MNT-STAT-005/007 + BIZ-FWD-008：swanctl 文本里包含每条 Child SA
+    # 的 SPI、ESP/AH 协议与 in/out 字节/报文数，解析成可直接断言的整型字段。
+    spis = re.findall(r"\b(?:in|out)\s+([0-9a-fA-F]{8})", output)
+    result["spi_count"] = len(spis)
+    result["contains_esp_int"] = 1 if "ESP:" in output else 0
+    result["contains_ah_int"] = 1 if "AH:" in output else 0
+    result["contains_installed_int"] = 1 if "INSTALLED" in output else 0
+    # 2026-11-18 NAT 穿越：swanctl 对 ESP-in-UDP(NAT-T) 显示 "TUNNEL-in-UDP"，
+    # 无 NAT 时为 "TUNNEL, ESP"。提升为整型标志，用例可断言 ==1/==0。
+    result["contains_natt_int"] = 1 if "TUNNEL-in-UDP" in output else 0
+    bytes_in = bytes_out = packets_in = packets_out = 0
+    for direction, _spi, byte_text, packet_text in re.findall(
+        r"\b(in|out)\s+([0-9a-fA-F]{8}),\s*(\d+)\s*bytes,\s*(\d+)\s*packets", output
+    ):
+        if direction == "in":
+            bytes_in += int(byte_text)
+            packets_in += int(packet_text)
+        else:
+            bytes_out += int(byte_text)
+            packets_out += int(packet_text)
+    result["sa_bytes_in_total"] = bytes_in
+    result["sa_bytes_out_total"] = bytes_out
+    result["sa_packets_in_total"] = packets_in
+    result["sa_packets_out_total"] = packets_out
+    # 2026-11-13 生命周期类：swanctl 文本里的 established/installed/expires 秒数，
+    # 用于断言软过期重协商（installed 归零）与硬过期删除（计数/过期时间）。
+    established = [int(v) for v in re.findall(r"established (\d+)s ago", output)]
+    installed = [int(v) for v in re.findall(r"installed (\d+)s ago", output)]
+    expires = [int(v) for v in re.findall(r"expires in (\d+)s", output)]
+    result["ike_sa_count"] = len(re.findall(r"ESTABLISHED, IKE", output))
+    result["child_sa_count"] = len(re.findall(r"INSTALLED, TUNNEL", output))
+    result["ike_established_seconds"] = min(established) if established else None
+    result["child_min_installed_seconds"] = min(installed) if installed else None
+    result["child_max_installed_seconds"] = max(installed) if installed else None
+    result["child_min_expires_seconds"] = min(expires) if expires else None
+    result["first_child_spi"] = spis[0] if spis else None
+    if missing:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "IPsec SA detail output is missing expected keywords.",
+            {"op_id": "fw_verify_ipsec_sa_detail", "missing": missing},
+        )
+    return result
+
+
+# ── fw_terminate_ipsec_sa ────────────────────────────────
+
+# 2026-11-23 手动删 SA：设备存在 strongSwan swanctl（5.9.0），支持
+# `--terminate --ike <名>` / `--terminate --child <名>`。IKE SA 名为策略名，
+# Child SA 名为 `<策略名>-<序号>`（单选择器时为 `<策略名>-0`）。
+IPSEC_TERMINATE_COMMAND = "/opt/dbappsecurity/bin/swanctl --terminate"
+IPSEC_TERMINATE_SUCCESS_PATTERN = r"terminate completed successfully"
+
+
+def _ipsec_terminate_command(ike: str | None, child: str | None) -> str:
+    if bool(ike) == bool(child):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "Exactly one of ike or child must be provided for SA termination.",
+            {"ike": ike, "child": child},
+        )
+    if ike:
+        return f"{IPSEC_TERMINATE_COMMAND} --ike {shlex.quote(ike)}"
+    return f"{IPSEC_TERMINATE_COMMAND} --child {shlex.quote(child)}"
+
+
+def build_terminate_ipsec_sa_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    ike: str | None,
+    child: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = _username_preview(session_file)
+    return {
+        "op_id": "fw_terminate_ipsec_sa",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _ipsec_terminate_command(ike, child),
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+            "success_pattern": IPSEC_TERMINATE_SUCCESS_PATTERN,
+        },
+        "ike": ike,
+        "child": child,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_terminate_ipsec_sa(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    ike: str | None,
+    child: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _ipsec_terminate_command(ike, child)
+    result = _execute_shell_op(
+        op_id="fw_terminate_ipsec_sa",
+        transport=transport,
+        command=command,
+        success_pattern=IPSEC_TERMINATE_SUCCESS_PATTERN,
+        result_key="terminate_output",
+        stdout_ref_label="<ipsec-terminate-output-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        credential_env=credential_env,
+        timeout=timeout,
+        username=username or "root",
+    )
+    output = str(result.get("terminate_output") or "")
+    result["ike"] = ike
+    result["child"] = child
+    result["matched"] = IPSEC_TERMINATE_SUCCESS_PATTERN in output
+    result["terminate_completed_int"] = 1 if result["matched"] else 0
+    # swanctl 在关闭时打印被删的 SA 名/SPI，便于证据留痕。
+    result["closed_ike_count"] = len(re.findall(r"deleting IKE_SA", output))
+    result["closed_child_count"] = len(re.findall(r"closing CHILD_SA", output))
+    if not result["matched"]:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "swanctl terminate did not confirm completion.",
+            {"op_id": "fw_terminate_ipsec_sa", "ike": ike, "child": child},
+        )
+    return result
+
+
+# ── fw_verify_etcd_key ───────────────────────────────────
+
+# 2026-11-13 CFG-LIFE-014：IPsec 策略落 etcd 的一致性此前只能人工 SSH。
+# 该 op 只读查询一个 vnf-agent 键，键名限制在 /vnf-agent/ 前缀与安全字符集内。
+ETCD_KEY_ALLOWED = re.compile(r"^/vnf-agent/[A-Za-z0-9_./=\-]+$")
+ETCD_GET_TEMPLATE = (
+    "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl "
+    "--endpoints=https://127.0.0.1:23790 "
+    "--cacert=/appdata/etc/etcdcerts/ca.pem "
+    "--cert=/appdata/etc/etcdcerts/etcd-client.pem "
+    "--key=/appdata/etc/etcdcerts/etcd-client-key.pem "
+    "get --print-value-only {key}"
+)
+ETCD_GET_SUCCESS_PATTERN = r"\A[\s\S]*\Z"
+
+
+def _etcd_key_command(key: str) -> str:
+    if not ETCD_KEY_ALLOWED.match(key or ""):
+        raise RunnerError(
+            "RUNNER_VALIDATION_FAILED",
+            "etcd key must start with /vnf-agent/ and contain only safe path characters.",
+            {"field": "key", "value": key},
+        )
+    return ETCD_GET_TEMPLATE.format(key=shlex.quote(key))
+
+
+def build_verify_etcd_key_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    key: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    effective_username = _username_preview(session_file)
+    return {
+        "op_id": "fw_verify_etcd_key",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": _etcd_key_command(key),
+            "host": target_host,
+            "port": target_port,
+            "username": effective_username,
+            "success_pattern": ETCD_GET_SUCCESS_PATTERN,
+        },
+        "key": key,
+        "expect_substring": expect_substring,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_etcd_key(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None = None,
+    credential_env: str,
+    key: str,
+    expect_substring: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    command = _etcd_key_command(key)
+    result = _execute_shell_op(
+        op_id="fw_verify_etcd_key",
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_GET_SUCCESS_PATTERN,
+        result_key="etcd_value",
+        stdout_ref_label="<etcd-value-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        credential_env=credential_env,
+        timeout=timeout,
+        username=username or "root",
+    )
+    value = str(result.get("etcd_value") or "")
+    result["key"] = key
+    result["expect_substring"] = expect_substring
+    result["value_present"] = bool(value.strip())
+    result["value_present_int"] = 1 if result["value_present"] else 0
+    result["matched"] = (expect_substring in value) if expect_substring else result["value_present"]
+    result["matched_int"] = 1 if result["matched"] else 0
+    if expect_substring and expect_substring not in value:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            "etcd value does not contain the expected substring.",
+            {"op_id": "fw_verify_etcd_key", "key": key, "expect_substring": expect_substring},
+        )
+    return result
 
 
 # ── fw_config_dns_diag ────────────────────────────────────

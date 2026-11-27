@@ -1,0 +1,100 @@
+schema_version: "1.1"
+op_id: fw_vpp_trace
+device_type: fw
+transport: ssh
+description: >-
+  Capture a VPP packet trace over SSH (clear trace -> trace add -> wait -> show trace).
+  The device's physical ports are owned by VPP DPDK, so Linux tcpdump cannot see
+  packets; VPP's own trace is the only observation channel for the outer ESP header.
+  Exposes inner_df_present / outer_df_present (ESP output sections only) /
+  df_behavior (copy|clear|preserve_clear|set) / esp_present / matched.
+parameters:
+  transport:
+    type: string
+    required: false
+    description: ssh (default) or telnet.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh.
+  credential_env:
+    type: string
+    required: false
+    description: Env var holding the SSH password; defaults to FW_SSH_PASSWORD.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root (vppctl runs in the Linux shell).
+  node:
+    type: string
+    required: false
+    description: VPP input node to trace (dpdk-input default; af-packet-input also accepted).
+  count:
+    type: int
+    required: false
+    description: Trace buffer packet count (default 200).
+  filter_ip:
+    type: string
+    required: false
+    description: Only trace packets whose src or dst equals this IP (l3_ip filter).
+  network:
+    type: string
+    required: false
+    description: Only trace packets matching this CIDR (l3_ip filter).
+  wait_seconds:
+    type: int
+    required: false
+    description: Seconds to let traffic accumulate before show trace (default 3).
+  max_packets:
+    type: int
+    required: false
+    description: show trace max N (default 20).
+  expect_substring:
+    type: string
+    required: false
+    description: Substring that must appear in the trace output.
+  expect_absent_substring:
+    type: string
+    required: false
+    description: Substring that must NOT appear in the trace output.
+inputs:
+  transport: ssh
+  filter_ip: 198.18.0.1
+  wait_seconds: 3
+side_effect: observation
+returns:
+  status: success
+  data:
+    node: dpdk-input
+    filter_ip: 198.18.0.1
+    packet_count: 6
+    inner_df_present: true
+    outer_df_present: false
+    outer_esp_sections: 6
+    df_behavior: clear
+    esp_present: true
+    matched: true
+    matched_int: 1
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+  - NONE
+  - INVALID_PARAM
+  - SHELL_COMMAND_FAILED
+  - DEVICE_UNREACHABLE
+  - TIMEOUT
+tags:
+  - fw
+  - vpp
+  - trace
+  - mtu
+  - df
+since_version: "2026-11-20"

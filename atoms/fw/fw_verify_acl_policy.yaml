@@ -65,6 +65,9 @@ returns:
     acl_policy_id: "<acl-policy-id>"
     acl_policy_ids: "<acl-policy-id-list>"
     count: 0
+    acl_stat_total: 0
+    acl_rows_with_hits: 0
+    acl_stat_max: 0
     full_config: "<acl-policy-full-config-ref>"
     manual_handling_ref: "<manual-handling-ref>"
   error_type: NONE

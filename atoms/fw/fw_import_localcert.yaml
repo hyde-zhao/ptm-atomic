@@ -1,0 +1,110 @@
+schema_version: "1.1"
+op_id: fw_import_localcert
+device_type: fw
+description: >-
+  Import a local certificate: stage the certificate (and PEM private key) via
+  POST /api/v1/upload with module=localcert, register it via PUT /api/v1/cert/upload
+  with funcType=localcert, then look up the numeric cert id.
+parameters:
+  file:
+    type: string
+    required: false
+    description: Certificate file to stage (.crt/.cer/.pem or .pfx/.p12). Required for upload_type=local.
+  key_file:
+    type: string
+    required: false
+    description: Private key file for PEM import (staged separately and must match the certificate).
+  cert_name:
+    type: string
+    required: false
+    description: Registered certificate name; must equal the staged certificate basename. Defaults to the file basename.
+  key_name:
+    type: string
+    required: false
+    description: Registered key name; must equal the staged key basename. Defaults to the key-file basename.
+  cert_type:
+    type: string
+    required: false
+    description: Import container type, pem (default) or pfx.
+  key_type:
+    type: string
+    required: false
+    description: Certificate key algorithm, RSA (default) or SM2. SM2 requires localCertOpt with gmName.
+  enc_file:
+    type: string
+    required: false
+    description: SM2 encryption certificate/PFX file staged separately (localCertOpt.encCertName).
+  enc_key_file:
+    type: string
+    required: false
+    description: SM2 encryption private key file staged separately (localCertOpt.encKeyName).
+  gm_name:
+    type: string
+    required: false
+    description: SM2 display name (localCertOpt.gmName) — the "name" the device requires for SM2 import.
+  enc_pfx_passwd:
+    type: string
+    required: false
+    description: Passphrase of the SM2 encryption PFX (localCertOpt.encPfxPasswd).
+  ca_type:
+    type: string
+    required: false
+    description: localCertOpt.caType (default localCA).
+  ca_name:
+    type: string
+    required: false
+    description: localCertOpt.caName (empty = auto).
+  pfx_passwd:
+    type: string
+    required: false
+    description: PKCS#12 passphrase for pfx import.
+  key_passwd:
+    type: string
+    required: false
+    description: Private-key passphrase, when required.
+  upload_type:
+    type: string
+    required: false
+    description: local (default, stages the file) or http (device fetches url_name).
+  url_name:
+    type: string
+    required: false
+    description: Source URL for upload_type=http.
+inputs:
+  file: D:/cert/ipsec-sample.crt
+  key_file: D:/cert/ipsec-sample.key
+  cert_type: pem
+side_effect: state_mutation
+rollback_strategy:
+  type: inverse_op
+  inverse_op_id: fw_delete_localcert
+  id_source: response
+  id_field: cert_id
+returns:
+  status: success
+  data:
+    cert_name: ipsec-sample.crt
+    key_name: ipsec-sample.key
+    cert_type: pem
+    cert_id: 6
+    staged:
+      - module: localcert
+        file_name: ipsec-sample.crt
+        file_size: 3716
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+tags:
+  - fw
+  - cert
+  - import
+since_version: "2026-11-20"

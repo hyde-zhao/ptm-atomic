@@ -8,9 +8,27 @@ parameters:
     type: string
     required: false
     description: Non-sensitive session reference from an external orchestrator.
+  match_dst_network:
+    type: string
+    required: false
+    description: >-
+      Client-side exact/CIDR match on dst_network. The device GET /api/v1/route
+      only accepts page/size/is_ip6, so this filter is applied after fetching
+      (with automatic pagination when set).
+  match_next_hop_addr:
+    type: string
+    required: false
+    description: Client-side exact match on next_hop_addr.
+  match_id:
+    type: string
+    required: false
+    description: Client-side exact match on route entry id.
 inputs:
   session_ref: "<session-ref>"
   config_domain: static_route
+  match_dst_network: ""
+  match_next_hop_addr: ""
+  match_id: ""
 side_effect: observation
 returns:
   status: success
@@ -20,6 +38,16 @@ returns:
     existence: true
     static_route_id: "<route-id>"
     static_route_ids: "<route-id-list>"
+    matched_ids: "<matched-route-id-list>"
+    matched_count: 0
+    matched_dst_network: "<first-matched-dst-network>"
+    matched_next_hop_addr: "<first-matched-next-hop>"
+    matched_preference: 0
+    matched_weight: 0
+    matched_id: 0
+    route_count: 0
+    route_found: true
+    routes: "<matched-route-rows>"
     count: 0
     full_config: "<static-route-full-config-ref>"
     manual_handling_ref: "<manual-handling-ref>"
@@ -41,6 +69,13 @@ verification:
     - name: static_route_query_returns_all_routes
       input_ref: "<static-route-query-result-ref>"
       expected_result: All static routes are returned with id, dst_network, next_hop_addr, enable, preference, weight, and outgoing_interface.
+    - name: client_side_filter_exposes_matched_routes
+      input_ref: "<static-route-query-result-ref>"
+      expected_result: >-
+        When match_dst_network / match_next_hop_addr / match_id is supplied the
+        envelope carries matched_count, matched_ids, route_found and routes
+        (the matched rows with the seven route fields), so callers can assert
+        RRI route injection or withdrawal without parsing the raw full table.
   summary_ref: "<static-route-verification-summary-ref>"
 preconditions:
   - External orchestration holds a valid session_ref.

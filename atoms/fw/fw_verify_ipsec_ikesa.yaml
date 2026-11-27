@@ -30,6 +30,8 @@ returns:
     full_config_ref: <ipsec-ikesa-full-config-ref>
     vals_ref: <ipsec-ikesa-vals-ref>
     count: 0
+    row_count: 0
+    state_counts: "<state-to-count-map>"
     state_status: valid
     expires_at: null
   error_type: NONE

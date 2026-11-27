@@ -1,0 +1,82 @@
+schema_version: "1.1"
+op_id: fw_import_localca
+device_type: fw
+description: >-
+  Import a CA certificate: stage it via POST /api/v1/upload with
+  module=localcacert (funcType=localCA) or module=cacert (funcType=CAcert),
+  register it via PUT /api/v1/cert/upload, then look up the numeric CA id.
+  2026-11-23 实测：CA 不能用 module=localcert 暂存（会报“本地CA证书密钥类型与上传
+  CA证书类型不匹配”）。
+parameters:
+  file:
+    type: string
+    required: false
+    description: CA certificate file to stage (.crt/.pem). Required for upload_type=local.
+  key_file:
+    type: string
+    required: false
+    description: Local CA private key file (staged separately, optional).
+  cert_name:
+    type: string
+    required: false
+    description: Registered CA name; must equal the staged certificate basename. Defaults to the file basename.
+  key_name:
+    type: string
+    required: false
+    description: Registered key name; must equal the staged key basename. Defaults to the key-file basename.
+  func_type:
+    type: string
+    required: false
+    description: localCA (default, staging module=localcacert) or CAcert trusted CA (module=cacert).
+  key_type:
+    type: string
+    required: false
+    description: CA key algorithm, RSA (default) or SM2.
+  upload_type:
+    type: string
+    required: false
+    description: local (default, stages the file) or http (device fetches url_name).
+  url_name:
+    type: string
+    required: false
+    description: Source URL for upload_type=http.
+inputs:
+  file: D:/cert/demo2-ca.crt
+  key_file: D:/cert/demo2-ca.key
+  func_type: localCA
+side_effect: state_mutation
+rollback_strategy:
+  type: inverse_op
+  inverse_op_id: fw_delete_batch_localcacert
+  id_source: response
+  id_field: ca_id
+returns:
+  status: success
+  data:
+    func_type: localCA
+    ca_name: demo2-ca.crt
+    key_name: demo2-ca.key
+    ca_id: 2
+    registered_name: demo2-ca.crt
+    staged:
+      - module: localcacert
+        file_name: demo2-ca.crt
+        file_size: 1220
+  error_type: NONE
+  diag_snapshot_ref: "<diag-snapshot-ref>"
+idempotent: false
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 60000
+error_types:
+  - NONE
+  - VALIDATION_FAILED
+  - CONFIG_REJECTED
+  - DEVICE_UNREACHABLE
+  - UNKNOWN_ERROR
+tags:
+  - fw
+  - cert
+  - import
+  - ca
+since_version: "2026-11-23"

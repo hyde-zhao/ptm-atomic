@@ -78,6 +78,7 @@ def _add_export_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-id", action="append", default=[], help="Optional data id value. May be repeated.")
     parser.add_argument("--poll-timeout-ms", type=int, default=60000, help="Download task poll timeout in milliseconds.")
     parser.add_argument("--poll-interval-ms", type=int, default=2000, help="Download task poll interval in milliseconds.")
+    parser.add_argument("--expect-substring", help="Optional substring expected inside the exported file (plain/tgz/zip); mismatch raises STATE_MISMATCH.")
     parser.add_argument("--payload-file", help="Path to a complete JSON request payload for the download handle step.")
     parser.add_argument("--payload-json", help="Complete JSON request payload for the download handle step.")
 
@@ -118,6 +119,7 @@ def _run_export(args: argparse.Namespace) -> int:
                 poll_interval_ms=int(getattr(args, "poll_interval_ms", 2000)),
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=getattr(args, "expect_substring", None),
             )
         else:
             result = execute_export_file(
@@ -131,6 +133,7 @@ def _run_export(args: argparse.Namespace) -> int:
                 poll_interval_ms=int(getattr(args, "poll_interval_ms", 2000)),
                 verify_tls=bool(ctx.get("verify_tls")),
                 timeout=float(ctx.get("timeout", 10.0)),
+                expect_substring=getattr(args, "expect_substring", None),
             )
         _write_output(_to_run_envelope(result), output_format)
         return 0
