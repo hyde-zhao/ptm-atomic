@@ -1,0 +1,82 @@
+schema_version: '1.1'
+op_id: fw_config_frr_daemon
+device_type: fw
+transport: ssh
+description: Enable/disable an frr daemon via /appdata/etc/frr/daemons + frrinit restart (destructive).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_frr_daemon
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Defaults to base_url host.
+  port:
+    type: int
+    required: false
+    description: Defaults to 22/23.
+  username:
+    type: string
+    required: false
+    description: Defaults to root.
+  credential_env:
+    type: string
+    required: false
+    description: Defaults to FW_SSH_PASSWORD (root ops).
+  daemon:
+    type: string
+    required: true
+    description: ripd | bgpd | ospfd.
+  enable:
+    type: boolean
+    required: true
+    description: true=enable, false=disable.
+inputs:
+  transport: ssh
+  host: ''
+  port: 22
+  username: root
+  credential_env: ''
+  daemon: ''
+  enable: false
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    show_raw: <show-raw-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+dry_run_supported: true
+risk_level: high
+timeout_ms: 30000
+error_types:
+- NONE
+- VALIDATION_FAILED
+- RUNNER_SHELL_CONNECT_FAILED
+- RUNNER_SHELL_COMMAND_TIMEOUT
+- STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+  - name: daemon_membership
+    input_ref: <show-raw-ref>
+    expected_result: show daemons membership matches the enable flag.
+  summary_ref: <fw_config_frr_daemon-summary-ref>
+preconditions:
+- Device SSH reachable; root credential available.
+- Operator is aware frr restart transiently rebuilds the routing table.
+postconditions:
+- Daemon flag persisted in daemons file; frr restarted accordingly.
+tags:
+- firewall
+- subinterface
+- frr
+- daemon
+- configuration
+- cli
+aliases:
+- frr-daemon
+since_version: 1.4.0

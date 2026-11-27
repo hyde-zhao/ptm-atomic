@@ -1,0 +1,81 @@
+schema_version: '1.1'
+op_id: fw_verify_frr_route
+device_type: fw
+transport: ssh
+description: Verify a zebra route via vtysh (show ip route <network>; present/absent).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_frr_route
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Defaults to base_url host.
+  port:
+    type: int
+    required: false
+    description: Defaults to 22/23.
+  username:
+    type: string
+    required: false
+    description: Defaults to root.
+  credential_env:
+    type: string
+    required: false
+    description: Defaults to FW_SSH_PASSWORD.
+  network:
+    type: string
+    required: true
+    description: IPv4 prefix to look up.
+  expect:
+    type: string
+    required: true
+    description: present | absent.
+inputs:
+  transport: ssh
+  host: ''
+  port: 22
+  username: root
+  credential_env: ''
+  network: ''
+  expect: ''
+side_effect: observation
+returns:
+  status: success
+  data:
+    show_raw: <show-raw-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+- NONE
+- VALIDATION_FAILED
+- RUNNER_SHELL_CONNECT_FAILED
+- RUNNER_SHELL_COMMAND_TIMEOUT
+- STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+  - name: route_presence
+    input_ref: <show-raw-ref>
+    expected_result: zebra show ip route presence/absence matches expect.
+  summary_ref: <fw_verify_frr_route-summary-ref>
+preconditions:
+- Device SSH reachable; root credential available.
+postconditions:
+- Query output captured; nothing written to the device.
+tags:
+- firewall
+- subinterface
+- frr
+- zebra
+- verification
+- cli
+aliases:
+- frr-route
+since_version: 1.4.0

@@ -1,0 +1,73 @@
+schema_version: '1.1'
+op_id: fw_config_tcp_mss
+device_type: fw
+transport: ssh
+description: Configure TCP MSS clamping via the tgfw-cli interactive shell (set tcp-mss <100-1460>|disable).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_tcp_mss
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  credential_env:
+    type: string
+    required: false
+    description: Name of the environment variable holding the TGFW CLI (admin) credential; defaults to FW_WEB_PASSWORD.
+  mss_value:
+    type: string
+    required: true
+    description: MSS value 100-1460, or the literal 'disable' to turn clamping off.
+inputs:
+  transport: ssh
+  host: ''
+  port: 22
+  credential_env: ''
+  mss_value: ''
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    cli_raw: <cli-raw-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+- NONE
+- VALIDATION_FAILED
+- RUNNER_SHELL_CONNECT_FAILED
+- RUNNER_SHELL_COMMAND_TIMEOUT
+- STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+  - name: no_error_markers
+    input_ref: <cli-raw-ref>
+    expected_result: TGFW CLI output contains no error markers.
+  summary_ref: <tcp-mss-config-summary-ref>
+preconditions:
+- Device management SSH service is reachable.
+- A valid admin credential is available via the runner credential env var.
+- The tgfw-cli prompt (DAS-TGFW>) is reachable with the admin credential.
+postconditions:
+- TCP MSS clamp state changed per mss_value; session closed cleanly.
+tags:
+- firewall
+- subinterface
+- tcp-mss
+- tgfw-cli
+- configuration
+- cli
+aliases:
+- tcp-mss-config
+since_version: 1.4.0

@@ -322,6 +322,20 @@ IPLINK_STATUS_ETCD_TEMPLATE = _IPLINK_STATUS_PREFIX + "/vnf-agent/vpp1/config/vp
 LINKGROUP_STATUS_ETCD_TEMPLATE = _IPLINK_STATUS_PREFIX + "/vnf-agent/vpp1/config/vpp/iplink/v1/status/linkgroup/{name}/{state}"
 ETCD_CONFIG_SUCCESS_PATTERN = r"\S+"
 
+# 子接口 etcd 配置校验（子接口特性 2026-10-23，仿 iplink etcd 模式：同一 etcdctl 前缀，
+# key 换成接口配置路径）。老用例口径：etcd 查询 /vnf-agent/vpp1/config/vpp/v2/interfaces/<接口名>
+# 与下发一致。注意与 BVI 模板（interfaces/bvi{{id}}）的区别：此处 name 为完整接口名（如 GE2_1.2）。
+SUBINTERFACE_ETCD_COMMAND_TEMPLATE = _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/v2/interfaces/{{name}}"
+
+# 子接口 VPP show 校验：vppctl show interface <name>（非交互 SSH 的 PATH 不含
+# /opt/dbappsecurity/bin，与 bridge-domain/iplink 同用绝对路径）。
+# ⚠️ 成功判定不能用 \S+：vppctl 对不存在的接口把 "show interface: unknown input"
+# 打到 **stdout** 且 exit=0，\S+ 会误判成功；且真机实测 exit_code 在 SSH 通道下
+# 不可靠（存在 → -1，不存在 → 0）。故 execute_verify_subinterface_vpp 改用
+# _shell_output_succeeded：exit ∈ {0, -1} + 模式锚定「接口名出现在输出行首」。
+SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE = "/opt/dbappsecurity/bin/vppctl show interface {{name}}"
+SUBINTERFACE_VPP_SUCCESS_PATTERN = r"\S+"
+
 
 NAT_SNAT_ETCD_COMMAND_TEMPLATE = (
     _IPLINK_ETCD_PREFIX + "/vnf-agent/vpp1/config/vpp/nat/v2/snat44/{{id}}"
@@ -878,6 +892,7 @@ def _execute_shell_op(
     timeout: float,
     username: str | None = None,
     acceptable_exit_codes: set[int] | None = None,
+    success_pattern_override: str | None = None,
 ) -> dict[str, Any]:
     """Shared shell executor for read-only atoms over SSH or Telnet.
 
@@ -886,6 +901,9 @@ def _execute_shell_op(
     under ``result[result_key]`` —— 与 dry-run 构造同形的**顶层**键。
     ``username`` overrides the session-file username (e.g. root for vppctl);
     None falls back to the session file.
+    ``acceptable_exit_codes`` 放宽退出码判定（默认 {0}）；``-1`` 是 paramiko
+    通道未回传退出状态的常态（如 vppctl 真实查询），此时以 stdout 模式为准。
+    ``success_pattern_override`` 允许调用方按参数构造模式（如按接口名锚定）。
 
     注意：调用方 run_cli 出口 ``_to_run_envelope`` 会把 payload 剩余字段整体
     包进 ``envelope["data"]``，本函数若再自建一层 ``"data"``，对外就变成
@@ -923,6 +941,7 @@ def _execute_shell_op(
             time.sleep(0.5)
             attempts += 1
 
+    pattern = success_pattern_override if success_pattern_override else success_pattern
     while attempts < _SHELL_READ_ATTEMPTS and (
         not result.stdout.strip() or _shell_output_failed(result)
     ):
@@ -954,11 +973,11 @@ def _execute_shell_op(
     success = (
         _shell_output_succeeded(
             result,
-            success_pattern,
+            pattern,
             acceptable_exit_codes=acceptable_exit_codes,
         )
         if acceptable_exit_codes is not None
-        else evaluate_success(result, success_pattern)
+        else evaluate_success(result, pattern)
     )
     if not success:
         raise RunnerError(
@@ -1245,6 +1264,22 @@ def execute_check_bridge_domain(
 
 TGFW_CLI_PROMPT = "DAS-TGFW>"
 L2FIB_COMMAND = "show l2fib all"
+# TCP MSS 钳制（子接口特性 2026-10-26）：
+# - 配置通道 = TGFW CLI（admin SSH 登录即落 DAS-TGFW>）：`set tcp-mss <100-1460>|disable`
+#   （CLI 参数校验原话「必须在100到1460之间或disable」；vppctl 侧无任何 set 命令，实测）
+# - 查询通道 = root vppctl `show tcp mss`（输出 "mss disabled" / 使能后的状态行）
+TCP_MSS_SHOW_COMMAND = "/opt/dbappsecurity/bin/vppctl show tcp mss"
+# frr 动态路由（子接口特性 2026-10-26 RIP/BGP）：
+# 守护进程开关 = /appdata/etc/frr/daemons（ripd=no 等）+ frrinit.sh restart（破坏性：
+# zebra/staticd 同重启、路由表重建瞬断）；vtysh 配置仅写 running（不 write memory，
+# daemon 关闭/重启即自然清空）。实测 ripd/bgpd 二进制在 /opt/dbappsecurity/bin/。
+FRR_BIN = "/opt/dbappsecurity/bin"
+FRR_DAEMONS_FILE = "/appdata/etc/frr/daemons"
+FRR_INIT = "/opt/dbappsecurity/bin/frrinit.sh"
+FRR_VTYSH = "/opt/dbappsecurity/bin/vtysh"
+FRR_ERROR_MARKERS = ("Unknown command", "No such command", "% ", "Configuration file empty")
+TCP_MSS_SHOW_SUCCESS_PATTERN = r"(?m)^mss"
+TCP_MSS_ERROR_MARKERS = ("输入参数无效", "Could not find", "command not found", "unknown input")
 L2FIB_SUCCESS_PATTERN = r"(L2FIB total/learned entries|no l2fib entries)"
 
 # L2FIB 表头列名到结构化字段名的映射，按表头出现顺序排列。
@@ -1754,6 +1789,341 @@ def execute_verify_l2fib(
         },
         "diag_snapshot_ref": "<diag-snapshot-ref>",
     }
+
+
+
+
+# ── fw_config_tcp_mss / fw_verify_tcp_mss（子接口特性 2026-10-26）──
+
+
+def build_config_tcp_mss_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    mss_value: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = f"set tcp-mss {mss_value}"
+    return {
+        "op_id": "fw_config_tcp_mss",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "channel": "tgfw-cli (admin 登录即落 DAS-TGFW>)",
+            "success_check": "输出不含错误标记（输入参数无效/unknown input 等）",
+        },
+        "mss_value": mss_value,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_config_tcp_mss(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    credential_env: str,
+    mss_value: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """TGFW CLI 配置 TCP MSS：admin 登录即落 DAS-TGFW>，发 `set tcp-mss <值>`。
+
+    成功判定：命令输出不含错误标记（CLI 对非法参数回显「输入参数无效: ...」，
+    对未知命令回显「Could not find the command」）。"""
+    command = f"set tcp-mss {mss_value}"
+    result = _run_cli_session_command(
+        transport=transport,
+        host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=_username_from_session(read_session_file(session_file, expect_base_url=base_url)),
+        credential=_read_credential_env(credential_env),
+        command=command,
+        prompt=TGFW_CLI_PROMPT,
+        timeout=timeout,
+    )
+    hits = [mk for mk in TCP_MSS_ERROR_MARKERS if mk in (result.stdout or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"TGFW CLI set tcp-mss output contains error markers: {hits}.",
+            {
+                "op_id": "fw_config_tcp_mss",
+                "transport": transport,
+                "command": command,
+                "stdout_preview": repr((result.stdout or "")[:300]),
+            },
+        )
+    return {
+        "op_id": "fw_config_tcp_mss",
+        "status": "success",
+        "transport": transport,
+        "cli_raw": result.stdout,
+        "request": {"command": command, "channel": "tgfw-cli"},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<cli-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_verify_tcp_mss_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    expect: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    pattern = _tcp_mss_pattern(expect)
+    return {
+        "op_id": "fw_verify_tcp_mss",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": TCP_MSS_SHOW_COMMAND,
+            "host": target_host,
+            "port": target_port,
+            "success_pattern": pattern,
+            "acceptable_exit_codes": [0, -1],
+        },
+        "expect": expect,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def _tcp_mss_pattern(expect: str | None) -> str:
+    if expect == "disabled":
+        return r"(?m)^mss disabled"
+    if expect == "enabled":
+        return r"(?m)^mss\s+(?!disabled)"
+    return TCP_MSS_SHOW_SUCCESS_PATTERN
+
+
+def execute_verify_tcp_mss(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    expect: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """root vppctl 查询 MSS 钳制状态（show tcp mss -> "mss disabled"/使能态）。"""
+    return _execute_shell_op(
+        op_id="fw_verify_tcp_mss",
+        transport=transport,
+        command=TCP_MSS_SHOW_COMMAND,
+        success_pattern=TCP_MSS_SHOW_SUCCESS_PATTERN,
+        result_key="show_raw",
+        stdout_ref_label="<show-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+        success_pattern_override=_tcp_mss_pattern(expect),
+    )
+
+
+# ── frr 动态路由三 op（RIP/BGP）──────────────────────────
+
+
+def _frr_daemon_chain(daemon: str, enable: bool) -> str:
+    """sed daemons 开关 + frr 重启 + show daemons（单命令链，输出供成员判定）。"""
+    flag = "yes" if enable else "no"
+    return (
+        f"sed -i 's/^{daemon}=.*/{daemon}={flag}/' {FRR_DAEMONS_FILE} "
+        f"&& {FRR_INIT} restart >/dev/null 2>&1; sleep 3; "
+        f"{FRR_VTYSH} -c 'show daemons'"
+    )
+
+
+def build_config_frr_daemon_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, daemon: str, enable: bool, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = _frr_daemon_chain(daemon, enable)
+    return {
+        "op_id": "fw_config_frr_daemon", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": command, "host": target_host, "port": target_port,
+                    "username": "root",
+                    "success_check": f"show daemons 输出 {'含' if enable else '不含'} {daemon}"},
+        "daemon": daemon, "enable": enable,
+        "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_config_frr_daemon(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    daemon: str, enable: bool, timeout: float,
+) -> dict[str, Any]:
+    """root：改 daemons 开关 + 重启 frr + show daemons 成员判定。
+
+    成功判定：show daemons 输出（空格分隔守护进程名单）含/不含目标 daemon。
+    ⚠ destructive：frr 全量重启、路由表重建瞬断；daemons 为持久文件（重启后仍生效）。"""
+    command = _frr_daemon_chain(daemon, enable)
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    tokens = set((result.stdout or "").split())
+    hit = daemon in tokens
+    if hit != bool(enable):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr show daemons {'missing' if enable else 'still contains'} {daemon!r} after restart.",
+            {"op_id": "fw_config_frr_daemon", "transport": transport,
+             "stdout_preview": repr((result.stdout or "")[:200]),
+             "stderr_preview": repr((result.stderr or "")[:200])},
+        )
+    hits = [mk for mk in FRR_ERROR_MARKERS if mk in (result.stdout or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr daemon chain output contains error markers: {hits}.",
+            {"op_id": "fw_config_frr_daemon", "command": command,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_config_frr_daemon", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def build_config_frr_command_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, commands: str, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    argv = " ".join(f"-c {shlex.quote(c)}" for c in commands.split(";") if c.strip())
+    return {
+        "op_id": "fw_config_frr_command", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": f"{FRR_VTYSH} {argv}", "host": target_host,
+                    "port": target_port, "username": "root",
+                    "success_check": "输出不含 frr 错误标记（Unknown command 等）"},
+        "commands": commands, "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_config_frr_command(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    commands: str, timeout: float,
+) -> dict[str, Any]:
+    """root vtysh 一次性配置/查询通道：commands 以分号分隔，逐段转义为 -c 参数。
+
+    仅写 running config（不 write memory）——daemon 关闭/重启即自然清空。"""
+    argv = " ".join(f"-c {shlex.quote(c)}" for c in commands.split(";") if c.strip())
+    command = f"{FRR_VTYSH} {argv}"
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    hits = [mk for mk in FRR_ERROR_MARKERS if mk in (result.stdout or "") + (result.stderr or "")]
+    if hits:
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"frr vtysh output contains error markers: {hits}.",
+            {"op_id": "fw_config_frr_command", "command": command,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_config_frr_command", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
+
+def _frr_route_present(stdout: str, network: str) -> bool:
+    """zebra show ip route 输出行首协议码（R/B/O 等）+ 目的网段判存在。"""
+    pat = re.compile(r"(?m)^[A-Z]>\*?\s+" + re.escape(network) + r"")
+    return bool(pat.search(stdout or ""))
+
+
+def build_verify_frr_route_dry_run(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, network: str, expect: str, timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    command = f"{FRR_VTYSH} -c 'show ip route {network}'"
+    return {
+        "op_id": "fw_verify_frr_route", "status": "dry_run", "execute_required": True,
+        "transport": transport,
+        "request": {"command": command, "host": target_host, "port": target_port,
+                    "username": "root",
+                    "success_check": f"路由表 {'含' if expect == 'present' else '不含'} {network}"},
+        "network": network, "expect": expect,
+        "session_file": str(session_file), "timeout": timeout,
+    }
+
+
+def execute_verify_frr_route(
+    *, base_url: str, session_file: Path, transport: str, host: str | None,
+    port: int | None, username: str | None, credential_env: str,
+    network: str, expect: str, timeout: float,
+) -> dict[str, Any]:
+    """root vtysh 查 zebra 路由表：show ip route <network>，presence/absent 判定。"""
+    command = f"{FRR_VTYSH} -c 'show ip route {network}'"
+    result = _run_shell_command(
+        transport=transport, host=_resolve_host(explicit_host=host, base_url=base_url),
+        port=port if port is not None else _default_port(transport),
+        username=username or "root", credential=_read_credential_env(credential_env),
+        command=command, timeout=timeout,
+    )
+    present = _frr_route_present(result.stdout, network)
+    if present != (expect == "present"):
+        raise RunnerError(
+            "STATE_MISMATCH",
+            f"zebra route {network!r} {'not found' if expect == 'present' else 'still present'}.",
+            {"op_id": "fw_verify_frr_route", "transport": transport,
+             "stdout_preview": repr((result.stdout or "")[:300])},
+        )
+    return {
+        "op_id": "fw_verify_frr_route", "status": "success", "transport": transport,
+        "show_raw": result.stdout,
+        "request": {"command": command, "host": _resolve_host(explicit_host=host, base_url=base_url)},
+        "response": {"exit_code": result.exit_code, "stdout_ref": "<show-raw-ref>"},
+        "diag_snapshot_ref": "<diag-snapshot-ref>",
+    }
+
 
 
 # ── bridge-domain MAC ageing (fw_config/fw_verify_bridge_domain_mac_age) ──
@@ -3997,6 +4367,146 @@ def execute_verify_iplink_etcd(
         username=username,
         credential_env=credential_env,
         timeout=timeout,
+    )
+
+
+# ── fw_check_subinterface_config ──────────────────────────
+
+
+def build_check_subinterface_config_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(SUBINTERFACE_ETCD_COMMAND_TEMPLATE, {"name": name})
+    return {
+        "op_id": "fw_check_subinterface_config",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": ETCD_CONFIG_SUCCESS_PATTERN,
+        },
+        "name": name,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_check_subinterface_config(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(SUBINTERFACE_ETCD_COMMAND_TEMPLATE, {"name": name})
+    return _execute_shell_op(
+        op_id="fw_check_subinterface_config",
+        transport=transport,
+        command=command,
+        success_pattern=ETCD_CONFIG_SUCCESS_PATTERN,
+        result_key="config_raw",
+        stdout_ref_label="<config-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+    )
+
+
+# ── fw_verify_subinterface_vpp ──────────────────────────
+
+
+def build_verify_subinterface_vpp_dry_run(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    target_host = _resolve_host(explicit_host=host, base_url=base_url)
+    target_port = port if port is not None else _default_port(transport)
+    resolved_username = username if username else _username_preview(session_file)
+    command = render_command(SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE, {"name": name})
+    return {
+        "op_id": "fw_verify_subinterface_vpp",
+        "status": "dry_run",
+        "execute_required": True,
+        "transport": transport,
+        "request": {
+            "command": command,
+            "host": target_host,
+            "port": target_port,
+            "username": resolved_username,
+            "success_pattern": r"(?m)^\s*" + re.escape(name) + r"\s",
+            "acceptable_exit_codes": [0, -1],
+        },
+        "name": name,
+        "session_file": str(session_file),
+        "timeout": timeout,
+    }
+
+
+def execute_verify_subinterface_vpp(
+    *,
+    base_url: str,
+    session_file: Path,
+    transport: str,
+    host: str | None,
+    port: int | None,
+    username: str | None,
+    credential_env: str,
+    name: str,
+    timeout: float,
+) -> dict[str, Any]:
+    command = render_command(SUBINTERFACE_VPP_SHOW_COMMAND_TEMPLATE, {"name": name})
+    # 成功判定锚定「接口名出现在输出行首」：vppctl 对不存在的接口把 unknown input
+    # 错误打到 stdout 且 exit=0（2026-10-26 dut1 实测），\S+ 会误判成功；而真实查询
+    # 的 exit_code 经 paramiko 通道常为 -1（未回传）。故 exit 放宽到 {0, -1}，
+    # 模式用 (?m)^\s*<name>\b 锚定表行（错误行以 "show interface:" 开头，不会误中）。
+    name_pattern = r"(?m)^\s*" + re.escape(name) + r"\s"
+    return _execute_shell_op(
+        op_id="fw_verify_subinterface_vpp",
+        transport=transport,
+        command=command,
+        success_pattern=SUBINTERFACE_VPP_SUCCESS_PATTERN,
+        result_key="show_raw",
+        stdout_ref_label="<show-raw-ref>",
+        base_url=base_url,
+        session_file=session_file,
+        host=host,
+        port=port,
+        username=username,
+        credential_env=credential_env,
+        timeout=timeout,
+        acceptable_exit_codes={0, -1},
+        success_pattern_override=name_pattern,
     )
 
 
@@ -7277,18 +7787,6 @@ def execute_verify_fib_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
     command = render_command(VPP_FIB_COMMAND_TEMPLATE, {"prefix": prefix})
     return _execute_route_query(op_id="fw_verify_static_route_vpp", command=command,
                                 parser=parse_vpp_fib, prefix=prefix, **kw)
-
-
-def build_verify_frr_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
-    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
-    return _build_route_query_dry_run(op_id="fw_verify_static_route_frr",
-                                     command=command, **kw)
-
-
-def execute_verify_frr_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
-    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
-    return _execute_route_query(op_id="fw_verify_static_route_frr", command=command,
-                                parser=parse_frr_route, prefix=prefix, **kw)
 
 
 # ── 链路负载分担策略实时速率（VPP LB policy）──────────────────────────────

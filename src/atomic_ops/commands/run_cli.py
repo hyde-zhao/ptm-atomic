@@ -272,13 +272,6 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_route_query_args,
         ),
         CommandSpec(
-            name="verify-frr-route",
-            help="Query FRR route table for a prefix over SSH (vtysh -c 'show ip route <prefix>').",
-            description="Read the FRR routing table for one prefix and report whether the route exists.",
-            handler=_run_verify_frr_route,
-            add_args=_add_verify_route_query_args,
-        ),
-        CommandSpec(
             name="verify-interface-rate",
             help="Query per-egress live rate from the VPP LB policy table over SSH (vppctl show lb-policy all).",
             description=(
@@ -392,6 +385,55 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             description="Read an iplink entry's backend etcd config over SSH or Telnet.",
             handler=_run_verify_iplink_etcd,
             add_args=_add_verify_iplink_etcd_args,
+        ),
+        CommandSpec(
+            name="check-subinterface-config",
+            help="Query subinterface config from etcd over SSH/Telnet (etcdctl get .../interfaces/<name>).",
+            description="Read a subinterface/interface entry's backend etcd config over SSH or Telnet.",
+            handler=_run_check_subinterface_config,
+            add_args=_add_check_subinterface_config_args,
+        ),
+        CommandSpec(
+            name="verify-subinterface-vpp",
+            help="Verify a subinterface in the VPP interface table over SSH/Telnet (vppctl show interface <name>).",
+            description="Read the VPP interface entry for a subinterface over SSH or Telnet.",
+            handler=_run_verify_subinterface_vpp,
+            add_args=_add_verify_subinterface_vpp_args,
+        ),
+        CommandSpec(
+            name="config-tcp-mss",
+            help="Configure TCP MSS clamping via the tgfw-cli interactive shell (set tcp-mss <100-1460>|disable).",
+            description="Enter the tgfw-cli (admin lands directly at DAS-TGFW>) and run 'set tcp-mss <value|disable>'.",
+            handler=_run_config_tcp_mss,
+            add_args=_add_config_tcp_mss_args,
+        ),
+        CommandSpec(
+            name="verify-tcp-mss",
+            help="Verify TCP MSS clamp state via root vppctl (show tcp mss -> mss disabled/enabled).",
+            description="Read the VPP TCP MSS clamp state as root and optionally assert enabled/disabled.",
+            handler=_run_verify_tcp_mss,
+            add_args=_add_verify_tcp_mss_args,
+        ),
+        CommandSpec(
+            name="config-frr-daemon",
+            help="Enable/disable an frr daemon via /appdata/etc/frr/daemons + frrinit restart (destructive).",
+            description="Flip the daemon flag in the daemons file, restart frr, and assert show daemons membership.",
+            handler=_run_config_frr_daemon,
+            add_args=_add_config_frr_daemon_args,
+        ),
+        CommandSpec(
+            name="config-frr-command",
+            help="Run vtysh one-shot commands (config/query channel; running config only, no write memory).",
+            description="Execute semicolon-separated vtysh -c commands as root; fail on frr error markers.",
+            handler=_run_config_frr_command,
+            add_args=_add_config_frr_command_args,
+        ),
+        CommandSpec(
+            name="verify-frr-route",
+            help="Verify a zebra route via vtysh (show ip route <network>; present/absent).",
+            description="Query the zebra routing table for a prefix and assert presence/absence.",
+            handler=_run_verify_frr_route,
+            add_args=_add_verify_frr_route_args,
         ),
         CommandSpec(
             name="verify-linkgroup-etcd",
@@ -2316,6 +2358,406 @@ def _run_verify_iplink_etcd(args: argparse.Namespace) -> int:
         )
 
 
+def _add_check_subinterface_config_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (etcdctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="Interface name substituted into the etcd key path /vnf-agent/vpp1/config/vpp/v2/interfaces/<name>.",
+    )
+
+
+def _run_check_subinterface_config(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_check_subinterface_config_dry_run,
+        execute_check_subinterface_config,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        name = getattr(args, "name")
+        if not ctx.get("execute"):
+            result = build_check_subinterface_config_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                name=name,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_check_subinterface_config(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                name=name,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_subinterface_vpp_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="Interface name passed to 'vppctl show interface <name>'.",
+    )
+
+
+def _run_verify_subinterface_vpp(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_subinterface_vpp_dry_run,
+        execute_verify_subinterface_vpp,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        name = getattr(args, "name")
+        if not ctx.get("execute"):
+            result = build_verify_subinterface_vpp_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                name=name,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = getattr(args, "credential_env", None)
+            if not credential_env:
+                raise RunnerError(
+                    "RUNNER_CREDENTIAL_MISSING",
+                    "--credential-env is required when using --execute.",
+                    {"missing": "credential_env"},
+                )
+            result = execute_verify_subinterface_vpp(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                name=name,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+
+
+def _add_config_tcp_mss_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--mss-value",
+        required=True,
+        help="MSS value 100-1460, or the literal 'disable' to turn clamping off.",
+    )
+
+
+def _run_config_tcp_mss(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_tcp_mss_dry_run,
+        execute_config_tcp_mss,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        mss_value = getattr(args, "mss_value")
+        if mss_value != "disable":
+            try:
+                if not (100 <= int(mss_value) <= 1460):
+                    raise ValueError
+            except ValueError:
+                raise RunnerError(
+                    "RUNNER_VALIDATION_FAILED",
+                    "--mss-value must be an integer 100-1460 or the literal 'disable'.",
+                    {"mss_value": mss_value},
+                )
+        if not ctx.get("execute"):
+            result = build_config_tcp_mss_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                mss_value=mss_value,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _resolve_credential_env(
+                getattr(args, "credential_env", None)
+            )
+            result = execute_config_tcp_mss(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                credential_env=credential_env,
+                mss_value=mss_value,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_tcp_mss_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument(
+        "--username",
+        default="root",
+        help="SSH/Telnet username; defaults to root (vppctl requires root privileges).",
+    )
+    parser.add_argument(
+        "--expect",
+        choices=["enabled", "disabled"],
+        default=None,
+        help="Optionally assert the clamp state: enabled (mss not disabled) or disabled.",
+    )
+
+
+def _add_config_frr_daemon_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--daemon", required=True, choices=["ripd", "bgpd", "ospfd"],
+                        help="frr daemon to flip in the daemons file.")
+    parser.add_argument("--enable", action="store_true",
+                        help="Enable the daemon (omit to disable).")
+
+
+def _run_config_frr_daemon(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_frr_daemon_dry_run,
+        execute_config_frr_daemon,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        daemon = getattr(args, "daemon")
+        enable = bool(getattr(args, "enable", False))
+        if not ctx.get("execute"):
+            result = build_config_frr_daemon_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, daemon=daemon, enable=enable,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_config_frr_daemon(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                daemon=daemon, enable=enable, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_config_frr_command_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--commands", required=True,
+                        help="Semicolon-separated vtysh commands.")
+
+
+def _run_config_frr_command(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_config_frr_command_dry_run,
+        execute_config_frr_command,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        commands = getattr(args, "commands")
+        if not ctx.get("execute"):
+            result = build_config_frr_command_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, commands=commands,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_config_frr_command(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                commands=commands, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _add_verify_frr_route_args(parser: argparse.ArgumentParser) -> None:
+    _add_transport_args(parser)
+    parser.add_argument("--network", required=True,
+                        help="IPv4 prefix to look up, e.g. 10.30.0.0/24.")
+    parser.add_argument("--expect", required=True, choices=["present", "absent"],
+                        help="Assert the route is present in / absent from the zebra table.")
+
+
+def _run_verify_frr_route(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_frr_route_dry_run,
+        execute_verify_frr_route,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        credential_env = _default_credential_env(username)
+        network = getattr(args, "network")
+        expect = getattr(args, "expect")
+        if not ctx.get("execute"):
+            result = build_verify_frr_route_dry_run(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, network=network, expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            result = execute_verify_frr_route(
+                base_url=ctx["base_url"], session_file=session_file, transport=transport,
+                host=host, port=port, username=username, credential_env=credential_env,
+                network=network, expect=expect, timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
+
+def _run_verify_tcp_mss(args: argparse.Namespace) -> int:
+    from atomic_ops.runner.ssh import (
+        build_verify_tcp_mss_dry_run,
+        execute_verify_tcp_mss,
+    )
+
+    ctx = resolve_run_context(args)
+    output_format = ctx.get("output_format", "yaml")
+    try:
+        session_file = resolve_session_file(ctx.get("session_file"))
+        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
+        host = getattr(args, "host", None)
+        port = getattr(args, "port", None)
+        username = getattr(args, "username", None)
+        expect = getattr(args, "expect", None)
+        if not ctx.get("execute"):
+            result = build_verify_tcp_mss_dry_run(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        else:
+            credential_env = _default_credential_env(username)
+            result = execute_verify_tcp_mss(
+                base_url=ctx["base_url"],
+                session_file=session_file,
+                transport=transport,
+                host=host,
+                port=port,
+                username=username,
+                credential_env=credential_env,
+                expect=expect,
+                timeout=float(ctx.get("timeout", 10.0)),
+            )
+        _write_output(_to_run_envelope(result), output_format)
+        return 0
+    except RunnerError as exc:
+        return write_error(
+            CliError(exc.error_code, exc.message, exc.details, retryable=exc.retryable, suggestion=exc.suggestion),
+            output_format,
+        )
+
 
 def _add_verify_iplink_group_etcd_args(parser: argparse.ArgumentParser) -> None:
     _add_transport_args(parser)
@@ -3615,53 +4057,6 @@ def _run_verify_fib_route(args: argparse.Namespace) -> int:
             credential_env = _resolve_credential_env(
                 getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
             result = execute_verify_fib_route(
-                prefix=prefix,
-                base_url=ctx["base_url"],
-                session_file=session_file,
-                transport=transport,
-                host=host,
-                port=port,
-                credential_env=credential_env,
-                timeout=float(ctx.get("timeout", 10.0)),
-            )
-        _write_output(_to_run_envelope(result), output_format)
-        return 0
-    except RunnerError as exc:
-        return write_error(
-            CliError(exc.error_code, exc.message, exc.details,
-                     retryable=exc.retryable, suggestion=exc.suggestion),
-            output_format,
-        )
-
-
-def _run_verify_frr_route(args: argparse.Namespace) -> int:
-    from atomic_ops.runner.ssh import (
-        build_verify_frr_route_dry_run,
-        execute_verify_frr_route,
-    )
-
-    ctx = resolve_run_context(args)
-    output_format = ctx.get("output_format", "yaml")
-    try:
-        session_file = resolve_session_file(ctx.get("session_file"))
-        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
-        host = getattr(args, "host", None)
-        port = getattr(args, "port", None)
-        prefix = getattr(args, "prefix")
-        if not ctx.get("execute"):
-            result = build_verify_frr_route_dry_run(
-                prefix=prefix,
-                base_url=ctx["base_url"],
-                session_file=session_file,
-                transport=transport,
-                host=host,
-                port=port,
-                timeout=float(ctx.get("timeout", 10.0)),
-            )
-        else:
-            credential_env = _resolve_credential_env(
-                getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
-            result = execute_verify_frr_route(
                 prefix=prefix,
                 base_url=ctx["base_url"],
                 session_file=session_file,

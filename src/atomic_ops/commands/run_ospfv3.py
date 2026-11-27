@@ -49,7 +49,16 @@ def _add_global_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_network_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--network", help="OSPFv3 network in IPv4 CIDR form.")
+    # 2026-11-16 子接口验收：API 载荷字段为 interface（见 runner/ospfv3_bfd.py
+    # build_ospfv3_network_payload），原 CLI 只暴露 --network 且未接入 dest →
+    # 下发时 args.interface 恒 None，必报 RUNNER_VALIDATION_FAILED(field=interface)。
+    # --interface 为权威写法；--network 保留为兼容别名（同一 dest）。
+    parser.add_argument(
+        "--interface",
+        "--network",
+        dest="interface",
+        help="OSPFv3 network interface name.",
+    )
     parser.add_argument("--area", help="OSPFv3 area id.")
     parser.add_argument("--id", action="append", help="Entry id for update operations.")
 

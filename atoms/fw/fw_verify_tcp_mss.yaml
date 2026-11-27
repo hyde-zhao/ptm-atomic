@@ -1,0 +1,77 @@
+schema_version: '1.1'
+op_id: fw_verify_tcp_mss
+device_type: fw
+transport: ssh
+description: Verify TCP MSS clamp state via root vppctl (show tcp mss -> mss disabled/enabled).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_verify_tcp_mss
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Network transport used by the runner. Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Optional target host; defaults to the host parsed from the runner base_url.
+  port:
+    type: int
+    required: false
+    description: Optional TCP port; defaults to 22 for ssh and 23 for telnet.
+  username:
+    type: string
+    required: false
+    description: SSH/Telnet username; defaults to root (vppctl requires root privileges).
+  credential_env:
+    type: string
+    required: false
+    description: Credential env var name; defaults to FW_SSH_PASSWORD (root vppctl ops).
+  expect:
+    type: string
+    required: false
+    description: 'Optionally assert the clamp state: enabled (mss not disabled) or disabled.'
+inputs:
+  transport: ssh
+  host: ''
+  port: 22
+  username: root
+  credential_env: ''
+  expect: ''
+side_effect: observation
+returns:
+  status: success
+  data:
+    show_raw: <show-raw-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+dry_run_supported: true
+risk_level: low
+timeout_ms: 30000
+error_types:
+- NONE
+- VALIDATION_FAILED
+- RUNNER_SHELL_CONNECT_FAILED
+- RUNNER_SHELL_COMMAND_TIMEOUT
+- STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+  - name: mss_state_shown
+    input_ref: <show-raw-ref>
+    expected_result: vppctl show tcp mss output matched the expected-state pattern.
+  summary_ref: <tcp-mss-verify-summary-ref>
+preconditions:
+- Device management SSH or Telnet service is reachable.
+- A valid root credential is available via the runner credential env var.
+postconditions:
+- Query output captured; nothing written to the device.
+tags:
+- firewall
+- subinterface
+- tcp-mss
+- vpp
+- verification
+- cli
+aliases:
+- tcp-mss-verify
+since_version: 1.4.0
