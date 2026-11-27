@@ -1,0 +1,76 @@
+schema_version: '1.1'
+op_id: fw_config_frr_command
+device_type: fw
+transport: ssh
+description: Run vtysh one-shot commands (config/query channel; running config only, no write memory).
+adapter_contract_ref: adapters/ngfw/default.yaml#/operations/fw_config_frr_command
+parameters:
+  transport:
+    type: string
+    required: false
+    description: Defaults to ssh.
+  host:
+    type: string
+    required: false
+    description: Defaults to base_url host.
+  port:
+    type: int
+    required: false
+    description: Defaults to 22/23.
+  username:
+    type: string
+    required: false
+    description: Defaults to root.
+  credential_env:
+    type: string
+    required: false
+    description: Defaults to FW_SSH_PASSWORD.
+  commands:
+    type: string
+    required: true
+    description: Semicolon-separated vtysh commands.
+inputs:
+  transport: ssh
+  host: ''
+  port: 22
+  username: root
+  credential_env: ''
+  commands: ''
+side_effect: state_mutation
+returns:
+  status: success
+  data:
+    show_raw: <show-raw-ref>
+  error_type: NONE
+  diag_snapshot_ref: <diag-snapshot-ref>
+idempotent: true
+dry_run_supported: true
+risk_level: medium
+timeout_ms: 30000
+error_types:
+- NONE
+- VALIDATION_FAILED
+- RUNNER_SHELL_CONNECT_FAILED
+- RUNNER_SHELL_COMMAND_TIMEOUT
+- STATE_MISMATCH
+verification:
+  kind: capacity_domain
+  rules:
+  - name: no_error_markers
+    input_ref: <show-raw-ref>
+    expected_result: vtysh output contains no frr error markers (Unknown command etc.).
+  summary_ref: <fw_config_frr_command-summary-ref>
+preconditions:
+- Device SSH reachable; root credential available.
+postconditions:
+- vtysh commands applied to running config (not persisted across daemon restart).
+tags:
+- firewall
+- subinterface
+- frr
+- vtysh
+- configuration
+- cli
+aliases:
+- frr-command
+since_version: 1.4.0

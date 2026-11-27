@@ -10657,6 +10657,132 @@ operations:
         - Session output is captured into diag_snapshot_ref and never written to the repo.
         - ptm-atomic run can execute this command only when --execute is explicit.
         - The runner selects SSH (paramiko) or Telnet (telnetlib) based on the transport parameter; the profile's transport field is the default.
+  fw_check_subinterface_config:
+    atom_ref: atoms/fw/fw_check_subinterface_config.yaml
+    intent: Query a subinterface/interface entry's backend etcd config over SSH or Telnet.
+    transport: ssh
+    shell:
+      command_template: "ETCDCTL_API=3 /opt/dbappsecurity/bin/etcdctl --endpoints=https://127.0.0.1:23790 --cacert=/appdata/etc/etcdcerts/ca.pem --cert=/appdata/etc/etcdcerts/etcd-client.pem --key=/appdata/etc/etcdcerts/etcd-client-key.pem get --print-value-only /vnf-agent/vpp1/config/vpp/v2/interfaces/{{name}}"
+      success_pattern: "\\S+"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Connection inputs come from runner input and the session file; the profile carries no runtime values.
+        - The runner MUST shell-escape every {{param}} placeholder; this template has one placeholder {{name}}.
+        - SSH username defaults to the session username (admin); override with --username root for NGFW device SSH.
+        - Session output is captured into diag_snapshot_ref and never written to the repo.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+        - The runner selects SSH (paramiko) or Telnet (telnetlib) based on the transport parameter; the profile's transport field is the default.
+  fw_verify_subinterface_vpp:
+    atom_ref: atoms/fw/fw_verify_subinterface_vpp.yaml
+    intent: Verify a subinterface/interface entry in the VPP interface table over SSH or Telnet.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show interface {{name}}"
+      success_pattern: "\\S+"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - Non-empty output means vppctl returned the interface entry.
+        - Connection inputs come from runner input and the session file; the profile carries no runtime values.
+        - The runner MUST shell-escape every {{param}} placeholder; this template has one placeholder {{name}}.
+        - SSH username defaults to the session username (admin); override with --username root for NGFW device SSH (vppctl requires root).
+        - Session output is captured into diag_snapshot_ref and never written to the repo.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+        - The runner selects SSH (paramiko) or Telnet (telnetlib) based on the transport parameter; the profile's transport field is the default.
+  fw_config_tcp_mss:
+    atom_ref: atoms/fw/fw_config_tcp_mss.yaml
+    intent: Configure TCP MSS clamping via the tgfw-cli interactive shell.
+    transport: ssh
+    shell:
+      command_template: "set tcp-mss {{mss_value}}"
+      success_check: "output must not contain error markers (输入参数无效 / unknown input)"
+      prompt_timeout_ms: 30000
+      privilege_level: admin
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - admin SSH lands directly at the DAS-TGFW> prompt (no extra entry command).
+        - vppctl has no set command for MSS on this build (实测 set tcp unknown input); the tgfw-cli channel is the only config path.
+        - "Valid values: 100-1460 or the literal disable (CLI 校验原话: 必须在100到1460之间或disable)."
+        - The runner MUST shell-escape every {{param}} placeholder; this template has one placeholder {{mss_value}}.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_tcp_mss:
+    atom_ref: atoms/fw/fw_verify_tcp_mss.yaml
+    intent: Verify TCP MSS clamp state via root vppctl.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vppctl show tcp mss"
+      success_pattern: "\\S+"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - "Output shape: 'mss disabled' when clamping is off; enabled state shows the configured value."
+        - Connection inputs come from runner input and the session file; the profile carries no runtime values.
+        - SSH username defaults to root for vppctl; override with --credential-env for the root credential.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_config_frr_daemon:
+    atom_ref: atoms/fw/fw_config_frr_daemon.yaml
+    intent: Enable/disable an frr daemon via the daemons file + frr restart.
+    transport: ssh
+    shell:
+      command_template: "sed -i 's/^{{daemon}}=.*/{{daemon}}={{flag}}/' /appdata/etc/frr/daemons && /opt/dbappsecurity/bin/frrinit.sh restart; sleep 3; /opt/dbappsecurity/bin/vtysh -c 'show daemons'"
+      success_check: "show daemons membership matches the enable flag"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - DESTRUCTIVE: frr full restart transiently rebuilds the routing table (zebra/staticd included).
+        - The daemons file is persistent (survives device reboot); restore = flip the flag back + restart.
+        - The runner MUST shell-escape every {{param}} placeholder; templates have {{daemon}} {{flag}}.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_config_frr_command:
+    atom_ref: atoms/fw/fw_config_frr_command.yaml
+    intent: Run one-shot vtysh commands (running config only).
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vtysh -c {{commands}}"
+      success_check: "output contains no frr error markers"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Commands are split on ';' and passed as repeated -c arguments (shell-escaped).
+        - Running config only; no write memory, so a daemon restart naturally clears the config.
+        - ptm-atomic run can execute this command only when --execute is explicit.
+  fw_verify_frr_route:
+    atom_ref: atoms/fw/fw_verify_frr_route.yaml
+    intent: Verify a zebra route via vtysh show ip route.
+    transport: ssh
+    shell:
+      command_template: "/opt/dbappsecurity/bin/vtysh -c 'show ip route {{network}}'"
+      success_check: "zebra route presence/absence matches expect"
+      prompt_timeout_ms: 30000
+      privilege_level: user
+    safety:
+      stores_sensitive_data: false
+      runner_required: true
+      notes:
+        - Read-only observation; the command writes nothing to the device.
+        - The runner MUST shell-escape every {{param}} placeholder; this template has one placeholder {{network}}.
+        - ptm-atomic run can execute this command only when --execute is explicit.
   fw_config_interface_pair:
     atom_ref: atoms/fw/fw_config_interface_pair.yaml
     intent: Build an interface-pair create request.
