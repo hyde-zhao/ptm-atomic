@@ -167,13 +167,6 @@ def build_subtree() -> tuple[CommandSpec, ...]:
             add_args=_add_verify_route_query_args,
         ),
         CommandSpec(
-            name="verify-frr-route",
-            help="Query FRR route table for a prefix over SSH (vtysh -c 'show ip route <prefix>').",
-            description="Read the FRR routing table for one prefix and report whether the route exists.",
-            handler=_run_verify_frr_route,
-            add_args=_add_verify_route_query_args,
-        ),
-        CommandSpec(
             name="verify-interface-rate",
             help="Query per-egress live rate from the VPP LB policy table over SSH (vppctl show lb-policy all).",
             description=(
@@ -3430,53 +3423,6 @@ def _run_verify_fib_route(args: argparse.Namespace) -> int:
             credential_env = _resolve_credential_env(
                 getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
             result = execute_verify_fib_route(
-                prefix=prefix,
-                base_url=ctx["base_url"],
-                session_file=session_file,
-                transport=transport,
-                host=host,
-                port=port,
-                credential_env=credential_env,
-                timeout=float(ctx.get("timeout", 10.0)),
-            )
-        _write_output(_to_run_envelope(result), output_format)
-        return 0
-    except RunnerError as exc:
-        return write_error(
-            CliError(exc.error_code, exc.message, exc.details,
-                     retryable=exc.retryable, suggestion=exc.suggestion),
-            output_format,
-        )
-
-
-def _run_verify_frr_route(args: argparse.Namespace) -> int:
-    from atomic_ops.runner.ssh import (
-        build_verify_frr_route_dry_run,
-        execute_verify_frr_route,
-    )
-
-    ctx = resolve_run_context(args)
-    output_format = ctx.get("output_format", "yaml")
-    try:
-        session_file = resolve_session_file(ctx.get("session_file"))
-        transport = getattr(args, "transport", DEFAULT_TRANSPORT)
-        host = getattr(args, "host", None)
-        port = getattr(args, "port", None)
-        prefix = getattr(args, "prefix")
-        if not ctx.get("execute"):
-            result = build_verify_frr_route_dry_run(
-                prefix=prefix,
-                base_url=ctx["base_url"],
-                session_file=session_file,
-                transport=transport,
-                host=host,
-                port=port,
-                timeout=float(ctx.get("timeout", 10.0)),
-            )
-        else:
-            credential_env = _resolve_credential_env(
-                getattr(args, "credential_env", None), default=DEFAULT_CREDENTIAL_ENV)
-            result = execute_verify_frr_route(
                 prefix=prefix,
                 base_url=ctx["base_url"],
                 session_file=session_file,

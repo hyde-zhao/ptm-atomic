@@ -6659,18 +6659,6 @@ def execute_verify_fib_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
                                 parser=parse_vpp_fib, prefix=prefix, **kw)
 
 
-def build_verify_frr_route_dry_run(*, prefix: str, **kw: Any) -> dict[str, Any]:
-    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
-    return _build_route_query_dry_run(op_id="fw_verify_static_route_frr",
-                                     command=command, **kw)
-
-
-def execute_verify_frr_route(*, prefix: str, **kw: Any) -> dict[str, Any]:
-    command = render_command(FRR_ROUTE_COMMAND_TEMPLATE, {"prefix": prefix})
-    return _execute_route_query(op_id="fw_verify_static_route_frr", command=command,
-                                parser=parse_frr_route, prefix=prefix, **kw)
-
-
 # ── 链路负载分担策略实时速率（VPP LB policy）──────────────────────────────
 # 实测命令（2026-11-10，10.113.55.122，打流中采样）：
 #   vppctl: /opt/dbappsecurity/bin/vppctl show lb-policy all
